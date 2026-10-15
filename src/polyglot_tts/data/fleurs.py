@@ -16,7 +16,7 @@ import os
 import random
 import sys
 import unicodedata
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -125,31 +125,42 @@ def _clip_stem(path_field: str | None, audio_path_field: str | None) -> str:
     return Path(name).stem
 
 
-def read_fleurs_clips(path: str | Path, *, with_audio: bool = False) -> list[FleursClip]:
-    """Read a FLEURS parquet file into clips sorted by file stem.
+def iter_fleurs_clips(
+    path: str | Path,
+    *,
+    with_audio: bool = False,
+    stems: set[str] | None = None,
+) -> Iterator[FleursClip]:
+    """Stream a FLEURS parquet file clip by clip, in file order.
 
-    The audio bytes are only read when `with_audio` is true; selection only
-    needs `num_samples` and the text.
+    The audio bytes are only read when `with_audio` is true, and `stems`
+    restricts the stream to the given clip stems, so a second pass over a 1.5 GB
+    train parquet never holds more than one batch.
     """
     columns = ["id", "num_samples", "path", "transcription"]
     if with_audio:
         columns.append("audio")
-    clips: list[FleursClip] = []
     for batch in pq.ParquetFile(path).iter_batches(batch_size=256, columns=columns):
         for row in batch.to_pylist():
             audio = row.get("audio") or {}
+            stem = _clip_stem(row.get("path"), audio.get("path"))
+            if stems is not None and stem not in stems:
+                continue
             audio_bytes = audio.get("bytes")
             if with_audio and audio_bytes is None:
                 raise ValueError(f"FLEURS row {row.get('id')} has no inline audio")
-            clips.append(
-                FleursClip(
-                    fleurs_id=int(row["id"]),
-                    stem=_clip_stem(row.get("path"), audio.get("path")),
-                    num_samples=int(row["num_samples"]),
-                    text=str(row["transcription"]),
-                    audio_bytes=audio_bytes if with_audio else None,
-                )
+            yield FleursClip(
+                fleurs_id=int(row["id"]),
+                stem=stem,
+                num_samples=int(row["num_samples"]),
+                text=str(row["transcription"]),
+                audio_bytes=audio_bytes if with_audio else None,
             )
+
+
+def read_fleurs_clips(path: str | Path, *, with_audio: bool = False) -> list[FleursClip]:
+    """Read a FLEURS parquet file into clips sorted by file stem."""
+    clips = list(iter_fleurs_clips(path, with_audio=with_audio))
     stems = [clip.stem for clip in clips]
     if len(set(stems)) != len(stems):
         raise ValueError(f"{path} contains duplicate clip stems")

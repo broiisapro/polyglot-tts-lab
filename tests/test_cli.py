@@ -23,7 +23,6 @@ GROUP_COMMANDS: dict[str, tuple[str, ...]] = {
 # Only commands that are still stubs. A command moves out of this list in the
 # PR that implements it, where its own tests take over.
 STUB_INVOCATIONS: list[list[str]] = [
-    ["data", "build", "--lang", "pa"],
     ["data", "leakage-check", "--fixtures"],
     ["data", "stats"],
     ["model", "extend-tokenizer"],

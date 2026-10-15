@@ -9,6 +9,7 @@ import typer
 
 from polyglot_tts.cli_common import not_implemented
 from polyglot_tts.config import EvalConfig, LanguageConfig, load_eval_config, load_language_configs
+from polyglot_tts.data.build import build_fleurs_manifests
 from polyglot_tts.data.cv import prepare_cv
 from polyglot_tts.data.fleurs import build_bench_texts, fetch_fleurs_subset
 from polyglot_tts.types import Audio
@@ -107,9 +108,31 @@ def prep_cv(
 @app.command("build")
 def build(
     lang: str = typer.Option(..., "--lang", help="Language code."),
+    out_dir: Path = typer.Option(
+        Path("data/processed"), "--out-dir", help="Directory for the manifests and WAVs."
+    ),
+    eval_jsonl: Path | None = typer.Option(
+        None, "--eval-jsonl", help="Evaluation subset whose sentences are excluded."
+    ),
+    keep_raw: bool = typer.Option(
+        False, "--keep-raw", help="Keep the downloaded Parquet file after building."
+    ),
 ) -> None:
-    """Build the train and val manifests for one language."""
-    not_implemented()
+    """Build the train and val manifests for one language (FR-1.3)."""
+    config = _language_config(lang)
+    if config.train_source != "fleurs":
+        raise typer.BadParameter(
+            f"{lang} trains from Common Voice; run `ptl data prep-cv --lang {lang} --archive ...`"
+        )
+    result = build_fleurs_manifests(
+        config, out_dir=out_dir, eval_jsonl=eval_jsonl, keep_raw=keep_raw
+    )
+    rejected = " ".join(f"{reason}={count}" for reason, count in result.rejected.items())
+    typer.echo(
+        f"FLEURS train {lang}: train={len(result.train_rows)} val={len(result.val_rows)} "
+        f"hours={result.train_hours:.2f}"
+    )
+    typer.echo(f"excluded: {rejected or 'none'}")
 
 
 @app.command("leakage-check")

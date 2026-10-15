@@ -1,0 +1,27 @@
+# Orchestration and agent worktrees (never committed)
+/.orchestration/
+/.worktrees/
+
+# Secrets
+/.env
+
+# Data, caches, artifacts, generated site
+/data/
+/artifacts/
+/site/dist/
+
+# Python
+/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+/build/
+/dist/
+
+# OS / editors
+.DS_Store
+.idea/
+.vscode/

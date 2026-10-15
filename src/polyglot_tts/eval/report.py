@@ -1,0 +1,360 @@
+"""Render `results/REPORT.md` and apply the quality gate (FR-1.19, §12).
+
+The report is built only from the committed result files, so rendering is
+deterministic: no timestamps of its own, fixed column order and fixed number
+formats. The gate is the §12 definition of done: fine-tuned CER below base CER
+in at least 6 languages and a mean relative CER change of at least -30 %.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+from polyglot_tts.config import LANGUAGES, EvalConfig, load_eval_config
+from polyglot_tts.schemas import BenchReport, EvalSummary, MosResult
+
+DEFAULT_RESULTS_DIR = Path("results")
+DEFAULT_EVAL_CONFIG = Path("configs/eval.yaml")
+SUSPICIOUS = "suspicious"
+GATE_MIN_IMPROVED = 6
+GATE_MAX_CHANGE = -0.30
+GATE_EPSILON = 1e-9
+UTMOS_CAVEAT = (
+    "UTMOS (`utmos22_strong`) was trained on English speech; the numbers above are "
+    "relative base-vs-fine-tuned proxies, not absolute MOS."
+)
+SIM_CAVEAT = (
+    "SIM-WavLM and SIM-ECAPA are cosine similarities against the voice's anchor clip, "
+    "where the anchor is itself base-model output; they are not directly comparable "
+    "with Seed-TTS-eval's SIM."
+)
+SOURCE_CAVEAT = (
+    "Languages with `fleurs-train` trained in-domain on the same corpus as the "
+    "evaluation set. FLEURS has no speaker ids, so each FLEURS clip is treated as its "
+    "own hashed speaker and FLEURS-trained speakers may appear in both splits (D-41); "
+    "Common Voice speaker-disjointness applies only to `cv-scs-27.0` languages."
+)
+
+
+@dataclass(frozen=True)
+class GateResult:
+    """The §12 gate outcome."""
+
+    improved: int
+    total: int
+    mean_cer_rel_change: float
+    passed: bool
+
+    def line(self) -> str:
+        verdict = "PASS" if self.passed else "FAIL"
+        return (
+            f"GATE {verdict} improved={self.improved}/{self.total} "
+            f"mean_cer_rel_change={self.mean_cer_rel_change * 100:+.1f}%"
+        )
+
+
+def _eval_dir(results_dir: Path) -> Path:
+    return results_dir / "eval"
+
+
+def _bench_dir(results_dir: Path) -> Path:
+    return results_dir / "bench"
+
+
+def _mos_dir(results_dir: Path) -> Path:
+    return results_dir / "mos"
+
+
+def load_summaries(results_dir: Path) -> dict[str, EvalSummary]:
+    """Load every `results/eval/*.json` summary, keyed by language."""
+    directory = _eval_dir(results_dir)
+    summaries: dict[str, EvalSummary] = {}
+    files = sorted(directory.glob("*.json")) if directory.is_dir() else []
+    for path in files:
+        summary = EvalSummary.model_validate_json(path.read_text(encoding="utf-8"))
+        if path.stem != summary.lang:
+            raise ValueError(f"{path.name} declares language {summary.lang!r}")
+        summaries[summary.lang] = summary
+    if not summaries:
+        raise FileNotFoundError(f"no eval summaries under {directory}")
+    return summaries
+
+
+def load_bench_reports(results_dir: Path) -> list[tuple[BenchReport, dict[str, object]]]:
+    """Load bench reports plus their raw JSON (for fields outside the schema)."""
+    directory = _bench_dir(results_dir)
+    reports: list[tuple[BenchReport, dict[str, object]]] = []
+    files = sorted(directory.glob("*.json")) if directory.is_dir() else []
+    for path in files:
+        raw: dict[str, object] = json.loads(path.read_text(encoding="utf-8"))
+        known = {key: value for key, value in raw.items() if key in BenchReport.model_fields}
+        reports.append((BenchReport.model_validate(known), raw))
+    return reports
+
+
+def load_mos_results(results_dir: Path) -> dict[str, MosResult]:
+    """Load every `results/mos/*.json`, keyed by language."""
+    directory = _mos_dir(results_dir)
+    results: dict[str, MosResult] = {}
+    files = sorted(directory.glob("*.json")) if directory.is_dir() else []
+    for path in files:
+        result = MosResult.model_validate_json(path.read_text(encoding="utf-8"))
+        results[result.lang] = result
+    return results
+
+
+def ordered_languages(languages: list[str]) -> list[str]:
+    """The eight project languages first, then any extra codes sorted."""
+    known = [code for code in LANGUAGES if code in languages]
+    extra = sorted(code for code in languages if code not in LANGUAGES)
+    return known + extra
+
+
+def _fmt(value: float | None, digits: int = 3) -> str:
+    if value is None:
+        return "n/a"
+    return f"{value:.{digits}f}"
+
+
+def _pair(base_value: float | None, ft_value: float | None, digits: int = 3) -> str:
+    if base_value is None and ft_value is None:
+        return "n/a"
+    return f"{_fmt(base_value, digits)} \u2192 {_fmt(ft_value, digits)}"
+
+
+def _cer_change(base: float, ft: float) -> float | None:
+    if base == 0.0:
+        return None
+    return (ft - base) / base
+
+
+def _eval_table(summaries: dict[str, EvalSummary]) -> list[str]:
+    lines = [
+        "| Language | Train source | GT CER | Base CER | FT CER | CER change | "
+        "SIM-WavLM | SIM-ECAPA | UTMOS | Flags |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    gt_values: list[float] = []
+    base_values: list[float] = []
+    ft_values: list[float] = []
+    sim_wavlm: list[float] = []
+    sim_ecapa: list[float] = []
+    utmos: list[float] = []
+    for lang in ordered_languages(list(summaries)):
+        summary = summaries[lang]
+        gt = summary.systems["gt"]
+        base = summary.systems["base"]
+        ft = summary.systems["ft"]
+        change = _cer_change(base.cer, ft.cer)
+        flags: list[str] = []
+        if ft.cer < gt.cer:
+            flags.append(SUSPICIOUS)
+        for value in (base.sim_wavlm, ft.sim_wavlm):
+            if value is not None:
+                sim_wavlm.append(value)
+        for value in (base.sim_ecapa, ft.sim_ecapa):
+            if value is not None:
+                sim_ecapa.append(value)
+        for value in (base.utmos, ft.utmos):
+            if value is not None:
+                utmos.append(value)
+        gt_values.append(gt.cer)
+        base_values.append(base.cer)
+        ft_values.append(ft.cer)
+        lines.append(
+            "| {lang} | {source} | {gt} | {base} | {ft} | {change} | {wavlm} | "
+            "{ecapa} | {utmos} | {flags} |".format(
+                lang=lang,
+                source=summary.adapter.train_source,
+                gt=_fmt(gt.cer),
+                base=_fmt(base.cer),
+                ft=_fmt(ft.cer),
+                change="n/a" if change is None else f"{change * 100:+.1f}%",
+                wavlm=_pair(base.sim_wavlm, ft.sim_wavlm),
+                ecapa=_pair(base.sim_ecapa, ft.sim_ecapa),
+                utmos=_pair(base.utmos, ft.utmos, digits=2),
+                flags=", ".join(flags),
+            )
+        )
+    total = len(gt_values)
+    mean_gt = sum(gt_values) / total
+    mean_base = sum(base_values) / total
+    mean_ft = sum(ft_values) / total
+    mean_change = None if mean_base == 0.0 else (mean_ft - mean_base) / mean_base
+    lines.append(
+        "| **Average ({n})** | | {gt} | {base} | {ft} | {change} | {wavlm} | "
+        "{ecapa} | {utmos} | |".format(
+            n=total,
+            gt=_fmt(mean_gt),
+            base=_fmt(mean_base),
+            ft=_fmt(mean_ft),
+            change="n/a" if mean_change is None else f"{mean_change * 100:+.1f}%",
+            wavlm=_fmt(sum(sim_wavlm) / len(sim_wavlm), 3) if sim_wavlm else "n/a",
+            ecapa=_fmt(sum(sim_ecapa) / len(sim_ecapa), 3) if sim_ecapa else "n/a",
+            utmos=_fmt(sum(utmos) / len(utmos), 2) if utmos else "n/a",
+        )
+    )
+    return lines
+
+
+def _bench_table(report: BenchReport, raw: dict[str, object]) -> list[str]:
+    cores = raw.get("gpu_cores")
+    hardware = f"{report.chip} ({report.os}, {report.memory_gb} GB"
+    hardware += f", {cores} GPU cores)" if cores is not None else ")"
+    lines = [
+        f"{hardware}, torch {report.torch}, device {report.device}, "
+        f"engine {report.engine}, system {report.system}.",
+        "",
+        "| Concurrency | Requests | Errors | TTFA p50 (ms) | TTFA p95 (ms) | "
+        "RTF p50 | RTF p95 | Audio s/s |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    for level in report.levels:
+        lines.append(
+            f"| {level.concurrency} | {level.requests} | {level.errors} | "
+            f"{level.ttfa_ms.p50:.1f} | {level.ttfa_ms.p95:.1f} | "
+            f"{level.rtf.p50:.2f} | {level.rtf.p95:.2f} | {level.audio_s_per_s:.2f} |"
+        )
+    lines.append("")
+    lines.append(f"Streamed watermark detection rate: {report.watermark_detect_rate_stream:.2f}")
+    return lines
+
+
+def _mos_table(results: dict[str, MosResult]) -> list[str]:
+    lines = [
+        "| Language | Raters | Excluded | GT MOS | Base MOS | FT MOS |",
+        "|---|---|---|---|---|---|",
+    ]
+
+    def cell(lang_result: MosResult, system: str) -> str:
+        entry = lang_result.systems.get(system)
+        if entry is None:
+            return "n/a"
+        low, high = entry.ci95
+        return f"{entry.mos:.2f} ({low:.2f}\u2013{high:.2f})"
+
+    for lang in ordered_languages(list(results)):
+        result = results[lang]
+        lines.append(
+            f"| {lang} | {result.n_raters} | {result.excluded} | "
+            f"{cell(result, 'gt')} | {cell(result, 'base')} | {cell(result, 'ft')} |"
+        )
+    return lines
+
+
+def _provenance(summaries: dict[str, EvalSummary], eval_config: EvalConfig | None) -> list[str]:
+    lines: list[str] = []
+    models = {
+        f"{summary.base_model.repo} @ `{summary.base_model.revision}` (t3 {summary.base_model.t3})"
+        for summary in summaries.values()
+    }
+    for model in sorted(models):
+        lines.append(f"- Base model: {model}")
+    asr_rows = {
+        f"`{summary.asr.backend}` `{summary.asr.model}` @ `{summary.asr.revision}` "
+        f"(language forced per language)"
+        for summary in summaries.values()
+    }
+    for row in sorted(asr_rows):
+        lines.append(f"- ASR: {row}")
+    if eval_config is not None:
+        lines.append(
+            f"- SIM-WavLM: `{eval_config.scorers.sim_wavlm}` @ "
+            f"`{eval_config.scorers.sim_wavlm_revision}`"
+        )
+        lines.append(
+            f"- SIM-ECAPA: `{eval_config.scorers.sim_ecapa}` @ "
+            f"`{eval_config.scorers.sim_ecapa_revision}`"
+        )
+        lines.append(f"- UTMOS: `{eval_config.scorers.utmos}`")
+    shas = sorted({summary.git_sha for summary in summaries.values()})
+    lines.append(f"- Git SHA: {', '.join(f'`{sha}`' for sha in shas)}")
+    return lines
+
+
+def render_report(results_dir: str | Path, eval_config: EvalConfig | None = None) -> str:
+    """Render the full report text from a results directory."""
+    results_dir = Path(results_dir)
+    summaries = load_summaries(results_dir)
+    bench_reports = load_bench_reports(results_dir)
+    mos_results = load_mos_results(results_dir)
+    if eval_config is None:
+        try:
+            eval_config = load_eval_config(DEFAULT_EVAL_CONFIG)
+        except (OSError, ValueError):
+            eval_config = None
+
+    lines: list[str] = [
+        "# Polyglot TTS Lab \u2014 Results",
+        "",
+        "Scores are corpus-level CER/WER of a forced-language Whisper-large-v3 round "
+        "trip on the 100-utterance FLEURS subset per language, with a seeded 95 % "
+        "bootstrap CI over utterances. The ground-truth row is Whisper on the real "
+        "FLEURS recordings: it is the floor, and a fine-tuned CER below it is flagged "
+        "as suspicious because it usually means a normalisation or language-forcing "
+        "bug.",
+        "",
+        "## Evaluation",
+        "",
+        *_eval_table(summaries),
+        "",
+        SOURCE_CAVEAT,
+        "",
+        SIM_CAVEAT,
+        "",
+        UTMOS_CAVEAT,
+        "",
+        "## Benchmarks",
+        "",
+    ]
+    if bench_reports:
+        for index, (report, raw) in enumerate(bench_reports):
+            if index:
+                lines.append("")
+            lines.extend(_bench_table(report, raw))
+    else:
+        lines.append("No benchmark files found under `results/bench/`.")
+    if mos_results:
+        lines.extend(["", "## MOS", "", *_mos_table(mos_results)])
+    lines.extend(["", "## Provenance", "", *_provenance(summaries, eval_config), ""])
+    return "\n".join(lines)
+
+
+def gate_report(results_dir: str | Path) -> GateResult:
+    """Apply the §12 gate to a results directory."""
+    summaries = load_summaries(Path(results_dir))
+    improved = sum(
+        1
+        for summary in summaries.values()
+        if summary.systems["ft"].cer < summary.systems["base"].cer
+    )
+    base_mean = sum(summary.systems["base"].cer for summary in summaries.values()) / len(summaries)
+    ft_mean = sum(summary.systems["ft"].cer for summary in summaries.values()) / len(summaries)
+    change = 0.0 if base_mean == 0.0 else (ft_mean - base_mean) / base_mean
+    passed = improved >= GATE_MIN_IMPROVED and change <= GATE_MAX_CHANGE + GATE_EPSILON
+    return GateResult(
+        improved=improved,
+        total=len(summaries),
+        mean_cer_rel_change=change,
+        passed=passed,
+    )
+
+
+def check_report(results_dir: str | Path, report_path: str | Path | None = None) -> bool:
+    """True when the committed report already matches a fresh render."""
+    results_dir = Path(results_dir)
+    path = Path(report_path) if report_path is not None else results_dir / "REPORT.md"
+    if not path.is_file():
+        return False
+    return path.read_text(encoding="utf-8") == render_report(results_dir)
+
+
+def write_report(results_dir: str | Path = DEFAULT_RESULTS_DIR) -> Path:
+    """Render and write `REPORT.md`; returns its path."""
+    results_dir = Path(results_dir)
+    path = results_dir / "REPORT.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(render_report(results_dir), encoding="utf-8")
+    return path

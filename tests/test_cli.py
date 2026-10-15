@@ -35,8 +35,6 @@ STUB_INVOCATIONS: list[list[str]] = [
     ["mos", "kit", "--langs", "pa,ta,ur", "--items", "20"],
     ["mos", "aggregate", "--kit", "fixture", "--ratings", "tests/fixtures/mos"],
     ["smoke"],
-    ["report", "--check"],
-    ["report", "--gate"],
 ]
 
 

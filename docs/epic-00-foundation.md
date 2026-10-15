@@ -17,9 +17,8 @@ touching each other's files or the lockfile.
   `src/`, `requires-python = ">=3.12,<3.13"`, and the console script
   `ptl = "polyglot_tts.cli:app"`. Runtime dependencies cover all of Phase 1, plus
   extras `mlx` (darwin-only MLX Whisper) and `mdc` (Mozilla Data Collective SDK) and
-  a `dev` dependency group. Ruff and mypy configuration and pytest configuration
-  (`testpaths`, `asyncio_mode = "auto"`, markers `model` and `slow`) live in the
-  same file.
+  a `dev` dependency group. Ruff, mypy and pytest configuration (`testpaths`,
+  `asyncio_mode = "auto"`, markers `model` and `slow`) live in the same file.
 - `uv.lock` is committed and resolves 178 packages; `uv sync --frozen --extra mlx`
   produces a working environment on the M5 (torch 2.6.0, transformers 5.2.0,
   peft 0.21.2, `torch.backends.mps.is_available()` is `True`).

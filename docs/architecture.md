@@ -61,7 +61,7 @@ C, D and E depend only on `Synthesizer`/`StreamingSynthesizer`, so they are buil
 ### 2.10 Safety posture
 - Preset voices only (`voices/registry.yaml`); no endpoint, CLI flag or page accepts audio input (`test_no_audio_input_surface`). Perth watermark on all outputs; streamed detection rate reported. Common Voice audio never re-hosted.
 
-## 3. Resource plan on the M5 Pro (32 GB unified memory, shared with development and CI)
+## 3. Resource plan on the Apple M5 (10-core GPU, 32 GB unified memory, shared with development and CI)
 - One heavy job at a time (training ≈ 1–3 h/lang, eval ≈ 20–25 min/lang, bench on an idle machine). Real-model tests (`-m model`) are capped at two concurrent processes. CI runs CPU unit tests only with `HF_HUB_OFFLINE=1`.
 - Disk: ≤ 5 GB data; ≈ 8 GB HF cache; raw downloads deleted after subsetting.
 
@@ -76,7 +76,9 @@ Frozen after the foundation; changes go through one dedicated PR merged before d
 
 ## 5. MPS spike results
 
-Measured 2026-10-15 on the target machine (MacBook Pro, Apple M5 Pro, 32 GB, macOS 27.0.1, Python 3.12.13, `torch==2.6.0`, MPS), in a scratch environment outside the repo with `chatterbox-tts==0.1.7`, `peft==0.21.2` and the model pinned at revision `5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18`. The V3 weights were loaded with the sequence of upstream `from_local(t3_model="v3")`: `ve.pt` → `t3_mtl23ls_v3.safetensors` → `s3gen.pt` → `grapheme_mtl_merged_expanded_v1.json` → `conds.pt`, with the `torch.load` `map_location` patch from `example_for_mac.py`.
+The target machine reports itself as `Apple M5` via `sysctl -n machdep.cpu.brand_string`, and `system_profiler SPDisplaysDataType` reports `Chipset Model: Apple M5` with `Total Number of Cores: 10` (GPU). Chip strings are always read at runtime, never hard-coded.
+
+Measured 2026-10-15 on the target machine (MacBook Pro, Apple M5 (10-core GPU), 32 GB, macOS 27.0.1, Python 3.12.13, `torch==2.6.0`, MPS), in a scratch environment outside the repo with `chatterbox-tts==0.1.7`, `peft==0.21.2` and the model pinned at revision `5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18`. The V3 weights were loaded with the sequence of upstream `from_local(t3_model="v3")`: `ve.pt` → `t3_mtl23ls_v3.safetensors` → `s3gen.pt` → `grapheme_mtl_merged_expanded_v1.json` → `conds.pt`, with the `torch.load` `map_location` patch from `example_for_mac.py`.
 
 These numbers are lower bounds: they come from a single run made while the machine was under heavy concurrent load (other builds and interactive use). Throughput and the training step budget are re-measured on an idle machine before training starts, and the serving targets are judged only on idle-machine benchmarks.
 

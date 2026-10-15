@@ -1,0 +1,331 @@
+"""Single-worker inference engine for the TTS server.
+
+One dedicated thread owns the synthesizer. Requests enter a bounded
+``asyncio.Queue``; a full queue raises :class:`BusyError` immediately instead
+of waiting. The worker iterates ``StreamingSynthesizer.stream()`` and hands
+chunks back to the event loop with ``call_soon_threadsafe``, so no model call
+ever runs on the event loop thread or on more than one thread. Cancelling a
+job sets an event that the worker checks after every chunk, then it closes
+the generator and drops at most one extra chunk of work (D-43).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import concurrent.futures
+import contextlib
+import threading
+import time
+from collections.abc import AsyncGenerator, Callable
+from dataclasses import dataclass
+from typing import Any
+
+from polyglot_tts.errors import PolyglotTTSError
+from polyglot_tts.types import FloatArray, StreamingSynthesizer, SynthRequest, SynthResult
+
+DEFAULT_QUEUE_DEPTH = 32
+DEFAULT_FIRST_CHUNK_TOKENS = 25
+DEFAULT_CHUNK_TOKENS = 50
+DEFAULT_START_TIMEOUT_S = 60.0
+DEFAULT_STOP_TIMEOUT_S = 30.0
+WORKER_THREAD_NAME = "polyglot-tts-worker"
+
+type QueueItem = FloatArray | SynthResult | BaseException | None
+type JobCallback = Callable[[Any], None]
+
+
+class BusyError(PolyglotTTSError):
+    """Raised when the engine queue is full and the request must not wait."""
+
+
+@dataclass(frozen=True)
+class JobStats:
+    """Measurements the worker collected for one completed request."""
+
+    ttfa_ms: int
+    rtf: float
+    audio_s: float
+    compute_s: float
+
+
+class EngineJob:
+    """One queued unit of work plus its results channel."""
+
+    def __init__(self, request: SynthRequest) -> None:
+        self.request = request
+        self.started = threading.Event()
+        self.enqueued_at = 0.0
+        self.stats: JobStats | None = None
+        self.items: asyncio.Queue[QueueItem] = asyncio.Queue()
+        self._cancel = threading.Event()
+
+    def cancel(self) -> None:
+        """Ask the worker to stop this request (thread-safe)."""
+        self._cancel.set()
+
+    @property
+    def cancelled(self) -> bool:
+        """Whether cancellation has been requested or the consumer left."""
+        return self._cancel.is_set()
+
+    def _deliver(self, item: QueueItem) -> None:
+        """Enqueue one result item; runs on the event loop thread."""
+        self.items.put_nowait(item)
+
+    def _complete(self, stats: JobStats | None) -> None:
+        """Store stats and terminate the results channel; event loop thread."""
+        self.stats = stats
+        self.items.put_nowait(None)
+
+    def _fail(self, error: BaseException) -> None:
+        """Deliver an exception to the consumer; event loop thread."""
+        self.items.put_nowait(error)
+
+
+class StreamJob(EngineJob):
+    """A queued streaming synthesis request."""
+
+    def __init__(
+        self,
+        request: SynthRequest,
+        first_chunk_tokens: int = DEFAULT_FIRST_CHUNK_TOKENS,
+        chunk_tokens: int = DEFAULT_CHUNK_TOKENS,
+    ) -> None:
+        super().__init__(request)
+        self.first_chunk_tokens = first_chunk_tokens
+        self.chunk_tokens = chunk_tokens
+
+    async def stream(self) -> AsyncGenerator[FloatArray, None]:
+        """Yield audio chunks until the request ends.
+
+        Closing this iterator (a ``break`` in ``async for``, ``aclose()`` or
+        garbage collection) cancels the underlying worker job.
+        """
+        try:
+            while True:
+                item = await self.items.get()
+                if item is None:
+                    return
+                if isinstance(item, BaseException):
+                    raise item
+                if isinstance(item, SynthResult):
+                    raise RuntimeError("streaming job delivered an offline result")
+                yield item
+        finally:
+            self.cancel()
+
+
+class SynthJob(EngineJob):
+    """A queued offline synthesis request."""
+
+    async def result(self) -> SynthResult:
+        """Wait for the worker's result, re-raising any worker error."""
+        item = await self.items.get()
+        if item is None:
+            raise RuntimeError("offline job completed without a result")
+        if isinstance(item, BaseException):
+            raise item
+        if not isinstance(item, SynthResult):
+            raise RuntimeError("offline job delivered a chunk")
+        return item
+
+
+class Engine:
+    """A bounded-queue, single-worker wrapper around one synthesizer."""
+
+    def __init__(
+        self,
+        synthesizer: StreamingSynthesizer,
+        *,
+        queue_depth: int = DEFAULT_QUEUE_DEPTH,
+        start_timeout_s: float = DEFAULT_START_TIMEOUT_S,
+        stop_timeout_s: float = DEFAULT_STOP_TIMEOUT_S,
+    ) -> None:
+        if queue_depth < 1:
+            raise ValueError("queue_depth must be positive")
+        self._synth = synthesizer
+        self._queue_depth = queue_depth
+        self._start_timeout_s = start_timeout_s
+        self._stop_timeout_s = stop_timeout_s
+        self._sample_rate = int(synthesizer.sample_rate)
+        self._jobs: asyncio.Queue[EngineJob | None] | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._thread: threading.Thread | None = None
+        self._ready = threading.Event()
+        self._stopped = threading.Event()
+        self._error: BaseException | None = None
+        self._languages: tuple[str, ...] = ()
+        self._voices: tuple[str, ...] = ()
+
+    @property
+    def sample_rate(self) -> int:
+        """Output sample rate; read from the synthesizer at construction."""
+        return self._sample_rate
+
+    @property
+    def watermarked(self) -> bool:
+        """Whether the synthesizer watermarks its output (D-44)."""
+        return bool(getattr(self._synth, "watermarked", False))
+
+    @property
+    def queue_depth(self) -> int:
+        """Maximum number of queued (not running) requests."""
+        return self._queue_depth
+
+    def languages(self) -> list[str]:
+        """Language codes, cached from the worker thread at start."""
+        return list(self._languages)
+
+    def voices(self) -> list[str]:
+        """Voice ids, cached from the worker thread at start."""
+        return list(self._voices)
+
+    async def start(self) -> None:
+        """Start the worker thread and wait until it has met the synth."""
+        if self._thread is not None:
+            raise RuntimeError("engine already started")
+        self._loop = asyncio.get_running_loop()
+        self._jobs = asyncio.Queue(maxsize=self._queue_depth)
+        self._thread = threading.Thread(target=self._run, name=WORKER_THREAD_NAME, daemon=True)
+        self._thread.start()
+        ready = await asyncio.to_thread(self._ready.wait, self._start_timeout_s)
+        if not ready:
+            raise RuntimeError(f"engine worker did not start within {self._start_timeout_s} s")
+        if self._error is not None:
+            raise self._error
+
+    async def stop(self) -> None:
+        """Stop the worker thread once queued work is drained or cancelled."""
+        jobs = self._jobs
+        if jobs is None or self._thread is None:
+            return
+        await jobs.put(None)
+        await asyncio.to_thread(self._stopped.wait, self._stop_timeout_s)
+        self._jobs = None
+        self._loop = None
+        self._thread = None
+
+    async def submit(
+        self,
+        request: SynthRequest,
+        *,
+        first_chunk_tokens: int = DEFAULT_FIRST_CHUNK_TOKENS,
+        chunk_tokens: int = DEFAULT_CHUNK_TOKENS,
+    ) -> StreamJob:
+        """Queue a streaming request; raises :class:`BusyError` if full."""
+        job = StreamJob(request, first_chunk_tokens, chunk_tokens)
+        self._enqueue(job)
+        return job
+
+    async def synthesize(self, request: SynthRequest) -> SynthResult:
+        """Queue an offline request; raises :class:`BusyError` if full."""
+        job = SynthJob(request)
+        self._enqueue(job)
+        return await job.result()
+
+    def _enqueue(self, job: EngineJob) -> None:
+        jobs = self._jobs
+        if jobs is None or self._thread is None:
+            raise RuntimeError("engine is not running")
+        job.enqueued_at = time.perf_counter()
+        try:
+            jobs.put_nowait(job)
+        except asyncio.QueueFull as exc:
+            raise BusyError(f"engine queue is full (depth {self._queue_depth})") from exc
+
+    # --- worker thread only from here on ---
+
+    def _run(self) -> None:
+        try:
+            self._languages = tuple(self._synth.languages())
+            self._voices = tuple(self._synth.voices())
+        except BaseException as exc:  # noqa: BLE001 - reported to start()
+            self._error = exc
+        finally:
+            self._ready.set()
+        if self._error is None:
+            try:
+                self._work()
+            except BaseException as exc:  # noqa: BLE001 - worker must not crash silently
+                self._error = exc
+        self._stopped.set()
+
+    def _work(self) -> None:
+        loop = self._loop
+        jobs = self._jobs
+        assert loop is not None and jobs is not None
+        while True:
+            try:
+                job = asyncio.run_coroutine_threadsafe(jobs.get(), loop).result()
+            except (RuntimeError, concurrent.futures.CancelledError):
+                break
+            if job is None:
+                break
+            if isinstance(job, StreamJob):
+                self._run_stream(job)
+            elif isinstance(job, SynthJob):
+                self._run_synth(job)
+            else:  # pragma: no cover - guarded by construction
+                raise RuntimeError(f"unsupported job type: {type(job).__name__}")
+
+    def _run_stream(self, job: StreamJob) -> None:
+        job.started.set()
+        if job.cancelled:
+            self._post(job._complete, None)
+            return
+        started = time.perf_counter()
+        first_chunk_at: float | None = None
+        samples = 0
+        try:
+            generator = self._synth.stream(job.request, job.first_chunk_tokens, job.chunk_tokens)
+            try:
+                for chunk in generator:
+                    if job.cancelled:
+                        break
+                    now = time.perf_counter()
+                    if first_chunk_at is None:
+                        first_chunk_at = now
+                    samples += int(chunk.shape[0])
+                    self._post(job._deliver, chunk)
+            finally:
+                close = getattr(generator, "close", None)
+                if callable(close):
+                    close()
+        except BaseException as exc:  # noqa: BLE001 - forwarded to the consumer
+            self._post(job._fail, exc)
+            return
+        if job.cancelled:
+            self._post(job._complete, None)
+            return
+        finished = time.perf_counter()
+        compute_s = finished - started
+        audio_s = samples / self._sample_rate if self._sample_rate else 0.0
+        stats = JobStats(
+            ttfa_ms=(
+                0
+                if first_chunk_at is None
+                else max(0, int(round((first_chunk_at - job.enqueued_at) * 1000.0)))
+            ),
+            rtf=(compute_s / audio_s) if audio_s > 0 else 0.0,
+            audio_s=audio_s,
+            compute_s=compute_s,
+        )
+        self._post(job._complete, stats)
+
+    def _run_synth(self, job: SynthJob) -> None:
+        job.started.set()
+        try:
+            result = self._synth.synthesize(job.request)
+        except BaseException as exc:  # noqa: BLE001 - forwarded to the consumer
+            self._post(job._fail, exc)
+            return
+        self._post(job._deliver, result)
+        self._post(job._complete, None)
+
+    def _post(self, callback: JobCallback, argument: object) -> None:
+        """Call a job callback on the event loop thread, tolerating shutdown."""
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        with contextlib.suppress(RuntimeError):
+            loop.call_soon_threadsafe(callback, argument)

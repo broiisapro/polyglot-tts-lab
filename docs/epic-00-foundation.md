@@ -20,7 +20,7 @@ touching each other's files or the lockfile.
   a `dev` dependency group. Ruff, mypy and pytest configuration (`testpaths`,
   `asyncio_mode = "auto"`, markers `model` and `slow`) live in the same file.
 - `uv.lock` is committed and resolves 178 packages; `uv sync --frozen --extra mlx`
-  produces a working environment on the M5 (torch 2.6.0, transformers 5.2.0,
+  produces a working environment on the M5 Pro (torch 2.6.0, transformers 5.2.0,
   peft 0.21.2, `torch.backends.mps.is_available()` is `True`).
 - `src/polyglot_tts/` holds `types.py`, `errors.py`, `schemas.py`, `config.py`,
   `audio.py`, `fakes.py`, `cli.py`, `cli_common.py`, and the subpackages `data`,
@@ -59,7 +59,9 @@ full tree. Workstreams implement their own `cli.py` bodies and never edit the ro
 ### Configs
 
 - `configs/model.yaml` pins `ResembleAI/chatterbox` at
-  `5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18`, lists the five model files, the device
+  `5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18`, lists the five files upstream
+  `from_local(t3_model="v3")` reads (`ve.pt`, `t3_mtl23ls_v3.safetensors`,
+  `s3gen.pt`, `grapheme_mtl_merged_expanded_v1.json`, `conds.pt`), the device
   policy (`mps` then `cpu`) and `dtype: fp32`.
 - `configs/languages/<code>.yaml` (8 files) carry the language table (name, script,
   FLEURS config, Common Voice locale, Whisper code, proxy language), the training
@@ -120,7 +122,8 @@ weights are needed by the default test run.
 ## Key decisions and reasoning
 
 - **Every Phase 1 dependency at once.** The lockfile was created once in this epic so
-  no later branch touches it. `uv lock` resolved the full set on the first attempt
+  workstream branches never touch it and later dependency changes ship as single
+  dedicated PRs (see Corrections). `uv lock` resolved the full set on the first attempt
   and the vendoring contingency was not needed.
 - **`extra="forbid"` everywhere.** Config and schema models reject unknown keys, so a
   typo in a YAML file or a drifted JSON artefact fails loudly.
@@ -290,6 +293,37 @@ small PR.
 - `recorded_asr/fake.json` carries `"model": "synthetic"` as the fixture format
   permits, since its transcripts are constructed, not recorded.
 
+## Corrections
+
+Found in the foundation audit and fixed before parallel work started; shipped as issues
+#13 and #14.
+
+- **Lockfile (#13).** `pyarrow` is constrained to `>=24,<26` (pyarrow 26 refuses the
+  pinned NumPy 1.26.4) and `setuptools` to `<81` (`resemble-perth` imports
+  `pkg_resources`; without the pin `perth.PerthImplicitWatermarker` is silently `None`
+  and outputs would reach the wire unwatermarked). `uv.lock` moved `pyarrow` 26.0.0 →
+  25.0.1 and `setuptools` 84.0.0 → 80.10.2; no other package changed.
+  `tests/test_dependencies.py` guards both.
+- **Chatterbox V3 file list.** The five files `configs/model.yaml` names are the ones
+  upstream `from_local(t3_model="v3")` actually reads: `ve.pt`,
+  `t3_mtl23ls_v3.safetensors`, `s3gen.pt`, `grapheme_mtl_merged_expanded_v1.json`,
+  `conds.pt`. The earlier `s3gen_v3.safetensors` / `ve.safetensors` pair was wrong;
+  `chatterbox-tts==0.1.7` has no `t3_model` argument (it hard-codes V2), so the
+  project's loader replicates upstream `from_local` for V3 from the pinned snapshot.
+- **Chip.** The build machine is a MacBook Pro with Apple M5 Pro and 32 GB of unified
+  memory; the earlier "Apple M5" wording was wrong. Chip strings are never hard-coded:
+  `ptl doctor` and `/healthz` report the value read at runtime.
+- **FLEURS speaker ids.** FLEURS ships no speaker ids, so each FLEURS clip is its own
+  speaker, with `speaker_id = sha256(salt + utt_id)[:16]` (the fixture manifests use
+  the salt `polyglot-tts-lab/fleurs/v1`) instead of gender placeholders. Conditioning
+  prompts for FLEURS-source training come from the same clip, and the speaker-disjoint
+  val split and per-speaker cap apply only to Common Voice languages; FLEURS speakers
+  may overlap across splits, which the report notes.
+- **Spike wording.** The spike numbers are lower bounds from a single run on a loaded
+  machine. The throughput re-measure on an idle machine sets the final step budget
+  (cap 4,000), and the fp32-vs-bf16 comparison is not yet finalised;
+  `docs/architecture.md` §5 states both.
+
 ## Known limitations and deferred items
 
 - Required status checks on `main` are added only after the CI workflow has reported
@@ -300,7 +334,7 @@ small PR.
   tokenizer extension, warm start, training, evaluation, serving, the site and MOS
   aggregation are later epics' work.
 - `configs/train/_base.yaml` carries placeholder training values; `max_steps: 3000`
-  is close to the spike's recommended 2,925 steps at batch 8 (see
+  is close to the spike's provisional 2,925 steps at batch 8 (see
   `docs/architecture.md`). The integration epic sets the final value.
 - `configs/eval.yaml` and `configs/site.yaml` are owned by later workstreams; their
   pydantic loaders and slots in the config-loading test already exist.

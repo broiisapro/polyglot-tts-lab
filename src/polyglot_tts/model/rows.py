@@ -129,8 +129,12 @@ class TextRowTable:
             )
         self.restore_pristine()
         with torch.no_grad():
-            self.emb_weight.data[ids] = emb_rows.to(self.emb_weight.dtype)
-            self.head_weight.data[ids] = head_rows.to(self.head_weight.dtype)
+            self.emb_weight.data[ids] = emb_rows.to(
+                device=self.emb_weight.device, dtype=self.emb_weight.dtype
+            )
+            self.head_weight.data[ids] = head_rows.to(
+                device=self.head_weight.device, dtype=self.head_weight.dtype
+            )
 
     def install_gradient_mask(self) -> None:
         """Zero the gradient of every original row on the live parameters.

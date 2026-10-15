@@ -1,0 +1,39 @@
+{
+  "backend": "recorded",
+  "model": "mlx-community/whisper-large-v3-mlx",
+  "language_forced": true,
+  "entries": {
+    "gt/fleurs_vi_vn_275587037038888788": {
+      "language": "vi",
+      "text": "Không ai có mặt trong căn hộ."
+    },
+    "gt/fleurs_vi_vn_4886890124583140951": {
+      "language": "vi",
+      "text": "Ông qua đời ở Osaka vào thứ ba"
+    },
+    "gt/fleurs_vi_vn_9987170542607307635": {
+      "language": "vi",
+      "text": "Đó là vụ sáp nhập lớn nhất trong lịch sử của AirBike"
+    },
+    "gt/fleurs_vi_vn_795242709288775114": {
+      "language": "vi",
+      "text": "Nguyên nhân gây ra cái chết được công bố là ung thư ống mật trong gan"
+    },
+    "gt/fleurs_vi_vn_6988818705852242545": {
+      "language": "vi",
+      "text": "Khi viên trước đó đến, căn hộ đã nổ tung"
+    },
+    "gt/fleurs_vi_vn_14358166247725075559": {
+      "language": "vi",
+      "text": "Hầu hết TV đều được thiết kế theo hướng làm hài lòng công chúng."
+    },
+    "gt/fleurs_vi_vn_5273906803563808815": {
+      "language": "vi",
+      "text": "Hầu hết TV đều được thiết kế theo hướng làm hài lòng công chúng"
+    },
+    "gt/fleurs_vi_vn_635143156441092692": {
+      "language": "vi",
+      "text": "Những năm cuối thế kỷ 18, Việt Nam cũng xâm lược Campuchia."
+    }
+  }
+}

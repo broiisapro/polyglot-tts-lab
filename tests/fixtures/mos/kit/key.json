@@ -1,0 +1,26 @@
+{
+  "item_0001": {
+    "system": "gt",
+    "utt_id": "fleurs_pa_in_3599754193300304600"
+  },
+  "item_0002": {
+    "system": "base",
+    "utt_id": "fleurs_pa_in_3599754193300304600"
+  },
+  "item_0003": {
+    "system": "ft",
+    "utt_id": "fleurs_pa_in_3599754193300304600"
+  },
+  "item_0004": {
+    "system": "gt",
+    "utt_id": "fleurs_pa_in_4158589786049215315"
+  },
+  "item_0005": {
+    "system": "base",
+    "utt_id": "fleurs_pa_in_4158589786049215315"
+  },
+  "item_0006": {
+    "system": "ft",
+    "utt_id": "fleurs_pa_in_4158589786049215315"
+  }
+}

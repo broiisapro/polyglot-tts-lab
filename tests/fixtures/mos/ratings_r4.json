@@ -1,0 +1,33 @@
+{
+  "kit_id": "fixture",
+  "rater_id": "r4",
+  "lang": "pa",
+  "native": true,
+  "headphones": true,
+  "ratings": [
+    {
+      "item_id": "item_0001",
+      "score": 3
+    },
+    {
+      "item_id": "item_0002",
+      "score": 2
+    },
+    {
+      "item_id": "item_0003",
+      "score": 4
+    },
+    {
+      "item_id": "item_0004",
+      "score": 4
+    },
+    {
+      "item_id": "item_0005",
+      "score": 3
+    },
+    {
+      "item_id": "item_0006",
+      "score": 3
+    }
+  ]
+}

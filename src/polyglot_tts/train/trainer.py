@@ -1,0 +1,470 @@
+"""The per-language training loop.
+
+Trains one LoRA adapter plus the new text rows of one language. The loss is
+computed here (`T3.loss` mis-shapes its logits, so the two cross-entropies are
+transposed explicitly), every step builds a fresh `T3Cond`, and the run is
+resumable: optimizer, scheduler and torch RNG state all live in the checkpoint.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import math
+import random
+import time
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+from polyglot_tts.audio import save_wav
+from polyglot_tts.config import ModelConfig, TrainConfig
+from polyglot_tts.model import generate, lora, rows, tokenizer_ext, warmstart
+from polyglot_tts.model.loader import ChatterboxV3
+from polyglot_tts.train import checkpoint as ckpt
+from polyglot_tts.train.dataset import PrecomputedSample, TextSpeechBatch, collate, pad_stack
+from polyglot_tts.types import Audio
+
+IGNORE_INDEX = -100
+GRAD_CLIP = 1.0
+VALIDATION_WAVS = 5
+WARMUP_CAP = 100
+
+
+@dataclass
+class TrainableModel:
+    """A loaded base model with the extension, rows and adapters applied."""
+
+    t3: Any
+    raw_tokenizer: Any
+    row_table: rows.TextRowTable
+    lora: lora.LoraController
+    base_vocab: dict[str, int]
+    language: str
+    language_ids: list[int]
+    base_revision: str
+    tokenizer_sha256: str
+    device: str = "cpu"
+    s3gen: Any | None = None
+    conds: Any | None = None
+    warnings: list[str] = field(default_factory=list)
+
+    @property
+    def backbone(self) -> Any:
+        return self.t3.tfmr
+
+
+def build_trainable_model(
+    train_config: TrainConfig,
+    model_config: ModelConfig,
+    bundle: ChatterboxV3,
+    tokenizer_dir: str | Path,
+) -> TrainableModel:
+    """Extend, warm-start, mask and LoRA-inject the loaded base model."""
+    if not train_config.lang:
+        raise ValueError("the train config needs a lang")
+    language = train_config.lang
+    plan = tokenizer_ext.load_plan(tokenizer_dir)
+    extended = tokenizer_ext.load_extended_tokenizer(tokenizer_dir)
+    base_vocab = {
+        token: token_id
+        for token, token_id in extended.vocab.items()
+        if token_id < plan.base_vocab_size
+    }
+    new_ids = [entry.id for entry in plan.new_tokens]
+    table = rows.resize_text_rows(bundle.t3, plan.extended_vocab_size, new_ids=new_ids)
+    warnings = warmstart.apply_warmstart(bundle.t3, plan, base_vocab)
+    table.capture_pristine()
+    table.install_gradient_mask()
+    controller = lora.inject_lora(bundle.t3, train_config.lora, [language])
+    controller.activate(language)
+    language_ids = [entry.id for entry in plan.new_tokens if language in entry.languages]
+    return TrainableModel(
+        t3=bundle.t3,
+        raw_tokenizer=extended.tokenizer,
+        row_table=table,
+        lora=controller,
+        base_vocab=base_vocab,
+        language=language,
+        language_ids=language_ids,
+        base_revision=model_config.revision,
+        tokenizer_sha256=tokenizer_ext.tokenizer_sha256(tokenizer_dir),
+        device=bundle.device,
+        s3gen=bundle.s3gen,
+        conds=bundle.conds,
+        warnings=warnings,
+    )
+
+
+@dataclass
+class TrainSummary:
+    lang: str
+    run_dir: Path
+    adapter_dir: Path | None
+    steps: int
+    losses: list[float]
+    best_val_loss: float | None
+    elapsed_s: float
+
+
+def batch_plan(n_samples: int, batch_size: int, max_steps: int, seed: int) -> list[list[int]]:
+    """A deterministic, resumable sequence of index batches."""
+    if n_samples <= 0:
+        raise ValueError("no training samples")
+    plan: list[list[int]] = []
+    epoch = 0
+    while len(plan) < max_steps:
+        rng = np.random.default_rng(seed + epoch)
+        order = rng.permutation(n_samples)
+        plan.extend(
+            order[start : start + batch_size].tolist() for start in range(0, n_samples, batch_size)
+        )
+        epoch += 1
+    return plan[:max_steps]
+
+
+class Trainer:
+    """One training run for one language."""
+
+    def __init__(
+        self,
+        model: TrainableModel,
+        config: TrainConfig,
+        run_dir: str | Path,
+        adapter_dir: str | Path | None = None,
+        manifest_sha256: str = "",
+        max_steps: int | None = None,
+    ) -> None:
+        self.model = model
+        self.config = config
+        self.run_dir = Path(run_dir)
+        self.adapter_dir = Path(adapter_dir) if adapter_dir is not None else None
+        self.manifest_sha256 = manifest_sha256
+        self.max_steps = max_steps if max_steps is not None else config.max_steps
+        self.run_dir.mkdir(parents=True, exist_ok=True)
+        self.metrics_path = self.run_dir / "metrics.jsonl"
+        self.optimizer = torch.optim.AdamW(
+            [
+                {"params": model.lora.trainable_parameters(), "lr": config.lr},
+                {
+                    "params": [model.row_table.emb_param, model.row_table.head_param],
+                    "lr": config.new_rows_lr,
+                },
+            ],
+            weight_decay=0.0,
+        )
+        self.scheduler = torch.optim.lr_scheduler.LambdaLR(
+            self.optimizer, lr_lambda=self._lr_lambda
+        )
+        self._frozen_emb = model.row_table.emb_param.detach()[
+            : model.row_table.old_vocab_size
+        ].clone()
+        self._frozen_head = model.row_table.head_param.detach()[
+            : model.row_table.old_vocab_size
+        ].clone()
+
+    def _lr_lambda(self, step: int) -> float:
+        warmup = max(1, min(WARMUP_CAP, self.max_steps // 10))
+        if step < warmup:
+            return (step + 1) / warmup
+        progress = (step - warmup) / max(1, self.max_steps - warmup)
+        return 0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * progress))
+
+    def _autocast(self) -> Any:
+        if self.config.dtype == "bf16":
+            device_type = "mps" if self.model.device == "mps" else "cpu"
+            return torch.autocast(device_type=device_type, dtype=torch.bfloat16)
+        return contextlib.nullcontext()
+
+    def _encode_text(self, text: str) -> torch.Tensor:
+        ids = tokenizer_ext.encode_text(
+            self.model.raw_tokenizer,
+            text,
+            self.model.language,
+            lowercase=True,
+            nfkd_normalize=False,
+        )
+        return torch.tensor(
+            [self.model.t3.hp.start_text_token, *ids, self.model.t3.hp.stop_text_token],
+            dtype=torch.int64,
+        )
+
+    def _make_batch(self, samples: list[PrecomputedSample]) -> TextSpeechBatch:
+        text_ids = [self._encode_text(sample.text) for sample in samples]
+        return collate(samples, text_ids).to(self.model.device)
+
+    def _make_cond(self, samples: list[PrecomputedSample]) -> Any:
+        from chatterbox.models.t3.modules.cond_enc import T3Cond
+
+        speaker = torch.cat([sample.speaker_emb for sample in samples], dim=0)
+        prompts, _ = pad_stack([sample.cond_prompt_tokens for sample in samples])
+        batch = len(samples)
+        return T3Cond(
+            speaker_emb=speaker.to(self.model.device),
+            cond_prompt_speech_tokens=prompts.to(self.model.device),
+            emotion_adv=0.5 * torch.ones(batch, 1, 1, device=self.model.device),
+        )
+
+    def _losses(self, out: Any, batch: TextSpeechBatch) -> tuple[torch.Tensor, torch.Tensor]:
+        text_lens = batch.text_token_lens
+        speech_lens = batch.speech_token_lens
+        mask_text = (
+            torch.arange(out.text_logits.size(1), device=out.text_logits.device)[None]
+            >= text_lens[:, None]
+        )
+        mask_speech = (
+            torch.arange(out.speech_logits.size(1), device=out.speech_logits.device)[None]
+            >= speech_lens[:, None]
+        )
+        masked_text = batch.text_tokens.masked_fill(mask_text, IGNORE_INDEX)
+        masked_speech = batch.speech_tokens.masked_fill(mask_speech, IGNORE_INDEX)
+        loss_text = F.cross_entropy(
+            out.text_logits.transpose(1, 2), masked_text, ignore_index=IGNORE_INDEX
+        )
+        loss_speech = F.cross_entropy(
+            out.speech_logits.transpose(1, 2), masked_speech, ignore_index=IGNORE_INDEX
+        )
+        return loss_speech, loss_text
+
+    def _forward(self, samples: list[PrecomputedSample]) -> tuple[torch.Tensor, torch.Tensor]:
+        batch = self._make_batch(samples)
+        cond = self._make_cond(samples)
+        with self._autocast():
+            out = self.model.t3(
+                t3_cond=cond,
+                text_tokens=batch.text_tokens,
+                text_token_lens=batch.text_token_lens,
+                speech_tokens=batch.speech_tokens,
+                speech_token_lens=batch.speech_token_lens,
+                training=True,
+            )
+            return self._losses(out, batch)
+
+    def rows_frozen(self) -> bool:
+        """Whether the original rows are still bit-identical to the snapshot."""
+        old = self.model.row_table.old_vocab_size
+        emb_ok = torch.equal(self.model.row_table.emb_param.detach()[:old], self._frozen_emb)
+        head_ok = torch.equal(self.model.row_table.head_param.detach()[:old], self._frozen_head)
+        return emb_ok and head_ok
+
+    def validate(self, val_samples: list[PrecomputedSample]) -> float:
+        """Mean speech-token cross-entropy on the validation samples."""
+        if not val_samples:
+            return float("nan")
+        self.model.t3.eval()
+        total = 0.0
+        count = 0
+        with torch.no_grad():
+            for start in range(0, len(val_samples), self.config.batch_size):
+                chunk = val_samples[start : start + self.config.batch_size]
+                loss_speech, _ = self._forward(chunk)
+                total += float(loss_speech.item()) * len(chunk)
+                count += len(chunk)
+        self.model.t3.train()
+        return total / count
+
+    def _write_validation_wavs(self, step: int, samples: list[PrecomputedSample]) -> None:
+        if self.model.s3gen is None or self.model.conds is None:
+            return
+        target = self.run_dir / "val_audio" / f"step_{step:08d}"
+        target.mkdir(parents=True, exist_ok=True)
+        for index, sample in enumerate(samples[:VALIDATION_WAVS]):
+            text_tokens = generate.text_tokens_for_inference(
+                self.model.raw_tokenizer,
+                sample.text,
+                self.model.language,
+                self.model.t3.hp.start_text_token,
+                self.model.t3.hp.stop_text_token,
+            )
+            cond = self._make_cond([sample])
+            tokens = generate.generate_speech_tokens(
+                self.model.t3,
+                text_tokens,
+                cond,
+                seed=self.config.seed,
+                greedy=True,
+            )
+            wav = generate.vocode_speech_tokens(self.model.s3gen, tokens, self.model.conds.gen)
+            save_wav(Audio(samples=wav, sample_rate=24000), target / f"{index:02d}.wav")
+
+    def _save_adapter(self, step: int, val_loss: float | None) -> Path:
+        if self.adapter_dir is None:
+            raise ValueError("no adapter directory configured")
+        text_rows = self.model.row_table.current_rows(self.model.language_ids)
+        meta = {
+            "base_revision": self.model.base_revision,
+            "tokenizer_sha256": self.model.tokenizer_sha256,
+            "seed": self.config.seed,
+            "steps": step,
+            "manifest_sha256": self.manifest_sha256,
+            "val_loss": val_loss,
+            "run_dir": str(self.run_dir),
+        }
+        return lora.save_adapter(
+            self.adapter_dir,
+            self.model.language,
+            self.model.backbone,
+            self.model.language,
+            text_rows,
+            meta,
+        )
+
+    def _log(self, payload: dict[str, Any]) -> None:
+        with self.metrics_path.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(payload, sort_keys=True) + "\n")
+
+    def train(
+        self,
+        train_samples: list[PrecomputedSample],
+        val_samples: list[PrecomputedSample] | None = None,
+        *,
+        resume: bool = False,
+        max_steps: int | None = None,
+        ckpt_every: int | None = None,
+        eval_every: int | None = None,
+        write_wavs: bool = True,
+    ) -> TrainSummary:
+        """Run (or resume) the loop and return the run summary.
+
+        `max_steps` stops this call early without changing the schedule horizon
+        (`self.max_steps`), which is what makes an interrupted-and-resumed run
+        follow the same learning-rate curve as an uninterrupted one.
+        """
+        started = time.perf_counter()
+        val_samples = val_samples or []
+        step_limit = max_steps if max_steps is not None else self.max_steps
+        ckpt_every = ckpt_every if ckpt_every is not None else self.config.ckpt_every
+        eval_every = eval_every if eval_every is not None else self.config.eval_every
+        plan = batch_plan(
+            len(train_samples), self.config.batch_size, self.max_steps, self.config.seed
+        )
+
+        start_step = 0
+        best_val: float | None = None
+        self.model.lora.activate(self.model.language)
+        self.model.t3.train()
+        restored = False
+        if resume:
+            info = ckpt.latest_checkpoint(self.run_dir)
+            if info is not None:
+                start_step, best_val = ckpt.load_checkpoint(
+                    info,
+                    backbone=self.model.backbone,
+                    adapter_name=self.model.language,
+                    optimizer=self.optimizer,
+                    scheduler=self.scheduler,
+                )
+                rows_path = info.path / ckpt.ROWS_FILE
+                if rows_path.is_file():
+                    from polyglot_tts.model.rows import load_text_rows
+
+                    self.model.row_table.activate_rows(load_text_rows(rows_path))
+                restored = True
+        if not restored:
+            torch.manual_seed(self.config.seed)
+            random.seed(self.config.seed)
+            np.random.seed(self.config.seed)
+        if start_step >= step_limit:
+            return TrainSummary(
+                lang=self.model.language,
+                run_dir=self.run_dir,
+                adapter_dir=None,
+                steps=start_step,
+                losses=[],
+                best_val_loss=best_val,
+                elapsed_s=time.perf_counter() - started,
+            )
+
+        losses: list[float] = []
+        adapter_dir: Path | None = None
+        for step in range(start_step, step_limit):
+            samples = [train_samples[index] for index in plan[step]]
+            step_started = time.perf_counter()
+            self.optimizer.zero_grad(set_to_none=True)
+            loss_speech, loss_text = self._forward(samples)
+            loss = loss_speech + self.config.loss.text * loss_text
+            loss.backward()  # type: ignore[no-untyped-call]
+            torch.nn.utils.clip_grad_norm_(
+                [
+                    *self.model.lora.trainable_parameters(),
+                    self.model.row_table.emb_param,
+                    self.model.row_table.head_param,
+                ],
+                GRAD_CLIP,
+            )
+            self.optimizer.step()
+            self.scheduler.step()
+            loss_value = float(loss.item())
+            losses.append(loss_value)
+            self._log(
+                {
+                    "step": step + 1,
+                    "loss": loss_value,
+                    "loss_speech": float(loss_speech.item()),
+                    "loss_text": float(loss_text.item()),
+                    "lr": float(self.scheduler.get_last_lr()[0]),
+                    "rows_frozen": self.rows_frozen(),
+                    "elapsed_s": time.perf_counter() - step_started,
+                }
+            )
+            done = step + 1
+            if eval_every > 0 and val_samples and (done % eval_every == 0 or done == step_limit):
+                val_loss = self.validate(val_samples)
+                if best_val is None or val_loss < best_val:
+                    best_val = val_loss
+                    if self.adapter_dir is not None:
+                        adapter_dir = self._save_adapter(done, val_loss)
+                if write_wavs:
+                    self._write_validation_wavs(done, val_samples)
+            if ckpt_every > 0 and done % ckpt_every == 0:
+                ckpt.save_checkpoint(
+                    self.run_dir,
+                    done,
+                    backbone=self.model.backbone,
+                    adapter_name=self.model.language,
+                    rows=self.model.row_table.current_rows(self.model.row_table.new_ids),
+                    optimizer=self.optimizer,
+                    scheduler=self.scheduler,
+                    best_val_loss=best_val,
+                    meta={
+                        "lang": self.model.language,
+                        "base_revision": self.model.base_revision,
+                        "tokenizer_sha256": self.model.tokenizer_sha256,
+                        "manifest_sha256": self.manifest_sha256,
+                        "seed": self.config.seed,
+                    },
+                )
+
+        if self.adapter_dir is not None and losses:
+            final_val = self.validate(val_samples) if val_samples else None
+            if final_val is not None and (best_val is None or final_val <= best_val):
+                best_val = final_val
+            adapter_dir = self._save_adapter(step_limit, best_val)
+        return TrainSummary(
+            lang=self.model.language,
+            run_dir=self.run_dir,
+            adapter_dir=adapter_dir,
+            steps=step_limit,
+            losses=losses,
+            best_val_loss=best_val,
+            elapsed_s=time.perf_counter() - started,
+        )
+
+
+def new_run_dir(runs_dir: str | Path, lang: str) -> Path:
+    """A fresh timestamped run directory."""
+    stamp = datetime.now(UTC).strftime("%Y%m%d-%H%M%S")
+    return Path(runs_dir) / lang / stamp
+
+
+def latest_run_dir(runs_dir: str | Path, lang: str) -> Path | None:
+    root = Path(runs_dir) / lang
+    if not root.is_dir():
+        return None
+    candidates = sorted(path for path in root.iterdir() if path.is_dir())
+    return candidates[-1] if candidates else None

@@ -98,6 +98,19 @@ class TextRowTable:
             self.emb_weight.data[self.new_ids] = self.pristine_emb.to(self.emb_weight.dtype)
             self.head_weight.data[self.new_ids] = self.pristine_head.to(self.head_weight.dtype)
 
+    def current_rows(self, ids: list[int] | torch.Tensor) -> TextRows:
+        """The live rows for a set of new ids, ready to save."""
+        ids_tensor = torch.as_tensor(ids, dtype=torch.int64)
+        return TextRows(
+            emb_ids=ids_tensor,
+            emb_rows=self.emb_weight.detach()[ids_tensor].clone(),
+            head_rows=self.head_weight.detach()[ids_tensor].clone(),
+        )
+
+    def activate_rows(self, rows: TextRows) -> None:
+        """`activate` for a `TextRows` bundle."""
+        self.activate(rows.emb_ids, rows.emb_rows, rows.head_rows)
+
     def activate(
         self,
         emb_ids: torch.Tensor,

@@ -1,0 +1,60 @@
+{
+  "schema_version": 1,
+  "lang": "ur",
+  "fleurs_config": "ur_pk",
+  "n_utts": 100,
+  "asr": {
+    "backend": "recorded",
+    "model": "synthetic",
+    "revision": "n/a",
+    "language_forced": "ur"
+  },
+  "voice_id": "default",
+  "seed_policy": "sha256(utt_id)[:8] % 2**31",
+  "systems": {
+    "gt": {
+      "cer": 0.13,
+      "cer_ci95": [
+        0.1105,
+        0.1495
+      ],
+      "wer": 0.208
+    },
+    "base": {
+      "cer": 0.84,
+      "cer_ci95": [
+        0.714,
+        0.966
+      ],
+      "wer": 0.882,
+      "sim_wavlm": 0.615,
+      "sim_ecapa": 0.295,
+      "utmos": 2.06
+    },
+    "ft": {
+      "cer": 0.205,
+      "cer_ci95": [
+        0.1742,
+        0.2357
+      ],
+      "wer": 0.3075,
+      "sim_wavlm": 0.79,
+      "sim_ecapa": 0.43,
+      "utmos": 2.99
+    }
+  },
+  "adapter": {
+    "path": "artifacts/adapters/ur",
+    "sha256": "fixture",
+    "steps": 3000,
+    "train_hours": 3.0,
+    "train_source": "fleurs-train"
+  },
+  "base_model": {
+    "repo": "ResembleAI/chatterbox",
+    "revision": "5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18",
+    "t3": "v3"
+  },
+  "git_sha": "fixture",
+  "created_at": "2026-01-01T00:00:00Z"
+}

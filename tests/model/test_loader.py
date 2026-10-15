@@ -69,6 +69,7 @@ def test_t3_checkpoint_name_rejects_unknown_alias() -> None:
 def test_download_model_files_uses_pinned_revision_and_allow_patterns(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising=False)
     calls: list[dict[str, object]] = []
 
     def fake_snapshot_download(**kwargs: object) -> str:

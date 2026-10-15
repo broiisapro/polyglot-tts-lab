@@ -20,7 +20,7 @@ touching each other's files or the lockfile.
   a `dev` dependency group. Ruff, mypy and pytest configuration (`testpaths`,
   `asyncio_mode = "auto"`, markers `model` and `slow`) live in the same file.
 - `uv.lock` is committed and resolves 178 packages; `uv sync --frozen --extra mlx`
-  produces a working environment on the M5 Pro (torch 2.6.0, transformers 5.2.0,
+  produces a working environment on the Apple M5 (torch 2.6.0, transformers 5.2.0,
   peft 0.21.2, `torch.backends.mps.is_available()` is `True`).
 - `src/polyglot_tts/` holds `types.py`, `errors.py`, `schemas.py`, `config.py`,
   `audio.py`, `fakes.py`, `cli.py`, `cli_common.py`, and the subpackages `data`,
@@ -310,8 +310,11 @@ Found in the foundation audit and fixed before parallel work started; shipped as
   `conds.pt`. The earlier `s3gen_v3.safetensors` / `ve.safetensors` pair was wrong;
   `chatterbox-tts==0.1.7` has no `t3_model` argument (it hard-codes V2), so the
   project's loader replicates upstream `from_local` for V3 from the pinned snapshot.
-- **Chip.** The build machine is a MacBook Pro with Apple M5 Pro and 32 GB of unified
-  memory; the earlier "Apple M5" wording was wrong. Chip strings are never hard-coded:
+- **Chip.** The build machine reports itself as Apple M5 (10-core GPU) with 32 GB of
+  unified memory: `sysctl -n machdep.cpu.brand_string` prints `Apple M5`, and
+  `system_profiler SPDisplaysDataType` reports `Chipset Model: Apple M5` with
+  `Total Number of Cores: 10` (GPU). The earlier wording named a higher chip variant;
+  the machine's own report is authoritative. Chip strings are never hard-coded:
   `ptl doctor` and `/healthz` report the value read at runtime.
 - **FLEURS speaker ids.** FLEURS ships no speaker ids, so each FLEURS clip is its own
   speaker, with `speaker_id = sha256(salt + utt_id)[:16]` (the fixture manifests use

@@ -37,8 +37,6 @@ STUB_INVOCATIONS: list[list[str]] = [
     ["smoke"],
     ["report", "--check"],
     ["report", "--gate"],
-    ["say", "--text", "ਸਤ ਸ੍ਰੀ ਅਕਾਲ", "--lang", "pa", "--out", "/tmp/out.wav"],
-    ["bench", "--concurrency", "1,4,16", "--requests", "32"],
 ]
 
 

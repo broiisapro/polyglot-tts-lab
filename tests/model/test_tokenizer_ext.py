@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any
 
 import pytest
 from typer.testing import CliRunner
@@ -12,73 +11,11 @@ from typer.testing import CliRunner
 from polyglot_tts.cli import app
 from polyglot_tts.config import LANGUAGES, load_language_configs
 from polyglot_tts.model import tokenizer_ext
+from tests.model.tokenizer_fixture import BASE_TOKENS, make_base_tokenizer
 
 runner = CliRunner()
 
 LANGUAGE_CONFIGS = load_language_configs(Path(__file__).resolve().parents[2] / "configs/languages")
-
-BASE_TOKENS = [
-    "[STOP]",
-    "[UNK]",
-    "[SPACE]",
-    "[START]",
-    *list("abcdefghijklmnopqrstuvwxyz"),
-    "[hi]",
-    "[ar]",
-    "[ru]",
-    "[en]",
-    "[it]",
-    "स",
-    "ब",
-    "य",
-    "ب",
-    "ك",
-    "ي",
-    "ت",
-    "د",
-    "ر",
-    "ن",
-]
-SPECIAL = {"[STOP]", "[UNK]", "[SPACE]", "[START]"}
-
-
-def make_base_tokenizer(tmp_path: Path, extra: list[str] | None = None) -> Path:
-    tokens = list(BASE_TOKENS) + list(extra or [])
-    vocab = {token: index for index, token in enumerate(tokens)}
-    data: dict[str, Any] = {
-        "version": "1.0",
-        "truncation": None,
-        "padding": None,
-        "added_tokens": [
-            {
-                "id": vocab[token],
-                "content": token,
-                "single_word": False,
-                "lstrip": False,
-                "rstrip": False,
-                "normalized": False,
-                "special": token in SPECIAL,
-            }
-            for token in tokens
-        ],
-        "normalizer": None,
-        "pre_tokenizer": {"type": "Whitespace"},
-        "post_processor": None,
-        "decoder": None,
-        "model": {
-            "type": "BPE",
-            "dropout": None,
-            "unk_token": "[UNK]",
-            "continuing_subword_prefix": None,
-            "end_of_word_suffix": None,
-            "fuse_unk": False,
-            "vocab": vocab,
-            "merges": [],
-        },
-    }
-    path = tmp_path / "base_tokenizer.json"
-    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    return path
 
 
 def plan_for(path: Path, texts: dict[str, list[str]]) -> tokenizer_ext.ExtensionPlan:

@@ -48,8 +48,16 @@ def tiny_config(text_vocab_size: int = DEFAULT_TEXT_VOCAB) -> T3Config:
 
 def build_tiny_t3(text_vocab_size: int = DEFAULT_TEXT_VOCAB, seed: int = 1337) -> T3:
     """A deterministic tiny T3 (random weights)."""
+    from chatterbox.models.t3.modules.perceiver import Perceiver
+
     torch.manual_seed(seed)
     t3 = T3(tiny_config(text_vocab_size))
+    t3.cond_enc.perceiver = Perceiver(
+        pre_attention_query_token=8,
+        pre_attention_query_size=TINY_HIDDEN_SIZE,
+        embedding_dim=TINY_HIDDEN_SIZE,
+        num_attn_heads=2,
+    )
     return t3
 
 

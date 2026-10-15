@@ -16,13 +16,13 @@ from polyglot_tts.config import (
 
 CONFIGS_DIR = Path(__file__).resolve().parents[1] / "configs"
 
-MODEL_FILES = {
+MODEL_FILES = [
+    "ve.pt",
     "t3_mtl23ls_v3.safetensors",
-    "s3gen_v3.safetensors",
-    "ve.safetensors",
+    "s3gen.pt",
     "grapheme_mtl_merged_expanded_v1.json",
     "conds.pt",
-}
+]
 
 EXPECTED_LANGUAGES = {
     "pa": ("Punjabi", "Gurmukhi", "pa_in", "pa-IN", "pa", "hi", "fleurs"),
@@ -74,7 +74,7 @@ def test_model_config_matches_the_pins() -> None:
     assert config.repo == "ResembleAI/chatterbox"
     assert config.revision == "5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18"
     assert config.t3_model == "v3"
-    assert set(config.files) == MODEL_FILES
+    assert config.files == MODEL_FILES
     assert config.devices == ["mps", "cpu"]
     assert config.dtype == "fp32"
 

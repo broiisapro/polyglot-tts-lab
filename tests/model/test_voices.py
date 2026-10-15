@@ -4,11 +4,44 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import numpy as np
 import pytest
 from pydantic import ValidationError
 
 from polyglot_tts.errors import UnknownVoiceError
 from polyglot_tts.model import voices
+from polyglot_tts.types import Audio, SynthResult
+
+
+class FakeAnchorSynth:
+    def __init__(self) -> None:
+        self.calls = 0
+        self.texts: list[str] = []
+
+    def synthesize_anchor(self, text: str, *, voice_id: str, seed: int) -> SynthResult:
+        self.calls += 1
+        self.texts.append(text)
+        return SynthResult(
+            audio=Audio(samples=np.zeros(2400, dtype=np.float32), sample_rate=24000),
+            n_speech_tokens=1,
+            compute_s=0.0,
+        )
+
+
+def test_ensure_anchor_creates_the_file_once(tmp_path: Path) -> None:
+    fake = FakeAnchorSynth()
+    path = voices.ensure_anchor("default", anchor_dir=tmp_path, synth=fake)
+    assert path == tmp_path / "default" / "anchor.wav"
+    assert path.is_file()
+    again = voices.ensure_anchor("default", anchor_dir=tmp_path, synth=fake)
+    assert again == path
+    assert fake.calls == 1
+    assert fake.texts == [voices.ANCHOR_SENTENCE]
+
+
+def test_ensure_anchor_rejects_unknown_voice(tmp_path: Path) -> None:
+    with pytest.raises(UnknownVoiceError):
+        voices.ensure_anchor("nope", anchor_dir=tmp_path, synth=FakeAnchorSynth())
 
 
 def test_default_registry_defines_default_voice() -> None:

@@ -1,0 +1,97 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "polyglot-tts-lab"
+version = "0.1.0"
+description = "Open, reproducible stack for multilingual TTS fine-tuning, evaluation and streaming serving."
+requires-python = ">=3.12,<3.13"
+license = "MIT"
+license-files = ["LICENSE"]
+dependencies = [
+    "chatterbox-tts==0.1.7",
+    "peft==0.21.2",
+    "faster-whisper>=1.2,<1.3",
+    "jiwer>=4.0,<5",
+    "speechbrain>=1.1,<1.2",
+    "soundfile>=0.14",
+    "fastapi",
+    "uvicorn[standard]",
+    "websockets",
+    "typer",
+    "pydantic>=2",
+    "pyyaml",
+    "jinja2",
+    "huggingface_hub",
+    "datasets",
+    "pyarrow",
+    "httpx",
+]
+
+[project.scripts]
+ptl = "polyglot_tts.cli:app"
+
+[project.optional-dependencies]
+mlx = ["mlx-whisper==0.4.3; sys_platform == 'darwin'"]
+mdc = ["datacollective>=0.6.4"]
+
+[dependency-groups]
+dev = [
+    "pytest",
+    "pytest-asyncio",
+    "ruff",
+    "mypy",
+    "types-PyYAML",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/polyglot_tts"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["I", "E", "F", "B", "UP"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["polyglot_tts"]
+
+[tool.mypy]
+files = ["src", "tests"]
+python_version = "3.12"
+
+[[tool.mypy.overrides]]
+module = [
+    "polyglot_tts.types",
+    "polyglot_tts.serve.protocol",
+    "polyglot_tts.eval.*",
+]
+strict = true
+
+[[tool.mypy.overrides]]
+module = [
+    "chatterbox.*",
+    "datacollective.*",
+    "faster_whisper.*",
+    "jiwer.*",
+    "librosa.*",
+    "mlx_whisper.*",
+    "perth.*",
+    "resemble_perth.*",
+    "soundfile.*",
+    "speechbrain.*",
+    "torchaudio.*",
+]
+ignore_missing_imports = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+markers = [
+    "model: needs real model or scorer weights; not run in CI",
+    "slow: long-running test; not run in CI",
+]

@@ -59,6 +59,9 @@ select = ["I", "E", "F", "B", "UP"]
 [tool.ruff.lint.isort]
 known-first-party = ["polyglot_tts"]
 
+[tool.ruff.lint.flake8-bugbear]
+extend-immutable-calls = ["typer.Argument", "typer.Option"]
+
 [tool.mypy]
 files = ["src", "tests"]
 python_version = "3.12"

@@ -1,0 +1,82 @@
+"""The `ptl` command-line root.
+
+Every command group is defined in its own package's `cli.py` and mounted
+here. Workstreams register commands and implement the delegated functions in
+their own modules and never edit this file.
+"""
+
+from pathlib import Path
+
+import typer
+
+from polyglot_tts.data import cli as data_cli
+from polyglot_tts.eval import cli as eval_cli
+from polyglot_tts.model import cli as model_cli
+from polyglot_tts.mos import cli as mos_cli
+from polyglot_tts.serve import cli as serve_cli
+from polyglot_tts.site import cli as site_cli
+from polyglot_tts.train import cli as train_cli
+
+app = typer.Typer(
+    name="ptl",
+    help="Polyglot TTS Lab: data, training, evaluation and streaming serving.",
+    no_args_is_help=True,
+)
+
+app.add_typer(data_cli.app, name="data")
+app.add_typer(model_cli.app, name="model")
+app.add_typer(train_cli.app, name="train")
+app.add_typer(eval_cli.app, name="eval")
+app.add_typer(serve_cli.app, name="serve")
+app.add_typer(site_cli.app, name="site")
+app.add_typer(mos_cli.app, name="mos")
+
+
+@app.command()
+def doctor() -> None:
+    """Check Python, device, chip, disk and cached weights."""
+    model_cli.doctor()
+
+
+@app.command()
+def smoke() -> None:
+    """Run the fixture end-to-end pipeline."""
+    train_cli.smoke()
+
+
+@app.command()
+def report(
+    check: bool = typer.Option(
+        False, "--check", help="Exit 1 if regenerating would change the report."
+    ),
+    gate: bool = typer.Option(False, "--gate", help="Apply the quality gate to the report."),
+) -> None:
+    """Render results/REPORT.md from the committed result files."""
+    eval_cli.report(check=check, gate=gate)
+
+
+@app.command()
+def say(
+    text: str = typer.Option(..., "--text", help="Text to synthesise."),
+    lang: str = typer.Option(..., "--lang", help="Language code."),
+    voice: str = typer.Option("default", "--voice", help="Preset voice id."),
+    system: str = typer.Option("ft", "--system", help="System to use: base or ft."),
+    out: Path = typer.Option(..., "--out", help="Output WAV path."),
+    stream: bool = typer.Option(False, "--stream", help="Stream through the WebSocket endpoint."),
+) -> None:
+    """Synthesise one sentence through a running server."""
+    serve_cli.say(text=text, lang=lang, voice=voice, system=system, out=out, stream=stream)
+
+
+@app.command()
+def bench(
+    concurrency: str = typer.Option(
+        "1,4,16", "--concurrency", help="Comma-separated concurrency levels."
+    ),
+    requests: int = typer.Option(32, "--requests", help="Requests per concurrency level."),
+    out: Path = typer.Option(
+        Path("results/bench/apple-m5.json"), "--out", help="Benchmark output JSON path."
+    ),
+) -> None:
+    """Benchmark the running server under concurrency."""
+    serve_cli.bench(concurrency=concurrency, requests=requests, out=out)

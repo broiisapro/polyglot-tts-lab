@@ -127,6 +127,14 @@ async def test_streaming_happy_path_matches_the_offline_render(live_server: Live
         assert pcm == float32_to_pcm16le(offline.audio.samples)
 
 
+async def test_non_json_messages_get_an_internal_error(live_server: LiveServer) -> None:
+    async with websockets.connect(live_server.ws_url) as websocket:
+        await websocket.send("this is not json")
+        payload = await recv_json(websocket)
+        assert payload["type"] == "error"
+        assert payload["code"] == "internal"
+
+
 async def test_two_sequential_requests_on_one_connection(live_server: LiveServer) -> None:
     async with websockets.connect(live_server.ws_url) as websocket:
         for request_id in ("r1", "r2"):

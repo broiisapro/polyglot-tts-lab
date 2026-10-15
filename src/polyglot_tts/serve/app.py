@@ -164,7 +164,7 @@ async def _read_messages(websocket: WebSocket, inbox: asyncio.Queue[dict[str, An
             if isinstance(payload, dict):
                 await inbox.put(payload)
             else:
-                await inbox.put({"_type": "invalid"})
+                await inbox.put({"type": "_invalid_json"})
     except Exception:  # noqa: BLE001 - a transport error is an EOF too
         pass
     finally:
@@ -191,7 +191,7 @@ async def _handle_control(
             "one active request per connection",
         )
         return None
-    if kind == "_type":
+    if kind == "_invalid_json":
         await _send_error(websocket, "", "internal", "messages must be JSON objects")
         return None
     await _send_error(websocket, _request_id(item), "internal", "unrecognised message type")
@@ -426,6 +426,8 @@ def create_app(
                         break
                 elif kind == "cancel":
                     continue
+                elif kind == "_invalid_json":
+                    await _send_error(websocket, "", "internal", "messages must be JSON objects")
                 else:
                     await _send_error(
                         websocket,

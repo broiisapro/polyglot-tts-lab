@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Sequence
 from pathlib import Path
 
+import httpx
 import typer
+import websockets
 
-from polyglot_tts.cli_common import not_implemented
 from polyglot_tts.fakes import FakeSynthesizer
+from polyglot_tts.serve import bench as bench_mod
+from polyglot_tts.serve import client
 from polyglot_tts.serve.app import create_app
 from polyglot_tts.serve.engine import Engine
 from polyglot_tts.types import StreamingSynthesizer
@@ -113,15 +117,93 @@ def say(
     system: str,
     out: Path,
     stream: bool,
+    url: str = client.DEFAULT_URL,
 ) -> None:
-    """CLI client for the running server; delegated to by `ptl say`."""
-    not_implemented()
+    """CLI client for the running server; delegated to by `ptl say`.
+
+    The URL is a Python-level parameter defaulting to ``ws://127.0.0.1:8000``
+    because the frozen root CLI exposes no ``--url`` option.
+    """
+    if system not in ("base", "ft"):
+        raise typer.BadParameter(f"--system must be base or ft, got {system!r}")
+    try:
+        result = asyncio.run(
+            client.say(text, lang, out, voice_id=voice, system=system, stream=stream, url=url)
+        )
+    except _CLIENT_FAILURES as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(client.format_say_result(result))
 
 
 def bench(
     concurrency: str,
     requests: int,
     out: Path,
+    url: str = client.DEFAULT_URL,
+    system: str = "ft",
+    texts: Path | None = None,
 ) -> None:
-    """Concurrent WebSocket benchmark; delegated to by `ptl bench`."""
-    not_implemented()
+    """Concurrent WebSocket benchmark; delegated to by `ptl bench`.
+
+    The benchmark sentences default to ``bench/texts.jsonl`` (or the bundled
+    fixture), and the output path falls back to ``results/bench/<chip-slug>.json``
+    when the frozen root CLI passes its hard-coded placeholder.
+    """
+    if system not in ("base", "ft"):
+        raise typer.BadParameter(f"--system must be base or ft, got {system!r}")
+    levels = _parse_concurrency(concurrency)
+    try:
+        bench_texts = bench_mod.load_texts(texts)
+        report = asyncio.run(
+            bench_mod.run_bench(
+                url=url,
+                concurrency=levels,
+                requests=requests,
+                texts=bench_texts,
+                system=system,
+            )
+        )
+    except _CLIENT_FAILURES as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    out_path = _resolved_out(out)
+    bench_mod.write_report(report, out_path)
+    typer.echo(f"wrote {out_path}")
+    typer.echo(bench_mod.format_table(report))
+    errors = sum(level.errors for level in report.levels)
+    if errors:
+        typer.echo(f"BENCH FAIL errors={errors}", err=True)
+        raise typer.Exit(code=1)
+    typer.echo("BENCH OK errors=0")
+
+
+def _parse_concurrency(value: str) -> list[int]:
+    try:
+        levels = [int(part) for part in value.split(",") if part.strip()]
+    except ValueError as exc:
+        raise typer.BadParameter(
+            f"--concurrency must be comma-separated integers, got {value!r}"
+        ) from exc
+    if not levels or any(level < 1 for level in levels):
+        raise typer.BadParameter(f"--concurrency must list positive integers, got {value!r}")
+    return levels
+
+
+_DEFAULT_OUT = Path("results/bench/apple-m5.json")
+
+
+def _resolved_out(out: Path | None) -> Path:
+    if out is None or out == _DEFAULT_OUT:
+        return bench_mod.default_output_path()
+    return out
+
+
+_CLIENT_FAILURES = (
+    client.ClientError,
+    ValueError,
+    OSError,
+    TimeoutError,
+    httpx.HTTPError,
+    websockets.WebSocketException,
+)

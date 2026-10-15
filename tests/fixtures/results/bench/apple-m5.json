@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "chip": "Apple M5",
+  "memory_gb": 32,
+  "os": "macOS 26.0",
+  "torch": "2.6.0",
+  "device": "mps",
+  "engine": "pytorch-mps",
+  "system": "ft",
+  "levels": [
+    {
+      "concurrency": 1,
+      "requests": 32,
+      "errors": 0,
+      "ttfa_ms": {
+        "p50": 620.0,
+        "p95": 700.0
+      },
+      "rtf": {
+        "p50": 0.74,
+        "p95": 0.81
+      },
+      "audio_s_per_s": 13.5
+    },
+    {
+      "concurrency": 4,
+      "requests": 32,
+      "errors": 0,
+      "ttfa_ms": {
+        "p50": 810.0,
+        "p95": 980.0
+      },
+      "rtf": {
+        "p50": 0.88,
+        "p95": 1.02
+      },
+      "audio_s_per_s": 11.4
+    },
+    {
+      "concurrency": 16,
+      "requests": 32,
+      "errors": 0,
+      "ttfa_ms": {
+        "p50": 2150.0,
+        "p95": 2800.0
+      },
+      "rtf": {
+        "p50": 2.1,
+        "p95": 2.6
+      },
+      "audio_s_per_s": 4.8
+    }
+  ],
+  "watermark_detect_rate_stream": 0.95,
+  "git_sha": "fixture"
+}

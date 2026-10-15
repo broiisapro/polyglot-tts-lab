@@ -7,7 +7,7 @@ MOS. The model loads lazily on the first `score` call.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Protocol
 
 import numpy as np
 import torch
@@ -17,6 +17,14 @@ from polyglot_tts.types import Audio
 
 UTMOS_HUB_REPO = "tarepan/SpeechMOS:v1.2.0"
 UTMOS_HUB_MODEL = "utmos22_strong"
+
+
+class NaturalnessScorer(Protocol):
+    """Scores the naturalness of 16 kHz mono audio."""
+
+    name: str
+
+    def score(self, audio: Audio) -> float: ...
 
 
 class UtmosScorer:

@@ -1,0 +1,18 @@
+subset_size: 100
+seed: 1337
+systems: [gt, base, ft]
+asr:
+  backend: mlx
+  model: mlx-community/whisper-large-v3-mlx
+  revision: 49e6aa286ad60c14352c404340ded53710378a11
+  fallback_backend: faster-whisper
+scorers:
+  sim_wavlm: microsoft/wavlm-base-plus-sv
+  sim_wavlm_revision: feb593a6c23c1cc3d9510425c29b0a14d2b07b1e
+  sim_ecapa: speechbrain/spkrec-ecapa-voxceleb
+  sim_ecapa_revision: 0f99f2d0ebe89ac095bcc5903c4dd8f72b367286
+  utmos: tarepan/SpeechMOS:v1.2.0
+bootstrap:
+  n_resamples: 1000
+  seed: 1337
+  ci: 0.95

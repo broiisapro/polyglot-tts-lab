@@ -1,10 +1,265 @@
-"""`ptl eval` commands (stubs)."""
+"""`ptl eval` commands.
+
+The eval sub-app runs the two-phase evaluation for one language. The `report`
+function is what the root `ptl report` command delegates to.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import subprocess
+from collections.abc import Callable
+from pathlib import Path
+from typing import cast
 
 import typer
 
 from polyglot_tts.cli_common import not_implemented
+from polyglot_tts.config import (
+    EvalConfig,
+    LanguageConfig,
+    load_eval_config,
+    load_language_configs,
+    load_model_config,
+)
+from polyglot_tts.errors import PolyglotTTSError
+from polyglot_tts.eval.asr import AsrBackend, build_asr_backend
+from polyglot_tts.eval.runner import (
+    ALL_SYSTEMS,
+    DEFAULT_AUDIO_ROOT,
+    DEFAULT_VOICE,
+    EvaluationContext,
+    ScorerSet,
+    load_eval_items,
+    resolve_anchor,
+    run_evaluation,
+    write_results,
+)
+from polyglot_tts.eval.speaker import EcapaSimilarity, WavLMSimilarity
+from polyglot_tts.eval.utmos import UtmosScorer
+from polyglot_tts.fakes import FakeSynthesizer
+from polyglot_tts.schemas import AdapterInfo, AsrInfo, BaseModelInfo
+from polyglot_tts.types import Synthesizer, System
 
 app = typer.Typer(help="Score systems on FLEURS and write result files.")
+
+DEFAULT_EVAL_CONFIG = Path("configs/eval.yaml")
+DEFAULT_MODEL_CONFIG = Path("configs/model.yaml")
+DEFAULT_LANGUAGES_DIR = Path("configs/languages")
+DEFAULT_ITEMS_TEMPLATE = "data/eval/fleurs100/{lang}.jsonl"
+DEFAULT_RESULTS_DIR = Path("results")
+DEFAULT_ADAPTERS_DIR = Path("artifacts/adapters")
+DEFAULT_RECORDED_ASR = Path("tests/fixtures/recorded_asr")
+TRAIN_SOURCE_NAMES = {"fleurs": "fleurs-train", "cv": "cv-scs-27.0"}
+USAGE_EXIT = 2
+RUNTIME_EXIT = 1
+
+
+def parse_systems(raw: str) -> list[System]:
+    """Parse a `--systems` list, rejecting empty or unknown entries."""
+    systems: list[System] = []
+    for part in raw.split(","):
+        name = part.strip()
+        if not name:
+            continue
+        if name not in ALL_SYSTEMS:
+            raise ValueError(f"unknown system {name!r}; expected gt, base or ft")
+        systems.append(name)
+    if not systems:
+        raise ValueError("--systems must list at least one of gt, base, ft")
+    return systems
+
+
+def sha256_dir(path: Path) -> str:
+    """SHA-256 over every file name and byte in a directory (sorted)."""
+    digest = hashlib.sha256()
+    for file in sorted(candidate for candidate in path.rglob("*") if candidate.is_file()):
+        digest.update(str(file.relative_to(path)).encode("utf-8"))
+        digest.update(file.read_bytes())
+    return digest.hexdigest()
+
+
+def git_sha() -> str:
+    """The current commit, or `unknown` outside a repository."""
+    try:
+        completed = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+    return completed.stdout.strip()
+
+
+def build_scorer_set(asr_backend: AsrBackend, engine: str, eval_config: EvalConfig) -> ScorerSet:
+    """Build the phase-2 scorers; the fake engine runs without SIM or UTMOS."""
+    if engine == "fake":
+        return ScorerSet(asr=asr_backend)
+    return ScorerSet(
+        asr=asr_backend,
+        sim_wavlm=WavLMSimilarity(
+            eval_config.scorers.sim_wavlm, eval_config.scorers.sim_wavlm_revision
+        ),
+        sim_ecapa=EcapaSimilarity(
+            eval_config.scorers.sim_ecapa, eval_config.scorers.sim_ecapa_revision
+        ),
+        utmos=UtmosScorer(),
+    )
+
+
+def build_adapter_info(language: LanguageConfig, engine: str, adapters_dir: Path) -> AdapterInfo:
+    """Adapter metadata for the summary; fake runs are clearly synthetic."""
+    train_source = TRAIN_SOURCE_NAMES.get(language.train_source, language.train_source)
+    path = adapters_dir / language.code
+    if engine == "fake":
+        return AdapterInfo(
+            path=str(path),
+            sha256="fixture",
+            steps=0,
+            train_hours=language.train_hours,
+            train_source=train_source,
+        )
+    meta_path = path / "meta.json"
+    if not meta_path.is_file():
+        raise FileNotFoundError(f"no adapter metadata at {meta_path}")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    return AdapterInfo(
+        path=str(path),
+        sha256=sha256_dir(path),
+        steps=int(meta.get("steps", 0)),
+        train_hours=language.train_hours,
+        train_source=train_source,
+    )
+
+
+def build_synthesizer_factory(engine: str) -> Callable[[], Synthesizer]:
+    """The fake engine is local; the chatterbox engine imports lazily."""
+    if engine == "fake":
+        return lambda: FakeSynthesizer()
+    import importlib
+
+    module = importlib.import_module("polyglot_tts.model.synth")
+    return cast(Callable[[], Synthesizer], module.ChatterboxSynth)
+
+
+def _fail(message: str, code: int) -> int:
+    typer.echo(f"error: {message}", err=True)
+    return code
+
+
+def evaluate_language(
+    *,
+    lang: str,
+    systems: str,
+    asr: str | None = None,
+    items: Path | None = None,
+    out: Path | None = None,
+    engine: str = "chatterbox",
+    voice: str = DEFAULT_VOICE,
+    recorded_asr: Path = DEFAULT_RECORDED_ASR,
+    config: Path = DEFAULT_EVAL_CONFIG,
+    model_config: Path = DEFAULT_MODEL_CONFIG,
+    audio_root: Path = DEFAULT_AUDIO_ROOT,
+    results_dir: Path = DEFAULT_RESULTS_DIR,
+) -> int:
+    """Run one language end to end; returns the process exit code."""
+    if engine not in ("chatterbox", "fake"):
+        return _fail(f"unknown engine {engine!r}; expected chatterbox or fake", USAGE_EXIT)
+    try:
+        eval_config = load_eval_config(config)
+        model_settings = load_model_config(model_config)
+        language_configs = load_language_configs(DEFAULT_LANGUAGES_DIR)
+    except (OSError, ValueError) as error:
+        return _fail(f"failed to load configs: {error}", USAGE_EXIT)
+    if lang not in language_configs:
+        return _fail(f"unknown language {lang!r}", USAGE_EXIT)
+    language = language_configs[lang]
+    try:
+        requested = parse_systems(systems)
+    except ValueError as error:
+        return _fail(str(error), USAGE_EXIT)
+
+    items_file = items if items is not None else Path(DEFAULT_ITEMS_TEMPLATE.format(lang=lang))
+    if not items_file.is_file():
+        return _fail(
+            f"no eval items at {items_file}; run `ptl data fetch-fleurs --lang {lang}` first",
+            USAGE_EXIT,
+        )
+    eval_items = load_eval_items(items_file)
+    if not eval_items:
+        return _fail(f"{items_file} has no eval items", USAGE_EXIT)
+    mismatched = sorted({item.lang for item in eval_items if item.lang != lang})
+    if mismatched:
+        return _fail(f"{items_file} contains items for {', '.join(mismatched)}", USAGE_EXIT)
+
+    try:
+        factory = build_synthesizer_factory(engine)
+    except (AttributeError, ImportError) as error:
+        return _fail(f"the chatterbox engine is unavailable: {error}", RUNTIME_EXIT)
+
+    backend = build_asr_backend(
+        str(asr or eval_config.asr.backend), eval_config.asr, recorded_path=recorded_asr
+    )
+    scorers = build_scorer_set(backend, engine, eval_config)
+    anchor = None
+    if engine != "fake":
+        try:
+            anchor = resolve_anchor(
+                voice_id=voice, engine=engine, synthesizer_factory=factory, lang=lang
+            )
+        except (ImportError, OSError, PolyglotTTSError, ValueError) as error:
+            return _fail(f"could not resolve the anchor clip: {error}", RUNTIME_EXIT)
+
+    try:
+        adapter = build_adapter_info(language, engine, DEFAULT_ADAPTERS_DIR)
+    except (OSError, ValueError) as error:
+        return _fail(str(error), RUNTIME_EXIT)
+
+    context = EvaluationContext(
+        lang=lang,
+        fleurs_config=language.fleurs_config,
+        asr=AsrInfo(
+            backend=backend.name,
+            model=backend.model,
+            revision=backend.revision,
+            language_forced=language.whisper_code,
+        ),
+        adapter=adapter,
+        base_model=BaseModelInfo(
+            repo=model_settings.repo,
+            revision=model_settings.revision,
+            t3=model_settings.t3_model,
+        ),
+        voice_id=voice,
+        git_sha=git_sha(),
+    )
+    try:
+        summary, rows = run_evaluation(
+            eval_items,
+            context=context,
+            synthesizer_factory=factory,
+            scorers=scorers,
+            systems=requested,
+            audio_root=audio_root,
+            anchor=anchor,
+            bootstrap=eval_config.bootstrap,
+        )
+    except (KeyError, OSError, PolyglotTTSError, ValueError) as error:
+        return _fail(str(error), RUNTIME_EXIT)
+
+    out_path = out if out is not None else results_dir / "eval" / f"{lang}.json"
+    utts_path = out_path.with_suffix(".utts.jsonl")
+    write_results(summary, rows, out_path, utts_path)
+
+    metric_bits = " ".join(
+        f"{system}_cer={summary.systems[system].cer:.4f}" for system in requested
+    )
+    typer.echo(f"EVAL {lang} n_utts={summary.n_utts} {metric_bits}")
+    typer.echo(f"wrote {out_path} and {utts_path}")
+    return 0
 
 
 @app.callback(invoke_without_command=True)
@@ -14,10 +269,52 @@ def evaluate(
     systems: str = typer.Option(
         "gt,base,ft", "--systems", help="Comma-separated systems to score."
     ),
+    asr: str | None = typer.Option(
+        None, "--asr", help="ASR backend: mlx, faster-whisper or recorded."
+    ),
+    items: Path | None = typer.Option(
+        None, "--items", help="Eval item JSONL (default data/eval/fleurs100/<code>.jsonl)."
+    ),
+    out: Path | None = typer.Option(
+        None, "--out", help="Summary JSON path (default results/eval/<code>.json)."
+    ),
+    engine: str = typer.Option(
+        "chatterbox", "--engine", help="Synthesizer engine: chatterbox or fake."
+    ),
+    voice: str = typer.Option(DEFAULT_VOICE, "--voice", help="Preset voice id."),
+    recorded_asr: Path = typer.Option(
+        DEFAULT_RECORDED_ASR, "--recorded-asr", help="Recorded ASR set file or directory."
+    ),
+    config: Path = typer.Option(DEFAULT_EVAL_CONFIG, "--config", help="Eval config YAML."),
+    model_config: Path = typer.Option(
+        DEFAULT_MODEL_CONFIG, "--model-config", help="Model config YAML."
+    ),
+    audio_root: Path = typer.Option(
+        DEFAULT_AUDIO_ROOT, "--audio-root", help="Synthesised audio root."
+    ),
+    results_dir: Path = typer.Option(DEFAULT_RESULTS_DIR, "--results", help="Results directory."),
 ) -> None:
     """Evaluate the selected systems for one language."""
-    if ctx.invoked_subcommand is None:
-        not_implemented()
+    if ctx.invoked_subcommand is not None:
+        return
+    if lang is None:
+        typer.echo("error: --lang is required", err=True)
+        raise typer.Exit(code=USAGE_EXIT)
+    code = evaluate_language(
+        lang=lang,
+        systems=systems,
+        asr=asr,
+        items=items,
+        out=out,
+        engine=engine,
+        voice=voice,
+        recorded_asr=recorded_asr,
+        config=config,
+        model_config=model_config,
+        audio_root=audio_root,
+        results_dir=results_dir,
+    )
+    raise typer.Exit(code=code)
 
 
 def report(check: bool = False, gate: bool = False) -> None:

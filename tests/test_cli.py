@@ -29,7 +29,6 @@ STUB_INVOCATIONS: list[list[str]] = [
     ["train", "precompute", "--lang", "pa"],
     ["train", "--config", "configs/train/pa.yaml"],
     ["train", "--config", "configs/train/pa.yaml", "--resume"],
-    ["eval", "--lang", "pa", "--systems", "gt,base,ft"],
     ["site", "render-audio"],
     ["site", "build"],
     ["site", "check"],

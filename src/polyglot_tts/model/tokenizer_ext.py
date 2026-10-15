@@ -362,3 +362,11 @@ def load_plan(assets_dir: str | Path) -> ExtensionPlan:
 def load_extended_tokenizer(assets_dir: str | Path) -> ExtendedTokenizer:
     """Read `mtl_extended.json` from an extension output directory."""
     return ExtendedTokenizer(Path(assets_dir) / "mtl_extended.json")
+
+
+def tokenizer_sha256(assets_dir: str | Path) -> str:
+    """The SHA-256 of the extended tokenizer file."""
+    import hashlib
+
+    data = (Path(assets_dir) / "mtl_extended.json").read_bytes()
+    return hashlib.sha256(data).hexdigest()

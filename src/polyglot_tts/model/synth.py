@@ -176,6 +176,7 @@ class ChatterboxSynth:
         voices_path: str | Path | None = None,
         language_configs: dict[str, LanguageConfig] | None = None,
         watermarker: Any | None = None,
+        row_table: rows.TextRowTable | None = None,
     ) -> None:
         bundle = (
             load_chatterbox(source, device=device) if isinstance(source, ModelConfig) else source
@@ -198,18 +199,24 @@ class ChatterboxSynth:
         )
         self._plan = tokenizer_ext.load_plan(tokenizer_path)
         self._extended = tokenizer_ext.load_extended_tokenizer(tokenizer_path)
-        base_vocab = {
-            token: token_id
-            for token, token_id in self._extended.vocab.items()
-            if token_id < self._plan.base_vocab_size
-        }
-        self._table = rows.resize_text_rows(
-            self.t3,
-            self._plan.extended_vocab_size,
-            new_ids=[entry.id for entry in self._plan.new_tokens],
-        )
-        self._warnings = warmstart.apply_warmstart(self.t3, self._plan, base_vocab)
-        self._table.capture_pristine()
+        if row_table is not None:
+            # The model was already extended (for example by the trainer on the
+            # same bundle); reuse its table instead of resizing twice.
+            self.row_table = row_table
+            self._warnings: list[str] = []
+        else:
+            base_vocab = {
+                token: token_id
+                for token, token_id in self._extended.vocab.items()
+                if token_id < self._plan.base_vocab_size
+            }
+            self.row_table = rows.resize_text_rows(
+                self.t3,
+                self._plan.extended_vocab_size,
+                new_ids=[entry.id for entry in self._plan.new_tokens],
+            )
+            self._warnings = warmstart.apply_warmstart(self.t3, self._plan, base_vocab)
+            self.row_table.capture_pristine()
         self._injected: list[str] = []
         self._active_language: str | None = None
         self._voice_conditionals: dict[str, tuple[Any, dict[str, Any]]] = {}
@@ -268,6 +275,9 @@ class ChatterboxSynth:
     def _ensure_adapter(self, language: str) -> None:
         if language in self._injected:
             return
+        if language in getattr(self.t3.tfmr, "peft_config", {}):
+            self._injected.append(language)
+            return
         if self._adapter_dir is None:
             raise FileNotFoundError("no adapter directory configured")
         lora_dir = self._adapter_dir / language / lora.ADAPTER_SUBDIR
@@ -283,13 +293,13 @@ class ChatterboxSynth:
         self._ensure_adapter(language)
         self._controller().activate(language)
         if self._adapter_dir is not None:
-            self._table.activate_rows(lora.load_adapter_rows(self._adapter_dir / language))
+            self.row_table.activate_rows(lora.load_adapter_rows(self._adapter_dir / language))
         self._active_language = language
 
     def _deactivate(self) -> None:
         if self._injected:
             self._controller().deactivate()
-        self._table.restore_pristine()
+        self.row_table.restore_pristine()
         self._active_language = None
 
     def _conditionals(self, voice_id: str) -> tuple[Any, dict[str, Any]]:

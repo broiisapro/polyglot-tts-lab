@@ -64,8 +64,13 @@ def build_trainable_model(
     model_config: ModelConfig,
     bundle: ChatterboxV3,
     tokenizer_dir: str | Path,
+    row_table: rows.TextRowTable | None = None,
 ) -> TrainableModel:
-    """Extend, warm-start, mask and LoRA-inject the loaded base model."""
+    """Extend, warm-start, mask and LoRA-inject the loaded base model.
+
+    Pass `row_table` when the bundle was already extended (for example by a
+    synthesizer sharing the same model) to reuse its rows and pristine values.
+    """
     if not train_config.lang:
         raise ValueError("the train config needs a lang")
     language = train_config.lang
@@ -76,10 +81,14 @@ def build_trainable_model(
         for token, token_id in extended.vocab.items()
         if token_id < plan.base_vocab_size
     }
-    new_ids = [entry.id for entry in plan.new_tokens]
-    table = rows.resize_text_rows(bundle.t3, plan.extended_vocab_size, new_ids=new_ids)
-    warnings = warmstart.apply_warmstart(bundle.t3, plan, base_vocab)
-    table.capture_pristine()
+    if row_table is not None:
+        table = row_table
+        warnings: list[str] = []
+    else:
+        new_ids = [entry.id for entry in plan.new_tokens]
+        table = rows.resize_text_rows(bundle.t3, plan.extended_vocab_size, new_ids=new_ids)
+        warnings = warmstart.apply_warmstart(bundle.t3, plan, base_vocab)
+        table.capture_pristine()
     table.install_gradient_mask()
     controller = lora.inject_lora(bundle.t3, train_config.lora, [language])
     controller.activate(language)

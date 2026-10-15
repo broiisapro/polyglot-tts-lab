@@ -135,7 +135,15 @@ def run_smoke(
     manifest_paths = [fixture / "train.jsonl", fixture / "val.jsonl"]
     precompute_language(bundle, manifest_paths, out / "cache" / lang, model_config.revision)
 
-    model = build_trainable_model(train_config, model_config, bundle, tokenizer_dir)
+    synth = ChatterboxSynth(
+        bundle,
+        tokenizer_dir=tokenizer_dir,
+        adapter_dir=out / "adapters",
+        voices_path=None,
+    )
+    model = build_trainable_model(
+        train_config, model_config, bundle, tokenizer_dir, row_table=synth.row_table
+    )
     rows = load_manifests(manifest_paths)
     train_samples = load_samples(
         out / "cache" / lang, [row for row in rows if row.split == "train"]
@@ -154,12 +162,6 @@ def run_smoke(
         train_samples, val_samples, max_steps=steps, eval_every=steps, write_wavs=False
     )
 
-    synth = ChatterboxSynth(
-        bundle,
-        tokenizer_dir=tokenizer_dir,
-        adapter_dir=out / "adapters",
-        voices_path=None,
-    )
     items = _read_jsonl(fixture / "eval.jsonl")
     audio_by_key: dict[str, Audio] = {}
     synth_s: dict[str, float] = {}

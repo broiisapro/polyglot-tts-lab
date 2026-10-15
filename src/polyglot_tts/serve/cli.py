@@ -79,7 +79,7 @@ def _load_chatterbox_synth() -> tuple[StreamingSynthesizer, str]:
     model workstream if its signature changes.
     """
     try:
-        from polyglot_tts.model.synth import ChatterboxSynth  # type: ignore[import-untyped]
+        from polyglot_tts.model.synth import ChatterboxSynth
     except ImportError as exc:
         raise typer.BadParameter(
             "the chatterbox engine is not available in this checkout; "

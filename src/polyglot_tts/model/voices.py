@@ -8,15 +8,20 @@ No public API, CLI flag or endpoint accepts reference audio from a user.
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, model_validator
 
+from polyglot_tts.audio import load_audio, save_wav
 from polyglot_tts.errors import UnknownVoiceError
 
 DEFAULT_VOICE = "default"
 REGISTRY_RELATIVE_PATH = Path("voices") / "registry.yaml"
+ANCHOR_DIR = Path("artifacts") / "voices"
+ANCHOR_SENTENCE = "The quick brown fox jumps over the lazy dog."
+ANCHOR_LANGUAGE = "en"
+ANCHOR_SEED = 1337
 
 
 class Voice(BaseModel):
@@ -95,3 +100,35 @@ def get_voice(voice_id: str, path: str | Path | None = None) -> Voice:
         return registry.voices[voice_id]
     except KeyError:
         raise UnknownVoiceError(f"unknown voice_id: {voice_id!r}") from None
+
+
+def ensure_anchor(
+    voice_id: str,
+    *,
+    anchor_dir: str | Path | None = None,
+    synth: Any | None = None,
+) -> Path:
+    """The voice's anchor clip: created once, returned on every later call.
+
+    A bundled voice's anchor is the fixed English sentence synthesised by the
+    base model in that voice; a recording voice's anchor is the recording
+    itself (FR-1.17).
+    """
+    voice = get_voice(voice_id)
+    directory = Path(anchor_dir) if anchor_dir is not None else ANCHOR_DIR
+    anchor = directory / voice_id / "anchor.wav"
+    if anchor.is_file():
+        return anchor
+    anchor.parent.mkdir(parents=True, exist_ok=True)
+    if voice.source == "recording":
+        if not voice.audio:
+            raise FileNotFoundError(f"the recording voice {voice_id!r} has no audio path")
+        save_wav(load_audio(voice.audio), anchor)
+        return anchor
+    if synth is None:
+        from polyglot_tts.model.synth import ChatterboxSynth
+
+        synth = ChatterboxSynth.from_config()
+    result = synth.synthesize_anchor(ANCHOR_SENTENCE, voice_id=voice_id, seed=ANCHOR_SEED)
+    save_wav(result.audio, anchor)
+    return anchor

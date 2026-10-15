@@ -1,0 +1,26 @@
+code: uk
+name: Ukrainian
+script: Cyrillic
+fleurs_config: uk_ua
+cv_locale: uk
+whisper_code: uk
+proxy_lang: ru
+train_source: cv
+train_hours: 3.0
+filters:
+  min_up_votes: 2
+  max_down_votes: 0
+  min_duration_s: 2.0
+  max_duration_s: 12.0
+  min_chars: 10
+  max_chars: 200
+  exclude_digits: true
+  min_utmos: 2.5
+  max_speaker_share: 0.10
+warmstart:
+  method: table
+  table:
+    "і": "и"
+    "ї": "и"
+    "є": "е"
+    "ґ": "г"

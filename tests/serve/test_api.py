@@ -1,0 +1,230 @@
+"""End-to-end HTTP and WebSocket tests against the fake engine."""
+
+from __future__ import annotations
+
+import asyncio
+import io
+import json
+from collections.abc import Callable
+
+import httpx
+import numpy as np
+import soundfile as sf
+import websockets
+from websockets.asyncio.client import ClientConnection
+
+from polyglot_tts.config import LANGUAGES
+from polyglot_tts.fakes import FakeSynthesizer
+from polyglot_tts.serve.streaming import float32_to_pcm16le
+from polyglot_tts.types import SynthRequest
+from tests.serve.conftest import LiveServer
+from tests.serve.wire import recv_json, recv_pcm_until_end
+
+
+def _synthesize_message(request_id: str, text: str, language: str = "pa", **extra: object) -> str:
+    return json.dumps(
+        {
+            "type": "synthesize",
+            "request_id": request_id,
+            "text": text,
+            "language": language,
+            **extra,
+        }
+    )
+
+
+def test_healthz_reports_status_and_metadata(live_server: LiveServer) -> None:
+    response = httpx.get(f"{live_server.http_url}/healthz")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status"] == "ok"
+    assert payload["device"] == "cpu"
+    assert payload["chip"]
+    assert payload["languages"] == list(LANGUAGES)
+    assert payload["voices"] == ["default"]
+
+
+def test_voice_and_language_endpoints(live_server: LiveServer) -> None:
+    voices = httpx.get(f"{live_server.http_url}/v1/voices")
+    languages = httpx.get(f"{live_server.http_url}/v1/languages")
+    assert voices.status_code == 200 and voices.json() == {"voices": ["default"]}
+    assert languages.status_code == 200 and languages.json() == {"languages": list(LANGUAGES)}
+
+
+def test_tts_returns_24khz_mono_pcm16_wav(live_server: LiveServer) -> None:
+    body = {"text": "ਸਤ ਸ੍ਰੀ ਅਕਾਲ", "language": "pa"}
+    response = httpx.post(f"{live_server.http_url}/v1/tts", json=body)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("audio/wav")
+
+    info = sf.info(io.BytesIO(response.content))
+    assert info.samplerate == 24000 and info.channels == 1 and info.subtype == "PCM_16"
+
+    samples, sample_rate = sf.read(io.BytesIO(response.content), dtype="int16")
+    assert sample_rate == 24000
+    offline = FakeSynthesizer().synthesize(SynthRequest(text=body["text"], language="pa"))
+    expected = np.frombuffer(float32_to_pcm16le(offline.audio.samples), dtype="<i2")
+    np.testing.assert_array_equal(samples, expected)
+
+
+def test_tts_errors_carry_codes(live_server: LiveServer) -> None:
+    url = f"{live_server.http_url}/v1/tts"
+    unknown_voice = httpx.post(url, json={"text": "hi", "language": "pa", "voice_id": "missing"})
+    assert unknown_voice.status_code == 422
+    assert unknown_voice.json()["code"] == "unknown_voice"
+
+    unsupported = httpx.post(url, json={"text": "hi", "language": "xx"})
+    assert unsupported.status_code == 422
+    assert unsupported.json()["code"] == "unsupported_language"
+
+    too_long = httpx.post(url, json={"text": "x" * 401, "language": "pa"})
+    assert too_long.status_code == 422
+    assert too_long.json()["code"] == "text_too_long"
+
+
+async def test_no_audio_input_surface(live_server: LiveServer) -> None:
+    schema = httpx.get(f"{live_server.http_url}/openapi.json").json()
+    assert schema["paths"]
+    for operations in schema["paths"].values():
+        for operation in operations.values():
+            request_body = operation.get("requestBody")
+            if request_body is None:
+                continue
+            content_types = set(request_body.get("content", {}))
+            assert not ({"multipart/form-data", "application/octet-stream"} & content_types)
+            assert all(not content_type.startswith("audio/") for content_type in content_types)
+
+    async with websockets.connect(live_server.ws_url) as websocket:
+        await websocket.send(_synthesize_message("r1", "hi", voice_id="missing"))
+        payload = await recv_json(websocket)
+        assert payload["type"] == "error"
+        assert payload["code"] == "unknown_voice"
+        assert payload["request_id"] == "r1"
+
+
+async def test_streaming_happy_path_matches_the_offline_render(live_server: LiveServer) -> None:
+    request = SynthRequest(text="streaming hello", language="ta", seed=7)
+    async with websockets.connect(live_server.ws_url) as websocket:
+        await websocket.send(
+            _synthesize_message("r1", request.text, request.language, seed=request.seed)
+        )
+        start = await recv_json(websocket)
+        assert start == {
+            "type": "start",
+            "request_id": "r1",
+            "sample_rate": 24000,
+            "encoding": "pcm_s16le",
+            "channels": 1,
+        }
+        pcm, end = await recv_pcm_until_end(websocket)
+        assert end["type"] == "end"
+        assert end["request_id"] == "r1"
+        assert end["audio_s"] > 0
+        assert end["ttfa_ms"] >= 0
+        assert end["rtf"] > 0
+        assert end["watermarked"] is False
+        offline = FakeSynthesizer().synthesize(request)
+        assert pcm == float32_to_pcm16le(offline.audio.samples)
+
+
+async def test_two_sequential_requests_on_one_connection(live_server: LiveServer) -> None:
+    async with websockets.connect(live_server.ws_url) as websocket:
+        for request_id in ("r1", "r2"):
+            await websocket.send(_synthesize_message(request_id, f"request {request_id}"))
+            start = await recv_json(websocket)
+            assert start["request_id"] == request_id
+            _, end = await recv_pcm_until_end(websocket)
+            assert end["request_id"] == request_id
+
+
+async def test_second_synthesize_while_active_gets_busy(
+    server_factory: Callable[..., LiveServer],
+) -> None:
+    server = server_factory(synthesizer=FakeSynthesizer(token_delay_s=0.01))
+    async with websockets.connect(server.ws_url) as websocket:
+        await websocket.send(_synthesize_message("r1", "x" * 300))
+        start = await recv_json(websocket)
+        assert start["type"] == "start" and start["request_id"] == "r1"
+        first_frame = await asyncio.wait_for(websocket.recv(), timeout=10)
+        assert isinstance(first_frame, bytes)
+
+        await websocket.send(_synthesize_message("r2", "short"))
+        while True:
+            message = await asyncio.wait_for(websocket.recv(), timeout=10)
+            if isinstance(message, bytes):
+                continue
+            payload = json.loads(message)
+            if payload.get("request_id") == "r2":
+                assert payload["type"] == "error"
+                assert payload["code"] == "busy"
+                break
+
+        await websocket.send(json.dumps({"type": "cancel", "request_id": "r1"}))
+        while True:
+            message = await asyncio.wait_for(websocket.recv(), timeout=10)
+            if isinstance(message, bytes):
+                continue
+            payload = json.loads(message)
+            if payload.get("request_id") == "r1":
+                assert payload["type"] == "error"
+                assert payload["code"] == "cancelled"
+                break
+
+        await websocket.send(_synthesize_message("r3", "after the cancel"))
+        _, end = await recv_pcm_until_end(websocket)
+        assert end["request_id"] == "r3"
+        assert end["audio_s"] > 0
+
+
+async def test_disconnect_mid_stream_does_not_stop_the_server(
+    server_factory: Callable[..., LiveServer],
+) -> None:
+    server = server_factory(synthesizer=FakeSynthesizer(token_delay_s=0.01))
+    websocket = await websockets.connect(server.ws_url)
+    try:
+        await websocket.send(_synthesize_message("gone", "x" * 300))
+        start = await recv_json(websocket)
+        assert start["type"] == "start"
+        frame = await asyncio.wait_for(websocket.recv(), timeout=10)
+        assert isinstance(frame, bytes)
+    finally:
+        await websocket.close()
+
+    async with websockets.connect(server.ws_url) as other:
+        await other.send(_synthesize_message("after", "still serving"))
+        _, end = await recv_pcm_until_end(other)
+        assert end["request_id"] == "after"
+        assert end["audio_s"] > 0
+
+
+async def test_more_than_the_queue_depth_returns_busy_without_hanging(
+    server_factory: Callable[..., LiveServer],
+) -> None:
+    server = server_factory(synthesizer=FakeSynthesizer(token_delay_s=0.01))
+    long_text = "x" * 300
+    sockets = []
+    try:
+        for index in range(40):
+            sockets.append(await websockets.connect(server.ws_url))
+            await sockets[-1].send(_synthesize_message(f"r{index}", long_text))
+
+        async def first_reply(websocket: ClientConnection) -> str | None:
+            try:
+                message = await asyncio.wait_for(websocket.recv(), timeout=10)
+            except TimeoutError:
+                return "timeout"
+            if isinstance(message, bytes):
+                return None
+            payload = json.loads(message)
+            if payload.get("type") == "error":
+                return str(payload.get("code"))
+            return None
+
+        replies = await asyncio.gather(*(first_reply(websocket) for websocket in sockets))
+        assert "timeout" not in replies
+        assert replies.count("busy") >= 1
+    finally:
+        await asyncio.gather(*(websocket.close() for websocket in sockets), return_exceptions=True)
+
+    health = httpx.get(f"{server.http_url}/healthz")
+    assert health.status_code == 200 and health.json()["status"] == "ok"

@@ -51,8 +51,9 @@ C, D and E depend only on `Synthesizer`/`StreamingSynthesizer`, so they are buil
 
 ### 2.8 Training loop
 - Precompute S3 speech tokens (25 Hz), voice-encoder embeddings and conditioning prompts (≤ 150 tokens, from a different clip of the same speaker when possible) into `data/cache/<code>/*.npz` with a manifest hash; stale caches rebuild.
+- FLEURS ships no speaker ids, so every FLEURS clip is its own speaker: its conditioning prompt comes from the same clip, and the speaker-disjoint val split and the 10 % per-speaker cap apply only to Common Voice languages. FLEURS speakers may overlap across splits, which the report notes.
 - Alternatives: on-the-fly tokenisation (S3 tokenizer cost every epoch, and keeps S3Gen-side modules resident) vs precompute (chosen).
-- fp32 on MPS unless the spike proves bf16 stable. `max_steps` set from the spike's it/s to fit ≤ 3 h (target 2,000–4,000 at batch 8). Resumable with optimizer, scheduler and RNG state. Best-by-val-loss checkpoint becomes the adapter.
+- fp32 on MPS by default; bf16 autocast is implemented as a config option and adopted only after a longer fp32-vs-bf16 comparison at the start of training matches validation loss. `max_steps` is provisionally set from the spike's it/s to fit ≤ 3 h (target 2,000–4,000 at batch 8); the final value comes from the idle-machine re-measure (cap 4,000). Resumable with optimizer, scheduler and RNG state. Best-by-val-loss checkpoint becomes the adapter.
 
 ### 2.9 Demo and hosting
 - Alternatives: Gradio Space (creating CPU Spaces now needs PRO; ZeroGPU optional in Phase 2) vs static GitHub Pages grid (chosen): committed MP3s (≈ 15 MB), offline deterministic build, free.
@@ -60,7 +61,7 @@ C, D and E depend only on `Synthesizer`/`StreamingSynthesizer`, so they are buil
 ### 2.10 Safety posture
 - Preset voices only (`voices/registry.yaml`); no endpoint, CLI flag or page accepts audio input (`test_no_audio_input_surface`). Perth watermark on all outputs; streamed detection rate reported. Common Voice audio never re-hosted.
 
-## 3. Resource plan on the M5 (32 GB unified memory, shared with development and CI)
+## 3. Resource plan on the M5 Pro (32 GB unified memory, shared with development and CI)
 - One heavy job at a time (training ≈ 1–3 h/lang, eval ≈ 20–25 min/lang, bench on an idle machine). Real-model tests (`-m model`) are capped at two concurrent processes. CI runs CPU unit tests only with `HF_HUB_OFFLINE=1`.
 - Disk: ≤ 5 GB data; ≈ 8 GB HF cache; raw downloads deleted after subsetting.
 
@@ -75,12 +76,14 @@ Frozen after the foundation; changes go through one dedicated PR merged before d
 
 ## 5. MPS spike results
 
-Measured 2026-10-15 on the target machine (Apple M5, 32 GB, macOS 27.0.1, Python 3.12.13, `torch==2.6.0`, MPS), in a scratch environment outside the repo with `chatterbox-tts==0.1.7`, `peft==0.21.2` and the model pinned at revision `5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18`. The V3 weights were loaded with the sequence of upstream `from_local(t3_model="v3")`: `ve.pt` → `t3_mtl23ls_v3.safetensors` → `s3gen.pt` → `grapheme_mtl_merged_expanded_v1.json` → `conds.pt`, with the `torch.load` `map_location` patch from `example_for_mac.py`.
+Measured 2026-10-15 on the target machine (MacBook Pro, Apple M5 Pro, 32 GB, macOS 27.0.1, Python 3.12.13, `torch==2.6.0`, MPS), in a scratch environment outside the repo with `chatterbox-tts==0.1.7`, `peft==0.21.2` and the model pinned at revision `5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18`. The V3 weights were loaded with the sequence of upstream `from_local(t3_model="v3")`: `ve.pt` → `t3_mtl23ls_v3.safetensors` → `s3gen.pt` → `grapheme_mtl_merged_expanded_v1.json` → `conds.pt`, with the `torch.load` `map_location` patch from `example_for_mac.py`.
+
+These numbers are lower bounds: they come from a single run made while the machine was under heavy concurrent load (other builds and interactive use). Throughput and the training step budget are re-measured on an idle machine before training starts, and the serving targets are judged only on idle-machine benchmarks.
 
 | measurement | result |
 |---|---|
 | Model load on MPS (V3, default voice) | 7.8 s |
-| One Hindi sentence | 7.2 s wall for 2.52 s of audio (63 speech tokens), RTF ≈ 2.9 |
+| One Hindi sentence | 7.2 s wall for 2.52 s of audio (63 speech tokens), RTF ≈ 2.9 — a cold, loaded measurement, not a serving benchmark |
 | Tokenizer resize | vocab 2454 → 2459; new ids `2454…2458`; original `text_emb` and `text_head` rows bit-equal after the resize |
 | LoRA on `t3.tfmr` (r 32, α 64, dropout 0.05, q/k/v/o) | 40,476,672 trainable / 543,863,808 total (7.4 %) |
 | 10 steps fp32, batch 8 | 0.301 it/s (3.1–3.4 s/step after a 5.4 s first step); loss 10.75 → 5.22 |
@@ -96,6 +99,6 @@ Findings:
 - **`generate()` rejects unknown language ids by design**: any id outside the 23 supported languages raises `ValueError` before generation. The project's synthesizer therefore tokenises and calls T3/S3Gen itself instead of going through `generate()`.
 - **Upstream `T3.loss` has a shape bug.** `forward()` returns `text_logits` as `(B, len_text, vocab)` and `speech_logits` as `(B, len_speech, vocab)`, but `loss()` passes them straight to `F.cross_entropy`, which treats dim 1 as the class dimension and raises `RuntimeError: Expected target size [B, vocab], got [B, len_text]`. The bug is present in `chatterbox-tts==0.1.7` and in the upstream `master` at the time of the spike. The training loop must transpose the logits (or flatten them) before the cross-entropy.
 - **`T3Cond` is mutated in place by `prepare_conditioning`** (it caches `cond_prompt_speech_emb`). Reusing one instance across steps raises `Trying to backward through the graph a second time`; every step needs a fresh `T3Cond`.
-- **`perth` needs `pkg_resources`** at import time; a modern `setuptools` (≥ 81) no longer ships it, so the environment pins `setuptools<81` (or imports the watermarker lazily with a clear error).
-- **bf16 verdict:** autocast over the loss computes finite, monotone losses with no NaNs and is ≈ 1.4× faster; bf16 is approved for training per the fp32-default policy.
-- **Recommended `max_steps` at batch 8:** 0.301 it/s × 3 h (10,800 s) = 3,250 steps; with a 10 % margin for checkpointing and validation, **2,925 steps**. This sits inside the 2,000–4,000 target band, so no per-language step cap change is needed. At batch 4 the same budget roughly doubles the epoch count at the cost of more wall time per sample.
+- **`perth` needs `pkg_resources`** at import time; a modern `setuptools` (≥ 81) no longer ships it, so the project pins `setuptools<81` in `pyproject.toml`. Without the pin, `perth.PerthImplicitWatermarker` imports as `None` and no output is watermarked.
+- **bf16 verdict:** autocast over the loss computes finite, monotone losses with no NaNs and is ≈ 1.4× faster over 10 steps; fp32 remains the training default, and bf16 is adopted only after a longer fp32-vs-bf16 comparison (≥ 200 steps with matched validation loss) on an idle machine.
+- **Provisional `max_steps` at batch 8:** 0.301 it/s × 3 h (10,800 s) = 3,250 steps; with a 10 % margin for checkpointing and validation, **2,925 steps**. This sits inside the 2,000–4,000 target band, but the value is provisional: the final budget comes from the idle-machine re-measure (cap 4,000). At batch 4 the same budget roughly doubles the epoch count at the cost of more wall time per sample.

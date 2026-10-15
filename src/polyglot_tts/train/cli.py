@@ -5,7 +5,6 @@ from pathlib import Path
 
 import typer
 
-from polyglot_tts.cli_common import not_implemented
 from polyglot_tts.config import load_model_config, load_train_config
 from polyglot_tts.model.loader import load_chatterbox
 from polyglot_tts.train.dataset import load_manifests, load_samples, manifest_sha256
@@ -152,4 +151,16 @@ def train(
 
 def smoke() -> None:
     """Fixture end-to-end run; delegated to by `ptl smoke`."""
-    not_implemented()
+    from polyglot_tts.train.smoke import run_smoke
+
+    report = run_smoke()
+    typer.echo(
+        f"smoke {report['lang']}: steps={report['steps']} "
+        f"base_cer={report['base_cer_mean']:.3f} ft_cer={report['ft_cer_mean']:.3f}"
+    )
+    typer.echo(
+        f"smoke {report['lang']}: asr={report['asr']['backend']} "
+        f"rows_frozen={report['rows_frozen']}"
+    )
+    typer.echo(f"smoke {report['lang']}: elapsed_s={report['elapsed_s']:.1f}")
+    typer.echo("SMOKE OK")

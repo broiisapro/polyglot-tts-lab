@@ -130,6 +130,17 @@ def load_lora(backbone: torch.nn.Module, adapter_name: str, directory: str | Pat
     return set_peft_model_state_dict(backbone, state, adapter_name=adapter_name)
 
 
+def inject_saved_adapter(
+    backbone: torch.nn.Module, adapter_name: str, directory: str | Path
+) -> Any:
+    """Inject a named adapter from its saved `lora/` directory and load it."""
+    config = LoraConfig.from_pretrained(str(directory))
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", UserWarning)
+        inject_adapter_in_model(config, backbone, adapter_name=adapter_name)
+    return load_lora(backbone, adapter_name, directory)
+
+
 def save_adapter(
     adapter_dir: str | Path,
     lang: str,

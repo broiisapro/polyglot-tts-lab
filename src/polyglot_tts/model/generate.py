@@ -44,7 +44,7 @@ def generate_speech_tokens(
     seed: int,
     temperature: float = 0.8,
     cfg_weight: float = 0.5,
-    max_new_tokens: int = MAX_NEW_TOKENS,
+    max_new_tokens: int | None = None,
     greedy: bool = False,
 ) -> torch.Tensor:
     """Sample speech tokens for one request and drop the start/stop tokens."""
@@ -54,7 +54,7 @@ def generate_speech_tokens(
     kwargs: dict[str, Any] = {
         "temperature": temperature,
         "cfg_weight": cfg_weight,
-        "max_new_tokens": max_new_tokens,
+        "max_new_tokens": MAX_NEW_TOKENS if max_new_tokens is None else max_new_tokens,
     }
     if greedy:
         kwargs.update(

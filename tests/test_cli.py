@@ -23,9 +23,6 @@ GROUP_COMMANDS: dict[str, tuple[str, ...]] = {
 # Only commands that are still stubs. A command moves out of this list in the
 # PR that implements it, where its own tests take over.
 STUB_INVOCATIONS: list[list[str]] = [
-    ["train", "precompute", "--lang", "pa"],
-    ["train", "--config", "configs/train/pa.yaml"],
-    ["train", "--config", "configs/train/pa.yaml", "--resume"],
     ["site", "render-audio"],
     ["site", "build"],
     ["site", "check"],

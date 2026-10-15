@@ -72,6 +72,14 @@ class EngineJob:
         """Enqueue one result item; runs on the event loop thread."""
         self.items.put_nowait(item)
 
+    async def next_item(self) -> QueueItem:
+        """Await the next result item: a chunk, an error, or ``None`` (end).
+
+        Cancelling this await is safe and loses no item, which lets the
+        server race it against control messages on the same event loop.
+        """
+        return await self.items.get()
+
     def _complete(self, stats: JobStats | None) -> None:
         """Store stats and terminate the results channel; event loop thread."""
         self.stats = stats

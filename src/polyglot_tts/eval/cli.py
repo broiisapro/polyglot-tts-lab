@@ -15,7 +15,6 @@ from typing import cast
 
 import typer
 
-from polyglot_tts.cli_common import not_implemented
 from polyglot_tts.config import (
     EvalConfig,
     LanguageConfig,
@@ -25,6 +24,7 @@ from polyglot_tts.config import (
 )
 from polyglot_tts.errors import PolyglotTTSError
 from polyglot_tts.eval.asr import AsrBackend, build_asr_backend
+from polyglot_tts.eval.report import check_report, gate_report, write_report
 from polyglot_tts.eval.runner import (
     ALL_SYSTEMS,
     DEFAULT_AUDIO_ROOT,
@@ -317,6 +317,45 @@ def evaluate(
     raise typer.Exit(code=code)
 
 
+def run_report(*, check: bool, gate: bool, results: Path) -> int:
+    """Render, check or gate the report; returns the process exit code."""
+    try:
+        if gate:
+            result = gate_report(results)
+            typer.echo(result.line())
+            return 0 if result.passed else 1
+        if check:
+            path = results / "REPORT.md"
+            if not path.is_file():
+                typer.echo(f"error: no report at {path}; run `ptl report` first", err=True)
+                return 1
+            if check_report(results):
+                typer.echo("REPORT UP TO DATE")
+                return 0
+            typer.echo(f"REPORT STALE: {path} differs from the committed results", err=True)
+            return 1
+        path = write_report(results)
+        typer.echo(f"wrote {path}")
+        return 0
+    except (OSError, ValueError) as error:
+        typer.echo(f"error: {error}", err=True)
+        return 1
+
+
 def report(check: bool = False, gate: bool = False) -> None:
     """Render results/REPORT.md; delegated to by `ptl report`."""
-    not_implemented()
+    raise typer.Exit(code=run_report(check=check, gate=gate, results=DEFAULT_RESULTS_DIR))
+
+
+@app.command(name="report")
+def report_command(
+    check: bool = typer.Option(
+        False, "--check", help="Exit 1 if regenerating would change the report."
+    ),
+    gate: bool = typer.Option(False, "--gate", help="Apply the quality gate to the report."),
+    results: Path = typer.Option(
+        DEFAULT_RESULTS_DIR, "--results", help="Results directory to read."
+    ),
+) -> None:
+    """Render results/REPORT.md for an explicit results directory."""
+    raise typer.Exit(code=run_report(check=check, gate=gate, results=results))

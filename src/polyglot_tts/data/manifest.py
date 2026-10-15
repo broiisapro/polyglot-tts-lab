@@ -1,0 +1,84 @@
+"""Shared helpers for writing training manifests (FR-1.2, FR-1.3, FR-1.4).
+
+Text is stored NFC, `text_norm` always comes from `normalize_for_eval`, and a
+speaker is only ever a salted SHA-256 of the underlying id.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import unicodedata
+from collections.abc import Iterable, Mapping
+from pathlib import Path
+
+from polyglot_tts.audio import save_wav
+from polyglot_tts.schemas import ManifestRow
+from polyglot_tts.text.normalize import normalize_for_eval
+from polyglot_tts.types import Audio
+
+SPEAKER_SALT_ENV = "PTL_SPEAKER_SALT"
+DEFAULT_CV_SPEAKER_SALT = "polyglot-tts-lab/cv/v1"
+FLEURS_SPEAKER_SALT = "polyglot-tts-lab/fleurs/v1"
+
+
+def resolve_speaker_salt(environ: Mapping[str, str] | None = None) -> str:
+    """The Common Voice speaker salt: `PTL_SPEAKER_SALT` or the default."""
+    source = os.environ if environ is None else environ
+    salt = source.get(SPEAKER_SALT_ENV, "").strip()
+    return salt or DEFAULT_CV_SPEAKER_SALT
+
+
+def salted_id(salt: str, value: str) -> str:
+    """`sha256(salt + value)[:16]`; the raw value never reaches an output."""
+    digest = hashlib.sha256(f"{salt}{value}".encode()).hexdigest()
+    return digest[:16]
+
+
+def wav_path(out_dir: str | Path, code: str, utt_id: str) -> Path:
+    """`<out_dir>/<code>/wav/<utt_id>.wav`."""
+    return Path(out_dir) / code / "wav" / f"{utt_id}.wav"
+
+
+def write_manifest_rows(rows: Iterable[ManifestRow], path: str | Path) -> None:
+    """Write one JSON object per line, keys in `ManifestRow` order."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="\n") as handle:
+        for row in rows:
+            handle.write(json.dumps(row.model_dump(mode="json"), ensure_ascii=False) + "\n")
+
+
+def manifest_row(
+    *,
+    utt_id: str,
+    lang: str,
+    source: str,
+    split: str,
+    audio: Audio,
+    audio_path: str,
+    text: str,
+    speaker_id: str,
+) -> ManifestRow:
+    """Build one validated manifest row with NFC text and eval normalisation."""
+    normalized_text = unicodedata.normalize("NFC", text)
+    return ManifestRow(
+        utt_id=utt_id,
+        lang=lang,
+        source=source,
+        split=split,
+        audio_path=audio_path,
+        sample_rate=audio.sample_rate,
+        duration_s=round(audio.duration_s, 6),
+        text=normalized_text,
+        text_norm=normalize_for_eval(normalized_text, lang),
+        speaker_id=speaker_id,
+    )
+
+
+def write_manifest_wav(audio: Audio, path: str | Path) -> None:
+    """Save a manifest clip as 16-bit PCM WAV, creating the directory."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    save_wav(audio, path)

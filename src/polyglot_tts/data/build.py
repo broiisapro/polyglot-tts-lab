@@ -1,0 +1,176 @@
+"""FLEURS-train manifests (FR-1.3).
+
+Used when a language config sets `train_source: fleurs`. The train split is
+pinned like the evaluation data, clips outside the 2-12 s training window or
+with empty text are dropped, sentences whose `text_norm` appears in that
+language's evaluation subset are excluded, and a seeded 2 % (min 20) val split
+is carved out. FLEURS ships no speaker ids, so every clip becomes its own
+speaker per the documented salt rule.
+"""
+
+from __future__ import annotations
+
+import json
+import random
+import sys
+from collections import Counter
+from dataclasses import dataclass
+from pathlib import Path
+
+from polyglot_tts.config import LanguageConfig
+from polyglot_tts.data.fleurs import (
+    FLEURS_REPO,
+    FLEURS_REVISION,
+    decode_clip,
+    delete_cached_file,
+    download_fleurs_parquet,
+    eval_utt_id,
+    iter_fleurs_clips,
+)
+from polyglot_tts.data.manifest import (
+    FLEURS_SPEAKER_SALT,
+    manifest_row,
+    salted_id,
+    wav_path,
+    write_manifest_rows,
+    write_manifest_wav,
+)
+from polyglot_tts.schemas import ManifestRow
+from polyglot_tts.text.normalize import normalize_for_eval
+
+FLEURS_TRAIN_MIN_DURATION_S = 2.0
+FLEURS_TRAIN_MAX_DURATION_S = 12.0
+FLEURS_SOURCE = "fleurs-train"
+EVAL_OVERLAP = "eval-overlap"
+
+
+@dataclass(frozen=True)
+class FleursBuildResult:
+    """Result of one `ptl data build --lang <fleurs language>` run."""
+
+    lang: str
+    out_dir: Path
+    train_rows: tuple[ManifestRow, ...]
+    val_rows: tuple[ManifestRow, ...]
+    train_hours: float
+    val_hours: float
+    rejected: dict[str, int]
+
+
+def read_eval_text_norms(path: str | Path) -> set[str]:
+    """The `text_norm` of every item of one FLEURS evaluation subset."""
+    norms: set[str] = set()
+    with Path(path).open("r", encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if line:
+                norms.add(str(json.loads(line)["text_norm"]))
+    return norms
+
+
+def build_fleurs_manifests(
+    lang_config: LanguageConfig,
+    *,
+    out_dir: str | Path = "data/processed",
+    eval_jsonl: str | Path | None = None,
+    train_parquet: str | Path | None = None,
+    train_hours: float | None = None,
+    seed: int = 1337,
+    keep_raw: bool = False,
+    repo: str = FLEURS_REPO,
+    revision: str = FLEURS_REVISION,
+    cache_dir: str | Path | None = None,
+) -> FleursBuildResult:
+    """Build the FLEURS-train train/val manifests for one language."""
+    code = lang_config.code
+    eval_path = (
+        Path(eval_jsonl)
+        if eval_jsonl is not None
+        else Path("data/eval/fleurs100") / f"{code}.jsonl"
+    )
+    if eval_path.is_file():
+        eval_norms = read_eval_text_norms(eval_path)
+    else:
+        eval_norms = set()
+        print(
+            f"warning: {eval_path} does not exist; no evaluation sentences excluded",
+            file=sys.stderr,
+        )
+
+    downloaded: Path | None = None
+    if train_parquet is None:
+        train_parquet = download_fleurs_parquet(
+            lang_config.fleurs_config, "train", repo=repo, revision=revision, cache_dir=cache_dir
+        )
+        downloaded = Path(train_parquet)
+
+    hours = lang_config.train_hours if train_hours is None else train_hours
+    rejected: Counter[str] = Counter()
+    candidates = []
+    for clip in iter_fleurs_clips(train_parquet):
+        if not FLEURS_TRAIN_MIN_DURATION_S <= clip.duration_s <= FLEURS_TRAIN_MAX_DURATION_S:
+            rejected["duration"] += 1
+            continue
+        if not clip.text.strip():
+            rejected["text"] += 1
+            continue
+        if normalize_for_eval(clip.text, code) in eval_norms:
+            rejected[EVAL_OVERLAP] += 1
+            continue
+        candidates.append(clip)
+    if not candidates:
+        raise ValueError(f"{code}: no FLEURS train clips passed the filters")
+
+    rng = random.Random(seed)
+    rng.shuffle(candidates)
+    target_seconds = hours * 3600.0
+    taken = []
+    seconds = 0.0
+    for clip in candidates:
+        taken.append(clip)
+        seconds += clip.duration_s
+        if seconds >= target_seconds:
+            break
+    taken.sort(key=lambda clip: clip.stem)
+
+    n_val = min(max(20, round(0.02 * len(taken))), len(taken) - 1) if len(taken) > 1 else 0
+    val_clips = rng.sample(taken, n_val)
+    val_stems = {clip.stem for clip in val_clips}
+    split_of = {clip.stem: ("val" if clip.stem in val_stems else "train") for clip in taken}
+
+    out_dir = Path(out_dir)
+    train_rows: list[ManifestRow] = []
+    val_rows: list[ManifestRow] = []
+    for clip in iter_fleurs_clips(train_parquet, with_audio=True, stems=set(split_of)):
+        audio = decode_clip(clip)
+        utt_id = eval_utt_id(lang_config.fleurs_config, clip.stem)
+        split = split_of[clip.stem]
+        path = wav_path(out_dir, code, utt_id)
+        write_manifest_wav(audio, path)
+        row = manifest_row(
+            utt_id=utt_id,
+            lang=code,
+            source=FLEURS_SOURCE,
+            split=split,
+            audio=audio,
+            audio_path=path.as_posix(),
+            text=clip.text,
+            speaker_id=salted_id(FLEURS_SPEAKER_SALT, utt_id),
+        )
+        (val_rows if split == "val" else train_rows).append(row)
+
+    train_rows.sort(key=lambda row: row.utt_id)
+    val_rows.sort(key=lambda row: row.utt_id)
+    write_manifest_rows(train_rows, out_dir / code / "train.jsonl")
+    write_manifest_rows(val_rows, out_dir / code / "val.jsonl")
+    if not keep_raw and downloaded is not None:
+        delete_cached_file(downloaded)
+    return FleursBuildResult(
+        lang=code,
+        out_dir=out_dir,
+        train_rows=tuple(train_rows),
+        val_rows=tuple(val_rows),
+        train_hours=sum(row.duration_s for row in train_rows) / 3600.0,
+        val_hours=sum(row.duration_s for row in val_rows) / 3600.0,
+        rejected=dict(sorted(rejected.items())),
+    )

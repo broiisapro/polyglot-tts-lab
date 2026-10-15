@@ -1,12 +1,18 @@
 """`ptl data` commands."""
 
+import importlib
+from collections.abc import Callable
 from pathlib import Path
+from typing import cast
 
 import typer
 
 from polyglot_tts.cli_common import not_implemented
 from polyglot_tts.config import EvalConfig, LanguageConfig, load_eval_config, load_language_configs
+from polyglot_tts.data.build import build_fleurs_manifests
+from polyglot_tts.data.cv import prepare_cv
 from polyglot_tts.data.fleurs import build_bench_texts, fetch_fleurs_subset
+from polyglot_tts.types import Audio
 
 LANGUAGE_CONFIG_DIR = Path("configs/languages")
 EVAL_CONFIG_PATH = Path("configs/eval.yaml")
@@ -65,21 +71,68 @@ def bench_texts() -> None:
     typer.echo(f"WROTE bench/texts.jsonl rows={sum(counts.values())}")
 
 
+def _utmos_scorer() -> Callable[[Audio], float]:
+    """Build the real UTMOS scorer, with a clear error when it is absent."""
+    try:
+        module = importlib.import_module("polyglot_tts.eval.utmos")
+    except ImportError as exc:
+        raise typer.BadParameter(
+            "the UTMOS scorer (polyglot_tts.eval.utmos.UtmosScorer) is not available in this "
+            "checkout; the Common Voice duration/quality filter needs it"
+        ) from exc
+    factory = cast(Callable[..., Callable[[Audio], float]], module.UtmosScorer)
+    return factory(device="cpu")
+
+
 @app.command("prep-cv")
 def prep_cv(
     lang: str = typer.Option(..., "--lang", help="Language code."),
     archive: str = typer.Option(..., "--archive", help="Extracted archive directory."),
+    out_dir: Path = typer.Option(
+        Path("data/processed"), "--out-dir", help="Directory for the manifests and WAVs."
+    ),
+    seed: int = typer.Option(1337, "--seed", help="Seed of the val split."),
 ) -> None:
-    """Filter and prepare a Common Voice archive for one language."""
-    not_implemented()
+    """Filter and prepare a Common Voice archive for one language (FR-1.2)."""
+    result = prepare_cv(
+        _language_config(lang), archive, out_dir=out_dir, utmos=_utmos_scorer(), seed=seed
+    )
+    typer.echo(
+        f"CV {lang}: train={len(result.train_rows)} val={len(result.val_rows)} "
+        f"hours={result.train_hours:.2f} speakers={result.speakers}"
+    )
+    rejected = " ".join(f"{reason}={count}" for reason, count in result.rejected.items())
+    typer.echo(f"rejected: {rejected or 'none'} cap-skipped={result.over_cap}")
 
 
 @app.command("build")
 def build(
     lang: str = typer.Option(..., "--lang", help="Language code."),
+    out_dir: Path = typer.Option(
+        Path("data/processed"), "--out-dir", help="Directory for the manifests and WAVs."
+    ),
+    eval_jsonl: Path | None = typer.Option(
+        None, "--eval-jsonl", help="Evaluation subset whose sentences are excluded."
+    ),
+    keep_raw: bool = typer.Option(
+        False, "--keep-raw", help="Keep the downloaded Parquet file after building."
+    ),
 ) -> None:
-    """Build the train and val manifests for one language."""
-    not_implemented()
+    """Build the train and val manifests for one language (FR-1.3)."""
+    config = _language_config(lang)
+    if config.train_source != "fleurs":
+        raise typer.BadParameter(
+            f"{lang} trains from Common Voice; run `ptl data prep-cv --lang {lang} --archive ...`"
+        )
+    result = build_fleurs_manifests(
+        config, out_dir=out_dir, eval_jsonl=eval_jsonl, keep_raw=keep_raw
+    )
+    rejected = " ".join(f"{reason}={count}" for reason, count in result.rejected.items())
+    typer.echo(
+        f"FLEURS train {lang}: train={len(result.train_rows)} val={len(result.val_rows)} "
+        f"hours={result.train_hours:.2f}"
+    )
+    typer.echo(f"excluded: {rejected or 'none'}")
 
 
 @app.command("leakage-check")

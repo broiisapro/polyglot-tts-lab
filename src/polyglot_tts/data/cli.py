@@ -7,12 +7,12 @@ from typing import cast
 
 import typer
 
-from polyglot_tts.cli_common import not_implemented
 from polyglot_tts.config import EvalConfig, LanguageConfig, load_eval_config, load_language_configs
 from polyglot_tts.data.build import build_fleurs_manifests
 from polyglot_tts.data.cv import prepare_cv
 from polyglot_tts.data.fleurs import build_bench_texts, fetch_fleurs_subset
 from polyglot_tts.data.leakage import check_sources, load_fixture_sources, load_sources
+from polyglot_tts.data.stats import collect_stats
 from polyglot_tts.types import Audio
 
 LANGUAGE_CONFIG_DIR = Path("configs/languages")
@@ -152,5 +152,10 @@ def leakage_check(
 
 @app.command("stats")
 def stats() -> None:
-    """Print per-language hours, clips, speakers and character inventory."""
-    not_implemented()
+    """Print per-language hours, clips, speakers and character inventory (FR-1.6)."""
+    rows = collect_stats()
+    if not rows:
+        typer.echo("no manifests under data/processed")
+        return
+    for row in rows:
+        typer.echo(row.format())

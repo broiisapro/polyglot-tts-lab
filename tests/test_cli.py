@@ -20,8 +20,9 @@ GROUP_COMMANDS: dict[str, tuple[str, ...]] = {
     "mos": ("kit", "aggregate"),
 }
 
+# Only commands that are still stubs. A command moves out of this list in the
+# PR that implements it, where its own tests take over.
 STUB_INVOCATIONS: list[list[str]] = [
-    ["data", "fetch-fleurs", "--lang", "pa"],
     ["data", "prep-cv", "--lang", "uk", "--archive", "/tmp/cv-archive"],
     ["data", "build", "--lang", "pa"],
     ["data", "leakage-check", "--fixtures"],

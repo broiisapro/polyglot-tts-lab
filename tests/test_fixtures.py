@@ -6,10 +6,15 @@ smallest 24-clip selection whose train, val and eval sentences are mutually
 disjoint is 3.22 MB, above the 3 MB target for the pa directory. Trimming
 audio or dropping clips was rejected; the bounds here guard against accidental
 fixture growth instead.
+
+FLEURS ships no speaker ids, so every FLEURS row gets a synthetic one:
+`speaker_id = sha256(FLEURS_SPEAKER_SALT + utt_id).hexdigest()[:16]`, unique
+per clip (each clip is treated as its own speaker).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import unicodedata
 from pathlib import Path
@@ -30,6 +35,7 @@ VI = MINI / "vi"
 PA_MAX_BYTES = 3_300_000
 TOTAL_MAX_BYTES = 4_400_000
 FLEURS_REVISION = "70bb2e84b976b7e960aa89f1c648e09c59f894dd"
+FLEURS_SPEAKER_SALT = "polyglot-tts-lab/fleurs/v1"
 
 
 def _jsonl(path: Path) -> list[dict[str, Any]]:
@@ -57,6 +63,7 @@ def test_fleurs_mini_pa_audio_layout() -> None:
 
 def test_fleurs_mini_pa_manifests() -> None:
     audio_dir = PA / "wav"
+    speaker_ids: list[str] = []
     for split, expected in (("train", 16), ("val", 4)):
         rows = [ManifestRow.model_validate(row) for row in _jsonl(PA / f"{split}.jsonl")]
         assert len(rows) == expected
@@ -68,11 +75,14 @@ def test_fleurs_mini_pa_manifests() -> None:
             assert unicodedata.is_normalized("NFC", row.text)
             assert row.text_norm == normalize_for_eval(row.text, "pa")
             assert row.duration_s >= 2.0
-            assert row.speaker_id
+            digest = hashlib.sha256((FLEURS_SPEAKER_SALT + row.utt_id).encode("utf-8")).hexdigest()
+            assert row.speaker_id == digest[:16]
+            speaker_ids.append(row.speaker_id)
             path = FIXTURES.parent.parent / row.audio_path
             assert path.exists(), row.audio_path
             assert row.utt_id == path.stem
             assert abs(sf.info(path).duration - row.duration_s) < 0.01
+    assert len(speaker_ids) == len(set(speaker_ids)) == 20
 
     items = [EvalItem.model_validate(row) for row in _jsonl(PA / "eval.jsonl")]
     assert len(items) == 4

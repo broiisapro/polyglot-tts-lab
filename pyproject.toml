@@ -25,7 +25,8 @@ dependencies = [
     "jinja2",
     "huggingface_hub",
     "datasets",
-    "pyarrow",
+    "pyarrow>=24,<26",
+    "setuptools<81",
     "httpx",
 ]
 
@@ -83,6 +84,7 @@ module = [
     "librosa.*",
     "mlx_whisper.*",
     "perth.*",
+    "pyarrow.*",
     "resemble_perth.*",
     "soundfile.*",
     "speechbrain.*",

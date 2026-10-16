@@ -219,13 +219,14 @@ def test_run_evaluation_normalises_hypotheses_before_scoring(tmp_path: Path) -> 
     assert rows[0].cer == 0.0
 
 
-def test_fake_engine_anchor_is_a_base_request() -> None:
+def test_fake_engine_anchor_is_a_base_request(tmp_path: Path) -> None:
     synthesizer = FakeSynthesizer(record=True)
     anchor = resolve_anchor(
         voice_id="default",
         engine="fake",
         synthesizer_factory=lambda: synthesizer,
         lang="pa",
+        voices_dir=tmp_path / "voices",
     )
     assert anchor.sample_rate == 24000
     assert len(synthesizer.requests) == 1

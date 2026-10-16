@@ -106,18 +106,6 @@ def git_sha() -> str:
     return sha if completed.returncode == 0 and sha else "unknown"
 
 
-def _os_label() -> str:
-    """OS plus the GPU core count.
-
-    ``BenchReport`` is frozen and has no GPU-cores field, so the core count is
-    recorded next to the OS string; the chip itself stays the runtime brand
-    string in its own field.
-    """
-    label = sysinfo.os_version()
-    cores = sysinfo.gpu_cores()
-    return f"{label} ({cores} GPU cores)" if cores else label
-
-
 def _torch_version() -> str:
     import torch
 
@@ -307,7 +295,8 @@ async def run_bench(
     return BenchReport(
         chip=sysinfo.chip(),
         memory_gb=sysinfo.memory_gb(),
-        os=_os_label(),
+        gpu_cores=sysinfo.gpu_cores(),
+        os=sysinfo.os_version(),
         torch=_torch_version(),
         device=str(health.get("device", "unknown")),
         engine=str(health.get("engine", "unknown")),

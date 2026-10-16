@@ -1,25 +1,98 @@
-"""`ptl site` commands (stubs)."""
+"""`ptl site` commands: render the demo audio, build the page and check it."""
+
+from __future__ import annotations
+
+from pathlib import Path
 
 import typer
 
-from polyglot_tts.cli_common import not_implemented
+from polyglot_tts.site import build as site_build
+from polyglot_tts.site import check as site_check
+from polyglot_tts.site import render as site_render
 
 app = typer.Typer(help="Render the static sample grid.")
 
 
 @app.command("render-audio")
-def render_audio() -> None:
-    """Synthesise and save the committed demo MP3s."""
-    not_implemented()
+def render_audio(
+    engine: str = typer.Option(
+        "chatterbox", "--engine", help="Synthesis engine: chatterbox or fake."
+    ),
+    results: Path = typer.Option(
+        Path("results"), "--results", help="Directory whose eval utterances get clips."
+    ),
+    eval_dir: Path = typer.Option(
+        Path("data/eval/fleurs100"),
+        "--eval-dir",
+        help="Directory of per-language eval subsets; falls back to bench/texts.jsonl.",
+    ),
+    items: int | None = typer.Option(
+        None, "--items", help="Override the sentences per language (default: configs/site.yaml)."
+    ),
+    out: Path = typer.Option(Path("site/audio"), "--out", help="Directory for the MP3s."),
+) -> None:
+    """Synthesise and save the committed demo MP3s (FR-1.26)."""
+    try:
+        report = site_render.render_audio(
+            engine=engine,
+            results=results,
+            eval_dir=eval_dir,
+            items=items,
+            out=out,
+            progress=typer.echo,
+        )
+    except (OSError, ValueError) as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(code=1) from error
+    typer.echo(f"RENDER OK languages={len(report.languages)} clips={report.clips} -> {report.out}")
 
 
 @app.command("build")
-def build() -> None:
-    """Build the static site into site/dist/."""
-    not_implemented()
+def build(
+    results: Path = typer.Option(
+        Path("results"), "--results", help="Directory with eval summaries and bench reports."
+    ),
+    audio: Path = typer.Option(
+        Path("site/audio"), "--audio", help="Directory with the rendered MP3s."
+    ),
+    out: Path = typer.Option(Path("site/dist"), "--out", help="Directory for the static site."),
+    repo_url: str = typer.Option(
+        site_build.DEFAULT_REPO_URL, "--repo-url", help="Repository link shown on the page."
+    ),
+    adapters_url: str = typer.Option(
+        site_build.DEFAULT_ADAPTERS_URL, "--adapters-url", help="Adapters link shown on the page."
+    ),
+) -> None:
+    """Build the static site into site/dist/ (FR-1.26)."""
+    try:
+        report = site_build.build_site(
+            results=results,
+            audio=audio,
+            out=out,
+            repo_url=repo_url,
+            adapters_url=adapters_url,
+        )
+    except (OSError, ValueError) as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(code=1) from error
+    typer.echo(
+        f"SITE BUILT {report.languages}x{report.systems}x{report.sentences_per_language} "
+        f"clips={report.clips} -> {report.out}"
+    )
 
 
 @app.command("check")
-def check() -> None:
-    """Verify that every asset the site references exists and is small enough."""
-    not_implemented()
+def check(
+    out: Path = typer.Option(
+        Path("site/dist"), "--out", help="Directory of the built static site."
+    ),
+) -> None:
+    """Verify every referenced file exists and is small enough (FR-1.26)."""
+    result = site_check.check_site(out)
+    if result.ok:
+        typer.echo(f"SITE OK {result.grid}")
+        return
+    for problem in result.problems:
+        typer.echo(f"problem: {problem}", err=True)
+    typer.echo(f"SITE FAIL {result.grid}")
+    raise typer.Exit(code=1)

@@ -63,9 +63,10 @@ def say(
     system: str = typer.Option("ft", "--system", help="System to use: base or ft."),
     out: Path = typer.Option(..., "--out", help="Output WAV path."),
     stream: bool = typer.Option(False, "--stream", help="Stream through the WebSocket endpoint."),
+    url: str = typer.Option("ws://127.0.0.1:8000", "--url", help="Server base URL."),
 ) -> None:
     """Synthesise one sentence through a running server."""
-    serve_cli.say(text=text, lang=lang, voice=voice, system=system, out=out, stream=stream)
+    serve_cli.say(text=text, lang=lang, voice=voice, system=system, out=out, stream=stream, url=url)
 
 
 @app.command()
@@ -77,6 +78,10 @@ def bench(
     out: Path = typer.Option(
         Path("results/bench/apple-m5.json"), "--out", help="Benchmark output JSON path."
     ),
+    url: str = typer.Option("ws://127.0.0.1:8000", "--url", help="Server base URL."),
+    texts: Path = typer.Option(
+        Path("bench/texts.jsonl"), "--texts", help="Benchmark sentences JSONL."
+    ),
 ) -> None:
     """Benchmark the running server under concurrency."""
-    serve_cli.bench(concurrency=concurrency, requests=requests, out=out)
+    serve_cli.bench(concurrency=concurrency, requests=requests, out=out, url=url, texts=texts)

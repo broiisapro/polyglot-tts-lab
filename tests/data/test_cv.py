@@ -8,10 +8,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import random
 import sys
+import types
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+import numpy as np
 import pytest
 import typer
 from typer.testing import CliRunner
@@ -23,6 +27,7 @@ from polyglot_tts.data.filters import cv_rejection_reasons
 from polyglot_tts.schemas import ManifestRow
 from polyglot_tts.types import Audio
 from tests.data.cv_fixtures import cv_row, write_cv_archive
+from tests.fixtures.synth import silence
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 UK_CONFIG_PATH = REPO_ROOT / "configs" / "languages" / "uk.yaml"
@@ -240,6 +245,94 @@ def test_prepare_cv_is_deterministic(tmp_path: Path) -> None:
     ]
 
 
+def _recording_utmos() -> tuple[Callable[[Audio], float], list[tuple[float, float]]]:
+    """A scorer that rejects every third call and records `(duration, score)`."""
+    calls: list[tuple[float, float]] = []
+
+    def scorer(audio: Audio) -> float:
+        value = 1.0 if len(calls) % 3 == 2 else 4.0
+        calls.append((audio.duration_s, value))
+        return value
+
+    return scorer, calls
+
+
+def test_prepare_cv_bounds_utmos_scoring(tmp_path: Path) -> None:
+    archive = write_cv_archive(tmp_path / "uk", _good_rows(60))
+    train_hours = 0.01
+    bound_s = 2.0 * train_hours * 3600.0
+
+    scorer, calls = _recording_utmos()
+    result = cv.prepare_cv(
+        _uk_config(train_hours=train_hours),
+        archive,
+        out_dir=tmp_path / "processed",
+        utmos=scorer,
+        speaker_salt="s",
+    )
+
+    assert result.scored == len(calls)
+    assert result.utmos_rejected == result.rejected["utmos"] == result.scored // 3
+    assert 0 < result.scored < 60
+    assert result.scored + result.unscored == 60
+    assert result.unscored > 0
+    passed_s = sum(duration for duration, value in calls if value >= 2.5)
+    assert passed_s >= bound_s
+    if calls[-1][1] >= 2.5:
+        assert passed_s - calls[-1][0] < bound_s
+
+
+def test_prepare_cv_bounded_scoring_is_deterministic(tmp_path: Path) -> None:
+    archive = write_cv_archive(tmp_path / "uk", _good_rows(60))
+    config = _uk_config(train_hours=0.01)
+    first_scorer, first_calls = _recording_utmos()
+    first = cv.prepare_cv(
+        config, archive, out_dir=tmp_path / "run", utmos=first_scorer, speaker_salt="s"
+    )
+    second_scorer, second_calls = _recording_utmos()
+    second = cv.prepare_cv(
+        config, archive, out_dir=tmp_path / "run", utmos=second_scorer, speaker_salt="s"
+    )
+    assert [duration for duration, _ in first_calls] == [duration for duration, _ in second_calls]
+    assert first.scored == second.scored
+    assert first.unscored == second.unscored
+    assert [row.model_dump() for row in first.train_rows] == [
+        row.model_dump() for row in second.train_rows
+    ]
+    assert [row.model_dump() for row in first.val_rows] == [
+        row.model_dump() for row in second.val_rows
+    ]
+
+
+def test_prepare_cv_scores_in_seeded_shuffled_order(tmp_path: Path) -> None:
+    """UTMOS runs over the candidates in the seeded shuffle, not path order."""
+    rows = []
+    for index in range(60):
+        row = cv_row(index, speaker=f"raw-client-{index:03d}", frequency_hz=300.0 + 17.0 * index)
+        rows.append({**row, "path": f"common_voice_uk_{200000 + index}.mp3"})
+    archive = write_cv_archive(tmp_path / "uk", rows)
+    scored_indices: list[int] = []
+
+    def scorer(audio: Audio) -> float:
+        # The fixture tones are 3.0 s sines at 300 + 17 * index Hz, so a clip's
+        # zero crossings are 6 * (300 + 17 * index) = 1800 + 102 * index.
+        signs = np.signbit(audio.samples)
+        crossings = int(np.count_nonzero(signs[1:] != signs[:-1]))
+        scored_indices.append(round((crossings - 1800) / 102))
+        return 4.0
+
+    result = cv.prepare_cv(
+        _uk_config(train_hours=0.01),
+        archive,
+        out_dir=tmp_path / "processed",
+        utmos=scorer,
+        speaker_salt="s",
+    )
+    order = list(range(60))
+    random.Random(1337).shuffle(order)
+    assert scored_indices == order[: result.scored]
+
+
 def test_prepare_cv_caps_prolific_speakers(tmp_path: Path) -> None:
     rows = []
     for index in range(30):
@@ -248,13 +341,17 @@ def test_prepare_cv_caps_prolific_speakers(tmp_path: Path) -> None:
             {**cv_row(index, speaker=speaker), "path": f"common_voice_uk_{200000 + index}.mp3"}
         )
     archive = write_cv_archive(tmp_path / "uk", rows)
+    # train_hours=0.015 puts the 2 x train_hours UTMOS bound above the 90 s of
+    # candidates, so every clip is scored and only the cap can reject clips.
     result = cv.prepare_cv(
-        _uk_config(train_hours=0.005),
+        _uk_config(train_hours=0.015),
         archive,
         out_dir=tmp_path / "processed",
         utmos=lambda audio: 4.0,
         speaker_salt="s",
     )
+    assert result.scored == 30
+    assert result.unscored == 0
     assert result.over_cap == 25
     rows_all = list(result.train_rows) + list(result.val_rows)
     assert len(rows_all) == 5
@@ -269,7 +366,7 @@ def test_prepare_cv_caps_prolific_speakers(tmp_path: Path) -> None:
 
 def test_cli_prep_cv_offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     archive = write_cv_archive(tmp_path / "uk", _good_rows(30))
-    monkeypatch.setattr(data_cli, "_utmos_scorer", lambda: lambda audio: 4.0)
+    monkeypatch.setattr(data_cli, "_utmos_scorer", lambda device="cpu": lambda audio: 4.0)
     runner = CliRunner()
     result = runner.invoke(
         data_cli.app,
@@ -286,6 +383,63 @@ def test_cli_prep_cv_offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     assert result.exit_code == 0, result.output
     assert "CV uk: train=10 val=20 hours=0.01 speakers=10" in result.output
     assert "cap-skipped=0" in result.output
+    assert "scored=30 utmos-rejected=0 unscored=0" in result.output
+
+
+def test_cli_prep_cv_forwards_device(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    archive = write_cv_archive(tmp_path / "uk", _good_rows(30))
+    devices: list[str] = []
+
+    def factory(device: str = "cpu") -> Callable[[Audio], float]:
+        devices.append(device)
+        return lambda audio: 4.0
+
+    monkeypatch.setattr(data_cli, "_utmos_scorer", factory)
+    runner = CliRunner()
+    for extra in (["--device", "mps"], []):
+        result = runner.invoke(
+            data_cli.app,
+            [
+                "prep-cv",
+                "--lang",
+                "uk",
+                "--archive",
+                str(archive),
+                "--out-dir",
+                str(tmp_path / "out"),
+                *extra,
+            ],
+        )
+        assert result.exit_code == 0, result.output
+    assert devices == ["mps", "cpu"]
+
+
+def test_utmos_scorer_returns_bound_score(monkeypatch: pytest.MonkeyPatch) -> None:
+    created: list[Any] = []
+
+    class FakeUtmosScorer:
+        name = "utmos"
+
+        def __init__(self, device: str = "cpu") -> None:
+            self.device = device
+            self.scored: list[Audio] = []
+            created.append(self)
+
+        def score(self, audio: Audio) -> float:
+            self.scored.append(audio)
+            return 4.25
+
+    module = types.ModuleType("polyglot_tts.eval.utmos")
+    module.UtmosScorer = FakeUtmosScorer  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "polyglot_tts.eval.utmos", module)
+
+    scorer = data_cli._utmos_scorer("mps")
+    assert callable(scorer)
+    assert len(created) == 1
+    assert created[0].device == "mps"
+    audio = silence(1.0)
+    assert scorer(audio) == pytest.approx(4.25)
+    assert created[0].scored[0] is audio
 
 
 def test_utmos_error_is_clear(monkeypatch: pytest.MonkeyPatch) -> None:

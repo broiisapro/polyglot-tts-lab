@@ -137,6 +137,7 @@ class BenchReport(BaseModel):
     schema_version: int = 1
     chip: str
     memory_gb: int
+    gpu_cores: int | None = None
     os: str
     torch: str
     device: str

@@ -75,6 +75,30 @@ def test_read_cv_clips_falls_back_to_split_tsvs(tmp_path: Path) -> None:
     assert [clip.path for clip in clips] == sorted(clip.path for clip in clips)
 
 
+def test_read_cv_clips_preserves_quote_characters(tmp_path: Path) -> None:
+    """Common Voice TSVs are not CSV-quoted; `"` and `'` are literal text.
+
+    A sentence starting with `"` (an odd number of double quotes) makes the
+    default CSV quoting swallow every following row, which is the real vi
+    archive failure. The reader must keep all rows and both quote characters.
+    """
+    sentences = [
+        "Перше речення без лапок для перевірки",
+        '"Друге речення починається з лапки',
+        "Третє речення з 'одинарними' лапками всередині",
+        "Четверте речення після лапки",
+    ]
+    rows = [
+        {**cv_row(index, speaker=f"raw-client-{index:03d}"), "sentence": text}
+        for index, text in enumerate(sentences)
+    ]
+    archive = write_cv_archive(tmp_path / "uk", rows)
+    clips = cv.read_cv_clips(archive, cv_locale="uk")
+    assert len(clips) == len(sentences)
+    by_path = {clip.path: clip.sentence for clip in clips}
+    assert [by_path[f"common_voice_uk_{100000 + index}.mp3"] for index in range(4)] == sentences
+
+
 def test_read_cv_clips_rejects_wrong_locale(tmp_path: Path) -> None:
     archive = write_cv_archive(tmp_path / "vi", _good_rows(1), locale="vi")
     with pytest.raises(ValueError, match="locale"):

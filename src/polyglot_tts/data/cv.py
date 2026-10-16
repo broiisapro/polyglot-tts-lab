@@ -102,7 +102,7 @@ def read_clip_durations(path: str | Path) -> dict[str, int]:
     """`clip_durations.tsv` to clip filename -> duration in milliseconds."""
     durations: dict[str, int] = {}
     with Path(path).open("r", encoding="utf-8", newline="") as handle:
-        reader = csv.DictReader(handle, delimiter="\t")
+        reader = csv.DictReader(handle, delimiter="\t", quoting=csv.QUOTE_NONE)
         columns = reader.fieldnames or []
         missing = [column for column in ("clip", "duration[ms]") if column not in columns]
         if missing:
@@ -137,7 +137,7 @@ def read_cv_clips(root: str | Path, *, cv_locale: str | None = None) -> list[CvC
     clips: dict[str, CvClip] = {}
     for tsv_path in _clip_tsv_paths(root):
         with tsv_path.open("r", encoding="utf-8", newline="") as handle:
-            reader = csv.DictReader(handle, delimiter="\t")
+            reader = csv.DictReader(handle, delimiter="\t", quoting=csv.QUOTE_NONE)
             columns = reader.fieldnames or []
             missing = [column for column in CV_REQUIRED_COLUMNS if column not in columns]
             if missing:

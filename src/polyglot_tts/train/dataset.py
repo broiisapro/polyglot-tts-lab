@@ -109,6 +109,28 @@ def pad_stack(
     return batch, lengths
 
 
+def next_token_targets(
+    tokens: torch.Tensor, score_lengths: torch.Tensor, stop_token: int
+) -> torch.Tensor:
+    """Causal next-token targets for a right-padded token batch.
+
+    `target[i]` is `tokens[i + 1]` for every scored position, and the last
+    scored position predicts `stop_token`. `score_lengths` counts the scored
+    input positions per row; positions at or beyond it (the stop-token input
+    position for text, padding for both heads) hold `IGNORE_INDEX` and are
+    never scored, so no label leaks through the causal attention.
+    """
+    targets = torch.full_like(tokens, IGNORE_INDEX)
+    for index in range(tokens.size(0)):
+        length = min(int(score_lengths[index]), tokens.size(1))
+        if length <= 0:
+            continue
+        if length > 1:
+            targets[index, : length - 1] = tokens[index, 1:length]
+        targets[index, length - 1] = stop_token
+    return targets
+
+
 @dataclass(frozen=True)
 class TextSpeechBatch:
     """A padded batch ready for `T3.forward` and the project's own CE losses."""
@@ -130,12 +152,22 @@ class TextSpeechBatch:
 def collate(
     samples: list[PrecomputedSample],
     text_token_ids: list[torch.Tensor],
+    start_speech_token: int | None = None,
 ) -> TextSpeechBatch:
-    """Pad text and speech tokens into one batch."""
+    """Pad text and speech tokens into one batch.
+
+    The speech input starts with the start-of-speech token (training predicts
+    the first real token from it, exactly like inference does); the targets are
+    built later by `next_token_targets`.
+    """
     if len(samples) != len(text_token_ids):
         raise ValueError("one text token sequence per sample is required")
+    speech_sequences = [sample.speech_tokens for sample in samples]
+    if start_speech_token is not None:
+        start = torch.tensor([start_speech_token], dtype=torch.int64)
+        speech_sequences = [torch.cat([start, tokens]) for tokens in speech_sequences]
     text_tokens, text_lens = pad_stack(text_token_ids, pad_value=TEXT_PAD)
-    speech_tokens, speech_lens = pad_stack([sample.speech_tokens for sample in samples])
+    speech_tokens, speech_lens = pad_stack(speech_sequences)
     return TextSpeechBatch(
         text_tokens=text_tokens,
         text_token_lens=text_lens,

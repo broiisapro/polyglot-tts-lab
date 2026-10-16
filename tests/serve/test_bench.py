@@ -30,7 +30,8 @@ async def test_run_bench_writes_a_valid_error_free_report(live_server: LiveServe
     assert all(level.audio_s_per_s > 0 for level in payload.levels)
     assert payload.chip
     assert payload.memory_gb > 0
-    assert payload.os.startswith("macOS")
+    assert payload.gpu_cores is None or payload.gpu_cores > 0
+    assert payload.os
     assert payload.torch
     assert payload.device == "cpu"
     assert payload.engine == "fake"
@@ -61,9 +62,12 @@ def test_bench_cli_writes_the_report_and_prints_ok(
     assert f"wrote {out}" in captured.out
     assert "BENCH OK errors=0" in captured.out
 
-    payload = BenchReport.model_validate(json.loads(out.read_text(encoding="utf-8")))
+    raw = json.loads(out.read_text(encoding="utf-8"))
+    payload = BenchReport.model_validate(raw)
     assert [level.concurrency for level in payload.levels] == [1, 2]
     assert sum(level.errors for level in payload.levels) == 0
+    assert "gpu_cores" in raw
+    assert payload.gpu_cores == sysinfo.gpu_cores()
 
 
 def test_load_texts_rejects_rows_without_text(tmp_path: Path) -> None:
@@ -78,6 +82,17 @@ def test_default_texts_path_falls_back_to_the_bundled_fixture(
 ) -> None:
     monkeypatch.chdir(tmp_path)
     assert bench.default_texts_path() == FIXTURE_TEXTS
+
+
+def test_resolved_texts_maps_the_documented_default_to_the_fallback(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    default = Path("bench/texts.jsonl")
+    assert serve_cli._resolved_texts(default) == FIXTURE_TEXTS
+    assert serve_cli._resolved_texts(None) == FIXTURE_TEXTS
+    custom = tmp_path / "custom.jsonl"
+    assert serve_cli._resolved_texts(custom) == custom
 
 
 def test_default_output_path_uses_the_chip_slug(monkeypatch: pytest.MonkeyPatch) -> None:

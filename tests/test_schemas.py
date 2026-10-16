@@ -87,6 +87,7 @@ BENCH_REPORT = {
     "schema_version": 1,
     "chip": "Apple M5",
     "memory_gb": 32,
+    "gpu_cores": 10,
     "os": "macOS 26.x",
     "torch": "2.6.0",
     "device": "mps",
@@ -165,6 +166,12 @@ def test_schema_version_defaults() -> None:
         {k: v for k, v in BENCH_REPORT.items() if k != "schema_version"}
     )
     assert bench.schema_version == 1
+
+
+def test_bench_gpu_cores_defaults_to_none() -> None:
+    bench = BenchReport.model_validate({k: v for k, v in BENCH_REPORT.items() if k != "gpu_cores"})
+    assert bench.gpu_cores is None
+    assert BenchReport.model_validate(BENCH_REPORT).gpu_cores == 10
 
 
 def test_unknown_keys_are_rejected() -> None:

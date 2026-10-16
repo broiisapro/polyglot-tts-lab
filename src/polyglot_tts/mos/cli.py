@@ -6,8 +6,8 @@ from pathlib import Path
 
 import typer
 
-from polyglot_tts.cli_common import not_implemented
 from polyglot_tts.config import LANGUAGES
+from polyglot_tts.mos.aggregate import aggregate_kit
 from polyglot_tts.mos.kit import build_kit
 
 app = typer.Typer(help="Build and aggregate mini-MOS rating kits.")
@@ -72,6 +72,20 @@ def kit(
 def aggregate(
     kit_id: str = typer.Option(..., "--kit", help="Kit id to aggregate."),
     ratings: Path = typer.Option(..., "--ratings", help="Directory with rater JSON files."),
+    kits_dir: Path = typer.Option(
+        Path("mos/kits"), "--kits-dir", help="Kit directory used when the ratings carry no kit."
+    ),
+    out: Path = typer.Option(Path("results/mos"), "--out", help="Directory for the MOS results."),
 ) -> None:
     """Aggregate rater files into per-language MOS results (FR-1.28)."""
-    not_implemented()
+    try:
+        report = aggregate_kit(
+            kit_id=kit_id,
+            ratings_dir=ratings,
+            kits_dir=kits_dir,
+            out=out,
+        )
+    except (OSError, ValueError) as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(code=1) from error
+    typer.echo(f"MOS OK langs=1 raters={report.kept} excluded={report.excluded}")

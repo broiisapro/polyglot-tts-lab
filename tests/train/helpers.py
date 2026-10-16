@@ -45,7 +45,7 @@ def make_config(**overrides: object) -> TrainConfig:
     return TrainConfig.model_validate(data)
 
 
-def build_tiny_trainable(tmp_path: Path) -> TrainableModel:
+def build_tiny_trainable(tmp_path: Path, dropout: float = 0.05) -> TrainableModel:
     assets, plan = make_extension_assets(tmp_path, TEXTS)
     t3 = build_tiny_t3(BASE_VOCAB)
     extended = tokenizer_ext.load_extended_tokenizer(assets)
@@ -59,7 +59,7 @@ def build_tiny_trainable(tmp_path: Path) -> TrainableModel:
     warmstart.apply_warmstart(t3, plan, base_vocab)
     table.capture_pristine()
     table.install_gradient_mask()
-    controller = lora.inject_lora(t3, LoraSettings(r=4, alpha=8, dropout=0.05), [LANGUAGE])
+    controller = lora.inject_lora(t3, LoraSettings(r=4, alpha=8, dropout=dropout), [LANGUAGE])
     controller.activate(LANGUAGE)
     language_ids = [entry.id for entry in plan.new_tokens if LANGUAGE in entry.languages]
     return TrainableModel(

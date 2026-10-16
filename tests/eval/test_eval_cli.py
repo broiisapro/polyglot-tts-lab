@@ -8,9 +8,11 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
-from polyglot_tts.config import LANGUAGES, load_eval_config
+from polyglot_tts.config import LANGUAGES, load_eval_config, load_language_configs
 from polyglot_tts.eval.cli import (
     DEFAULT_RECORDED_ASR,
+    build_adapter_info,
+    build_synthesizer_factory,
     evaluate_language,
     parse_systems,
 )
@@ -45,6 +47,35 @@ def test_parse_systems() -> None:
         parse_systems("gt,banana")
     with pytest.raises(ValueError):
         parse_systems(",")
+
+
+def test_chatterbox_factory_builds_through_from_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    calls: list[dict[str, object]] = []
+
+    class StubChatterboxSynth:
+        @classmethod
+        def from_config(cls, **kwargs: object) -> StubChatterboxSynth:
+            calls.append(kwargs)
+            return cls()
+
+    monkeypatch.setattr("polyglot_tts.model.synth.ChatterboxSynth", StubChatterboxSynth)
+    model_config = tmp_path / "model.yaml"
+    factory = build_synthesizer_factory("chatterbox", model_config_path=model_config)
+    assert isinstance(factory(), StubChatterboxSynth)
+    assert calls == [{"model_config_path": model_config}]
+
+
+def test_adapter_info_is_optional_for_base_only_runs(tmp_path: Path) -> None:
+    language = load_language_configs("configs/languages")["pa"]
+    missing = tmp_path / "adapters"
+    info = build_adapter_info(language, "chatterbox", missing, needs_metadata=False)
+    assert info.sha256 == "n/a"
+    assert info.steps == 0
+    assert info.path == str(missing / "pa")
+    with pytest.raises(FileNotFoundError):
+        build_adapter_info(language, "chatterbox", missing)
 
 
 def test_evaluate_language_with_fake_engine_and_recorded_asr(tmp_path: Path) -> None:

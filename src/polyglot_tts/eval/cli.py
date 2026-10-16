@@ -11,7 +11,7 @@ import json
 import subprocess
 from collections.abc import Callable
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import typer
 
@@ -110,8 +110,20 @@ def build_scorer_set(asr_backend: AsrBackend, engine: str, eval_config: EvalConf
     )
 
 
-def build_adapter_info(language: LanguageConfig, engine: str, adapters_dir: Path) -> AdapterInfo:
-    """Adapter metadata for the summary; fake runs are clearly synthetic."""
+def build_adapter_info(
+    language: LanguageConfig,
+    engine: str,
+    adapters_dir: Path,
+    *,
+    needs_metadata: bool = True,
+) -> AdapterInfo:
+    """Adapter metadata for the summary; fake runs are clearly synthetic.
+
+    A real-engine run that scores only `gt` and `base` does not need the adapter
+    on disk (a base-only seam run happens before the integration epic produces
+    adapters); it records the planned path with `sha256="n/a"`. A run that scores
+    `ft` requires `meta.json` and fails loudly without it.
+    """
     train_source = TRAIN_SOURCE_NAMES.get(language.train_source, language.train_source)
     path = adapters_dir / language.code
     if engine == "fake":
@@ -124,6 +136,14 @@ def build_adapter_info(language: LanguageConfig, engine: str, adapters_dir: Path
         )
     meta_path = path / "meta.json"
     if not meta_path.is_file():
+        if not needs_metadata:
+            return AdapterInfo(
+                path=str(path),
+                sha256="n/a",
+                steps=0,
+                train_hours=language.train_hours,
+                train_source=train_source,
+            )
         raise FileNotFoundError(f"no adapter metadata at {meta_path}")
     meta = json.loads(meta_path.read_text(encoding="utf-8"))
     return AdapterInfo(
@@ -135,14 +155,22 @@ def build_adapter_info(language: LanguageConfig, engine: str, adapters_dir: Path
     )
 
 
-def build_synthesizer_factory(engine: str) -> Callable[[], Synthesizer]:
-    """The fake engine is local; the chatterbox engine imports lazily."""
+def build_synthesizer_factory(
+    engine: str, *, model_config_path: Path = DEFAULT_MODEL_CONFIG
+) -> Callable[[], Synthesizer]:
+    """The fake engine is local; the chatterbox engine imports lazily.
+
+    `ChatterboxSynth` needs a model config or a loaded bundle, so the factory
+    goes through `ChatterboxSynth.from_config`; a bare constructor call raises
+    `TypeError`.
+    """
     if engine == "fake":
         return lambda: FakeSynthesizer()
     import importlib
 
     module = importlib.import_module("polyglot_tts.model.synth")
-    return cast(Callable[[], Synthesizer], module.ChatterboxSynth)
+    synth_cls = cast(Any, module.ChatterboxSynth)
+    return lambda: cast(Synthesizer, synth_cls.from_config(model_config_path=model_config_path))
 
 
 def _fail(message: str, code: int) -> int:
@@ -196,7 +224,7 @@ def evaluate_language(
         return _fail(f"{items_file} contains items for {', '.join(mismatched)}", USAGE_EXIT)
 
     try:
-        factory = build_synthesizer_factory(engine)
+        factory = build_synthesizer_factory(engine, model_config_path=model_config)
     except (AttributeError, ImportError) as error:
         return _fail(f"the chatterbox engine is unavailable: {error}", RUNTIME_EXIT)
 
@@ -214,7 +242,9 @@ def evaluate_language(
             return _fail(f"could not resolve the anchor clip: {error}", RUNTIME_EXIT)
 
     try:
-        adapter = build_adapter_info(language, engine, DEFAULT_ADAPTERS_DIR)
+        adapter = build_adapter_info(
+            language, engine, DEFAULT_ADAPTERS_DIR, needs_metadata="ft" in requested
+        )
     except (OSError, ValueError) as error:
         return _fail(str(error), RUNTIME_EXIT)
 

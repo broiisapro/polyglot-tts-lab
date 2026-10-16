@@ -11,6 +11,7 @@ import json
 import random
 import sys
 import types
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -331,6 +332,166 @@ def test_prepare_cv_scores_in_seeded_shuffled_order(tmp_path: Path) -> None:
     order = list(range(60))
     random.Random(1337).shuffle(order)
     assert scored_indices == order[: result.scored]
+
+
+def _selection_clip(path: str, speaker: str, *, duration_s: float = 4.0) -> cv.CvClip:
+    return cv.CvClip(
+        client_id=speaker,
+        path=path,
+        sentence="synthetic fixture sentence",
+        up_votes=2,
+        down_votes=0,
+        locale="uk",
+        duration_ms=int(duration_s * 1000),
+    )
+
+
+def _clip_paths(items: list[tuple[cv.CvClip, float]]) -> list[str]:
+    return [clip.path for clip, _ in items]
+
+
+def _speaker_of(clip: cv.CvClip) -> str:
+    return clip.client_id
+
+
+def _heavy_speaker_selection() -> list[tuple[cv.CvClip, float]]:
+    """30 heavy speakers with 20 clips each plus 200 single-clip speakers.
+
+    The old per-clip val sample almost always touched a heavy speaker and then
+    removed all of its clips from train; this fixture is the real uk/ro
+    shrinkage at unit scale (train fell to 76.5 % of the selected hours before
+    the fix, with nine heavy speakers discarded).
+    """
+    selected: list[tuple[cv.CvClip, float]] = []
+    for index in range(30):
+        speaker = f"heavy-{index}"
+        selected.extend(
+            (_selection_clip(f"heavy_{index}_{clip}.mp3", speaker), 4.0) for clip in range(20)
+        )
+    selected.extend(
+        (_selection_clip(f"light_{index}.mp3", f"light-{index}"), 4.0) for index in range(200)
+    )
+    return selected
+
+
+def test_split_cv_selection_keeps_heavy_speakers_in_train() -> None:
+    """Whole-speaker val keeps let the heavy speakers stay in training."""
+    selected = _heavy_speaker_selection()
+    train, val = cv.split_cv_selection(selected, seed=1337, speaker_id_of=_speaker_of)
+    selected_hours = sum(duration for _, duration in selected) / 3600.0
+    train_hours = sum(duration for _, duration in train) / 3600.0
+    assert len(val) == 20
+    assert len(train) + len(val) == len(selected)
+    assert train_hours >= 0.9 * selected_hours
+    assert set(_speaker_of(clip) for clip, _ in val) <= {f"light-{index}" for index in range(200)}
+    assert {_speaker_of(clip) for clip, _ in train}.isdisjoint(
+        {_speaker_of(clip) for clip, _ in val}
+    )
+    assert set(_clip_paths(train)).isdisjoint(_clip_paths(val))
+    assert set(_clip_paths(train)) | set(_clip_paths(val)) == set(_clip_paths(selected))
+    repeat_train, repeat_val = cv.split_cv_selection(selected, seed=1337, speaker_id_of=_speaker_of)
+    assert _clip_paths(repeat_train) == _clip_paths(train)
+    assert _clip_paths(repeat_val) == _clip_paths(val)
+
+
+def test_split_cv_selection_val_reaches_two_percent_minimum_twenty() -> None:
+    """A large selection's val holds 2 % (min 20) of clips, never half a speaker."""
+    rng = random.Random(7)
+    selected: list[tuple[cv.CvClip, float]] = []
+    for speaker_index in range(40):
+        clips = rng.randint(1, 6)
+        for clip_index in range(clips):
+            selected.append(
+                (
+                    _selection_clip(
+                        f"s{speaker_index:02d}_{clip_index}.mp3", f"speaker-{speaker_index}"
+                    ),
+                    3.0,
+                )
+            )
+    by_speaker = Counter(_speaker_of(clip) for clip, _ in selected)
+    train, val = cv.split_cv_selection(selected, seed=1337, speaker_id_of=_speaker_of)
+    assert len(val) >= max(20, round(0.02 * len(selected)))
+    assert {_speaker_of(clip) for clip, _ in train}.isdisjoint(
+        {_speaker_of(clip) for clip, _ in val}
+    )
+    val_speaker_counts = Counter(_speaker_of(clip) for clip, _ in val)
+    for speaker, count in val_speaker_counts.items():
+        assert count == by_speaker[speaker]
+    train_speakers = {_speaker_of(clip) for clip, _ in train}
+    assert max(val_speaker_counts.values()) <= min(by_speaker[s] for s in train_speakers)
+
+
+def test_split_cv_selection_leaves_a_small_selection_in_train() -> None:
+    selected = [
+        (_selection_clip(f"tiny_{index}.mp3", f"speaker-{index}"), 3.0) for index in range(5)
+    ]
+    train, val = cv.split_cv_selection(selected, seed=1337, speaker_id_of=_speaker_of)
+    assert len(train) == 1
+    assert len(val) == 4
+
+
+def test_top_up_train_fills_the_budget_without_touching_val_speakers() -> None:
+    train = [(_selection_clip("train_0.mp3", "speaker-train"), 3.0)]
+    pool = [(_selection_clip(f"pool_{index}.mp3", f"speaker-{index}"), 3.0) for index in range(20)]
+    topped = cv.top_up_train(
+        train,
+        pool,
+        train_hours=0.01,
+        cap=2,
+        exclude_speakers={"speaker-5"},
+        speaker_id_of=_speaker_of,
+    )
+    assert sum(duration for _, duration in topped) == pytest.approx(0.01 * 3600)
+    assert _clip_paths(topped) == [
+        "train_0.mp3",
+        *[f"pool_{index}.mp3" for index in (0, 1, 2, 3, 4, 6, 7, 8, 9, 10, 11)],
+    ]
+    assert "pool_5.mp3" not in _clip_paths(topped)
+
+
+def test_top_up_train_respects_the_speaker_cap() -> None:
+    train = [(_selection_clip("train_0.mp3", "speaker-train"), 3.0)]
+    pool = [(_selection_clip(f"heavy_{index}.mp3", "speaker-heavy"), 3.0) for index in range(10)]
+    pool.extend(
+        (_selection_clip(f"light_{index}.mp3", f"speaker-{index}"), 3.0) for index in range(5)
+    )
+    topped = cv.top_up_train(
+        train,
+        pool,
+        train_hours=0.01,
+        cap=2,
+        exclude_speakers=set(),
+        speaker_id_of=_speaker_of,
+    )
+    counts = Counter(_speaker_of(clip) for clip, _ in topped)
+    assert counts["speaker-heavy"] == 2
+    assert sum(duration for _, duration in topped) == pytest.approx(24.0)
+
+
+def test_prepare_cv_tops_up_train_to_budget(tmp_path: Path) -> None:
+    """The speaker-disjoint split plus top-up reaches the 0.01 h budget."""
+    archive = write_cv_archive(tmp_path / "uk", _good_rows(40))
+    result = cv.prepare_cv(
+        _uk_config(train_hours=0.01),
+        archive,
+        out_dir=tmp_path / "processed",
+        utmos=lambda audio: 4.0,
+        speaker_salt="s",
+    )
+    assert result.utmos_rejected == 0
+    assert len(result.train_rows) == 12
+    assert result.train_hours >= 0.01
+    assert result.train_hours < 0.011
+    assert len(result.val_rows) == 11
+    train_speakers = {row.speaker_id for row in result.train_rows}
+    val_speakers = {row.speaker_id for row in result.val_rows}
+    assert train_speakers.isdisjoint(val_speakers)
+    assert {row.utt_id for row in result.train_rows}.isdisjoint(
+        {row.utt_id for row in result.val_rows}
+    )
+    assert set(row.split for row in result.train_rows) == {"train"}
+    assert set(row.split for row in result.val_rows) == {"val"}
 
 
 def test_prepare_cv_caps_prolific_speakers(tmp_path: Path) -> None:

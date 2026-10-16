@@ -18,6 +18,8 @@ from polyglot_tts.config import LanguageConfig, load_language_config
 from polyglot_tts.data import build as build_module
 from polyglot_tts.data import cli as data_cli
 from polyglot_tts.data.build import build_fleurs_manifests
+from polyglot_tts.data.filters import passes_duration
+from polyglot_tts.data.fleurs import EVAL_MAX_DURATION_S, EVAL_MIN_DURATION_S
 from polyglot_tts.data.manifest import FLEURS_SPEAKER_SALT
 from polyglot_tts.schemas import ManifestRow
 from polyglot_tts.text.normalize import normalize_for_eval
@@ -64,9 +66,10 @@ def _train_parquet(tmp_path: Path, *, extra_rows: bool = True) -> Path:
         rows.extend(
             [
                 {"id": 5000, "stem": "train_short", "audio": sine(440.0, 1.5), "text": "ਛੋਟਾ"},
-                {"id": 5001, "stem": "train_long", "audio": sine(440.0, 13.0), "text": "ਲੰਮਾ"},
-                {"id": 5002, "stem": "train_empty", "audio": sine(440.0, 3.0), "text": " "},
-                {"id": 5003, "stem": "train_overlap", "audio": sine(440.0, 3.0), "text": EVAL_TEXT},
+                {"id": 5001, "stem": "train_14s", "audio": sine(440.0, 14.0), "text": "ਚੌਦਾਂ ਸਕਿੰਟ"},
+                {"id": 5002, "stem": "train_16s", "audio": sine(440.0, 16.0), "text": "ਸੋਲਾਂ ਸਕਿੰਟ"},
+                {"id": 5003, "stem": "train_empty", "audio": sine(440.0, 3.0), "text": " "},
+                {"id": 5004, "stem": "train_overlap", "audio": sine(440.0, 3.0), "text": EVAL_TEXT},
             ]
         )
     return write_fleurs_parquet(tmp_path / "pa_in" / "train-00000-of-00001.parquet", rows)
@@ -102,17 +105,22 @@ def test_build_fleurs_manifests_filters_and_splits(tmp_path: Path) -> None:
         _pa_config(), out_dir=out_dir, eval_jsonl=eval_jsonl, train_parquet=parquet
     )
     assert result.rejected == {"duration": 2, "eval-overlap": 1, "text": 1}
-    assert len(result.train_rows) == 4
+    assert len(result.train_rows) == 5
     assert len(result.val_rows) == 20
 
     train_rows = _manifest(out_dir / "pa" / "train.jsonl")
     val_rows = _manifest(out_dir / "pa" / "val.jsonl")
+    kept_utt_ids = {row.utt_id for row in train_rows + val_rows}
+    assert "fleurs_pa_in_train_14s" in kept_utt_ids
+    assert "fleurs_pa_in_train_16s" not in kept_utt_ids
+    assert "fleurs_pa_in_train_short" not in kept_utt_ids
     eval_norm = normalize_for_eval(EVAL_TEXT, "pa")
     for row in train_rows + val_rows:
         assert row.lang == "pa"
         assert row.source == "fleurs-train"
         assert row.sample_rate == 16000
-        assert 2.0 <= row.duration_s <= 12.0
+        assert build_module.FLEURS_TRAIN_MIN_DURATION_S <= row.duration_s
+        assert row.duration_s <= build_module.FLEURS_TRAIN_MAX_DURATION_S
         assert row.text_norm != eval_norm
         assert row.text_norm == normalize_for_eval(row.text, "pa")
         assert (
@@ -124,6 +132,13 @@ def test_build_fleurs_manifests_filters_and_splits(tmp_path: Path) -> None:
     assert {row.split for row in val_rows} == {"val"}
     assert {row.utt_id for row in train_rows}.isdisjoint({row.utt_id for row in val_rows})
     assert not any(row.utt_id == "fleurs_pa_in_train_overlap" for row in train_rows + val_rows)
+
+
+def test_fleurs_train_window_matches_eval_and_cv_stays_narrow() -> None:
+    """FR-1.1's 2-15 s window applies to FLEURS-train; CV keeps the config's 2-12 s."""
+    assert build_module.FLEURS_TRAIN_MIN_DURATION_S == EVAL_MIN_DURATION_S
+    assert build_module.FLEURS_TRAIN_MAX_DURATION_S == EVAL_MAX_DURATION_S
+    assert not passes_duration(14.0, _pa_config().filters)
 
 
 def test_build_fleurs_manifests_is_deterministic(tmp_path: Path) -> None:
@@ -212,7 +227,7 @@ def test_cli_build_offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
         ],
     )
     assert result.exit_code == 0, result.output
-    assert "FLEURS train pa: train=4 val=20" in result.output
+    assert "FLEURS train pa: train=5 val=20" in result.output
 
 
 def test_cli_build_rejects_common_voice_language(tmp_path: Path) -> None:

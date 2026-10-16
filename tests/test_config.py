@@ -122,6 +122,9 @@ def test_train_config_extends_base(tmp_path: Path) -> None:
     assert config.extends == "_base.yaml"
     assert config.max_steps == 2000
     assert config.batch_size == 8
+    assert config.grad_accum == 1
+    assert config.max_tokens_per_batch is None
+    assert config.gradient_checkpointing is True
     assert config.lora.r == 32
     assert config.lora.targets == ["q_proj", "o_proj"]
     assert config.loss.speech == 1.0

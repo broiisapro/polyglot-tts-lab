@@ -1,21 +1,71 @@
-"""`ptl mos` commands (stubs)."""
+"""`ptl mos` commands: build blind rating kits and aggregate the ratings."""
+
+from __future__ import annotations
 
 from pathlib import Path
 
 import typer
 
 from polyglot_tts.cli_common import not_implemented
+from polyglot_tts.config import LANGUAGES
+from polyglot_tts.mos.kit import build_kit
 
 app = typer.Typer(help="Build and aggregate mini-MOS rating kits.")
+
+
+def parse_langs(raw: str) -> list[str]:
+    """Parse a `--langs` list, rejecting empty or unknown entries."""
+    codes: list[str] = []
+    for part in raw.split(","):
+        code = part.strip()
+        if not code:
+            continue
+        if code not in LANGUAGES:
+            raise ValueError(f"unknown language {code!r}; expected one of {', '.join(LANGUAGES)}")
+        if code not in codes:
+            codes.append(code)
+    if not codes:
+        raise ValueError("--langs must list at least one language")
+    return codes
 
 
 @app.command("kit")
 def kit(
     langs: str = typer.Option("pa,ta,ur", "--langs", help="Comma-separated language codes."),
     items: int = typer.Option(20, "--items", help="Sentences per language."),
+    engine: str = typer.Option(
+        "chatterbox", "--engine", help="Synthesis engine: chatterbox or fake."
+    ),
+    eval_dir: Path = typer.Option(
+        Path("data/eval/fleurs100"),
+        "--eval-dir",
+        help="Directory of per-language eval subsets (gt audio lives here).",
+    ),
+    out: Path = typer.Option(Path("mos/kits"), "--out", help="Directory for the kits."),
+    site_out: Path = typer.Option(
+        Path("site/dist/mos"), "--site-out", help="Directory for the rater pages."
+    ),
 ) -> None:
-    """Build blind rating kits for the requested languages."""
-    not_implemented()
+    """Build blind rating kits and their rater pages (FR-1.27)."""
+    try:
+        codes = parse_langs(langs)
+        for code in codes:
+            report = build_kit(
+                lang=code,
+                items=items,
+                engine=engine,
+                eval_dir=eval_dir,
+                out=out,
+                site_out=site_out,
+                progress=typer.echo,
+            )
+            typer.echo(
+                f"KIT {report.kit_id} sentences={report.sentences} clips={report.clips} "
+                f"-> {report.out} page={report.page}"
+            )
+    except (OSError, ValueError) as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(code=1) from error
 
 
 @app.command("aggregate")
@@ -23,5 +73,5 @@ def aggregate(
     kit_id: str = typer.Option(..., "--kit", help="Kit id to aggregate."),
     ratings: Path = typer.Option(..., "--ratings", help="Directory with rater JSON files."),
 ) -> None:
-    """Aggregate rater files into per-language MOS results."""
+    """Aggregate rater files into per-language MOS results (FR-1.28)."""
     not_implemented()

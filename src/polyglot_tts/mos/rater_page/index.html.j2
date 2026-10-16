@@ -1,0 +1,245 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Naturalness rating &mdash; {{ kit.kit_id }}</title>
+  <style>
+    :root {
+      --fg: #1c1e21;
+      --muted: #5c6670;
+      --bg: #fdfdfc;
+      --card: #f4f5f3;
+      --line: #d8dcd6;
+      --accent: #155e52;
+      --error: #a03400;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0 auto;
+      max-width: 52rem;
+      padding: 1.5rem 1rem 4rem;
+      background: var(--bg);
+      color: var(--fg);
+      font: 16px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+    h1 { font-size: 1.7rem; margin: 0 0 0.3rem; }
+    h2 { font-size: 1.15rem; margin-top: 1.8rem; }
+    a, code { color: var(--accent); }
+    .kit { color: var(--muted); margin: 0 0 0.8rem; }
+    .intro { max-width: 44rem; }
+    fieldset { border: 1px solid var(--line); border-radius: 6px; margin: 0.6rem 0; padding: 0.6rem 0.8rem; }
+    legend { padding: 0 0.3rem; }
+    .field { display: block; margin: 0.6rem 0; }
+    input[type="text"] {
+      font: inherit;
+      padding: 0.35rem 0.5rem;
+      border: 1px solid var(--line);
+      border-radius: 4px;
+      margin-left: 0.4rem;
+      min-width: 12rem;
+    }
+    label.choice { margin-right: 1.2rem; }
+    button {
+      font: inherit;
+      padding: 0.45rem 0.9rem;
+      border: 1px solid var(--accent);
+      border-radius: 5px;
+      background: var(--accent);
+      color: #fff;
+      cursor: pointer;
+    }
+    button[disabled] { opacity: 0.45; cursor: default; }
+    .error { color: var(--error); }
+    .clip {
+      border: 1px solid var(--line);
+      border-radius: 6px;
+      background: var(--card);
+      padding: 0.7rem 0.9rem 0.9rem;
+      margin: 0.9rem 0;
+    }
+    .clip h3 { margin: 0 0 0.3rem; font-size: 0.95rem; color: var(--muted); font-weight: 600; }
+    .clip .text { margin: 0 0 0.5rem; }
+    .clip audio { width: 100%; max-width: 24rem; height: 2.3rem; display: block; margin-bottom: 0.6rem; }
+    .scale label { margin-right: 0.9rem; white-space: nowrap; }
+    .legend { color: var(--muted); font-size: 0.9rem; }
+    #progress { font-weight: 600; }
+    .download { margin-top: 1.5rem; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Naturalness rating</h1>
+    <p class="kit">Kit <strong>{{ kit.kit_id }}</strong> &middot; language <code>{{ kit.lang }}</code> &middot; {{ kit.items | length }} clips</p>
+    <p class="intro">
+      Listen to each clip and rate how natural the speech sounds, from
+      <span class="legend">1 = very unnatural to 5 = completely natural</span>.
+      Use headphones in a quiet room, and judge each clip on its own.
+      Nothing on this page is sent anywhere: your scores stay in this browser
+      until you download them, and the clip order differs per rater.
+    </p>
+  </header>
+
+  <section id="setup">
+    <h2>Before you start</h2>
+    <label class="field">Your rater id
+      <input type="text" id="rater-id" autocomplete="off" placeholder="e.g. rater-01">
+    </label>
+    <fieldset>
+      <legend>Are you a native speaker of this language?</legend>
+      <label class="choice"><input type="radio" name="native" value="yes"> Yes</label>
+      <label class="choice"><input type="radio" name="native" value="no"> No</label>
+    </fieldset>
+    <fieldset>
+      <legend>Are you listening on headphones?</legend>
+      <label class="choice"><input type="radio" name="headphones" value="yes"> Yes</label>
+      <label class="choice"><input type="radio" name="headphones" value="no"> No</label>
+    </fieldset>
+    <p id="setup-error" class="error" hidden></p>
+    <button id="start" type="button">Start rating</button>
+  </section>
+
+  <section id="rating" hidden>
+    <h2>Clips</h2>
+    <p id="progress">Scored 0 of {{ kit.items | length }}.</p>
+    <div id="clips"></div>
+    <div class="download">
+      <button id="download" type="button" disabled>Download my ratings</button>
+      <span id="download-hint" class="legend"> Score every clip to enable the download.</span>
+    </div>
+  </section>
+
+  <script src="rater.js"></script>
+  <script>
+    const KIT = {{ kit_data | tojson }};
+    const scores = {};
+    let raterId = "";
+    let nativeReply = false;
+    let headphonesReply = false;
+
+    const setupError = document.getElementById("setup-error");
+    const clipsRoot = document.getElementById("clips");
+    const progress = document.getElementById("progress");
+    const downloadButton = document.getElementById("download");
+    const downloadHint = document.getElementById("download-hint");
+
+    function showError(message) {
+      setupError.textContent = message;
+      setupError.hidden = false;
+    }
+
+    function scoreLabel(score) {
+      if (score === 1) return "1 very unnatural";
+      if (score === 5) return "5 completely natural";
+      return String(score);
+    }
+
+    function updateProgress() {
+      const scored = Object.keys(scores).length;
+      progress.textContent = "Scored " + scored + " of " + KIT.items.length + ".";
+      const complete = scored === KIT.items.length;
+      downloadButton.disabled = !complete;
+      downloadHint.hidden = complete;
+    }
+
+    function markScore(itemId, value, scale) {
+      scores[itemId] = value;
+      const labels = scale.querySelectorAll("label");
+      labels.forEach(function (label) {
+        const input = label.querySelector("input");
+        label.classList.toggle("picked", input.checked);
+      });
+      updateProgress();
+    }
+
+    function renderClip(item, index, total) {
+      const card = document.createElement("article");
+      card.className = "clip";
+      const heading = document.createElement("h3");
+      heading.textContent = "Clip " + (index + 1) + " of " + total;
+      card.appendChild(heading);
+      const text = document.createElement("p");
+      text.className = "text";
+      text.setAttribute("lang", KIT.lang);
+      text.textContent = item.text;
+      card.appendChild(text);
+      const audio = document.createElement("audio");
+      audio.controls = true;
+      audio.preload = "none";
+      audio.src = item.audio;
+      card.appendChild(audio);
+      const scale = document.createElement("div");
+      scale.className = "scale";
+      for (let value = 1; value <= 5; value += 1) {
+        const label = document.createElement("label");
+        const input = document.createElement("input");
+        input.type = "radio";
+        input.name = "score-" + item.item_id;
+        input.value = String(value);
+        input.addEventListener("change", function () {
+          markScore(item.item_id, value, scale);
+        });
+        label.appendChild(input);
+        label.appendChild(document.createTextNode(" " + scoreLabel(value)));
+        scale.appendChild(label);
+      }
+      card.appendChild(scale);
+      return card;
+    }
+
+    function startRating() {
+      raterId = document.getElementById("rater-id").value.trim();
+      const nativePick = document.querySelector('input[name="native"]:checked');
+      const headphonesPick = document.querySelector('input[name="headphones"]:checked');
+      if (!raterId) {
+        showError("Enter a rater id first.");
+        return;
+      }
+      if (!nativePick) {
+        showError("Answer the native-speaker question.");
+        return;
+      }
+      if (!headphonesPick) {
+        showError("Answer the headphones question.");
+        return;
+      }
+      setupError.hidden = true;
+      nativeReply = nativePick.value === "yes";
+      headphonesReply = headphonesPick.value === "yes";
+      const shuffled = PtlRater.shuffledItems(KIT.kit_id, raterId, KIT.items);
+      clipsRoot.replaceChildren();
+      shuffled.forEach(function (item, index) {
+        clipsRoot.appendChild(renderClip(item, index, shuffled.length));
+      });
+      document.getElementById("setup").hidden = true;
+      document.getElementById("rating").hidden = false;
+      updateProgress();
+      window.scrollTo(0, 0);
+    }
+
+    function downloadRatings() {
+      let payload;
+      try {
+        payload = PtlRater.buildRatings(KIT, raterId, nativeReply, headphonesReply, scores);
+      } catch (error) {
+        showError(String(error.message));
+        return;
+      }
+      const blob = new Blob([JSON.stringify(payload, null, 2) + "\n"], {
+        type: "application/json",
+      });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "ratings_" + raterId.replace(/[^A-Za-z0-9_-]/g, "_") + ".json";
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    }
+
+    document.getElementById("start").addEventListener("click", startRating);
+    downloadButton.addEventListener("click", downloadRatings);
+  </script>
+</body>
+</html>

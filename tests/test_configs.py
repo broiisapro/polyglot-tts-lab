@@ -31,7 +31,7 @@ EXPECTED_LANGUAGES = {
     "ur": ("Urdu", "Perso-Arabic", "ur_pk", "ur", "ur", "ar", "fleurs"),
     "fa": ("Persian", "Perso-Arabic", "fa_ir", "fa", "fa", "ar", "fleurs"),
     "uk": ("Ukrainian", "Cyrillic", "uk_ua", "uk", "uk", "ru", "cv"),
-    "vi": ("Vietnamese", "Latin + diacritics", "vi_vn", "vi", "vi", "en", "cv"),
+    "vi": ("Vietnamese", "Latin + diacritics", "vi_vn", "vi", "vi", "en", "fleurs"),
     "ro": ("Romanian", "Latin + diacritics", "ro_ro", "ro", "ro", "it", "cv"),
 }
 

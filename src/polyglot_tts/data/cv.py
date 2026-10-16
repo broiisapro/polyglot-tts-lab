@@ -13,6 +13,12 @@ reader disables CSV quoting.
 The audio is never re-hosted and a speaker is only ever a salted SHA-256 of
 `client_id`. UTMOS is the expensive filter: the cheap filters run first, then a
 seeded shuffle is scored until the passing clips cover twice `train_hours`.
+
+The val split selects whole speakers (few-clip speakers first) instead of
+random clips, so a few heavy speakers are not discarded from train wholesale.
+If train still falls below `train_hours`, it is topped up from the unused
+UTMOS-passed clips, respecting the per-speaker cap and the speaker-disjointness
+of the split.
 """
 
 from __future__ import annotations
@@ -174,26 +180,46 @@ def read_cv_clips(root: str | Path, *, cv_locale: str | None = None) -> list[CvC
     return [clips[path] for path in sorted(clips)]
 
 
+def selection_cap(
+    candidates: list[tuple[CvClip, float]],
+    *,
+    train_hours: float,
+    max_speaker_share: float,
+) -> int:
+    """Per-speaker cap of the target subset size: `max(1, floor(share x n))`.
+
+    `n` is the number of clips needed to reach `train_hours` at the mean
+    candidate duration. `prepare_cv` computes it once so the greedy selection
+    and a later top-up share the same cap.
+    """
+    total_seconds = sum(duration for _, duration in candidates)
+    mean_duration = total_seconds / len(candidates)
+    target_seconds = train_hours * 3600.0
+    n_target = max(1, ceil(target_seconds / mean_duration))
+    return max(1, floor(max_speaker_share * n_target))
+
+
 def select_cv_clips(
     candidates: list[tuple[CvClip, float]],
     *,
     train_hours: float,
     max_speaker_share: float,
     speaker_id_of: Callable[[CvClip], str],
+    cap: int | None = None,
 ) -> tuple[list[tuple[CvClip, float]], int]:
     """Greedy time selection with a per-speaker cap of the target subset size.
 
-    The cap is `max(1, floor(max_speaker_share * n_target))`, where `n_target` is
-    the number of clips needed to reach `train_hours` at the mean candidate
-    duration. Candidates are walked in path order.
+    The cap is `selection_cap(candidates, ...)` unless `cap` is passed, which
+    lets a caller reuse the selection's cap for a later top-up. Candidates are
+    walked in the given (seeded-shuffle) order, so the result is deterministic.
     """
     if not candidates:
         return [], 0
-    total_seconds = sum(duration for _, duration in candidates)
-    mean_duration = total_seconds / len(candidates)
     target_seconds = train_hours * 3600.0
-    n_target = max(1, ceil(target_seconds / mean_duration))
-    cap = max(1, floor(max_speaker_share * n_target))
+    if cap is None:
+        cap = selection_cap(
+            candidates, train_hours=train_hours, max_speaker_share=max_speaker_share
+        )
     per_speaker: Counter[str] = Counter()
     selected: list[tuple[CvClip, float]] = []
     seconds = 0.0
@@ -219,23 +245,70 @@ def split_cv_selection(
     min_val_clips: int = 20,
     speaker_id_of: Callable[[CvClip], str],
 ) -> tuple[list[tuple[CvClip, float]], list[tuple[CvClip, float]]]:
-    """Carve a seeded val split (2 %, min 20) and make it speaker-disjoint.
+    """Carve a seeded, speaker-disjoint val split out of the selected clips.
 
-    Every clip of a val speaker is removed from train, so the val speakers never
-    appear in train.
+    Speakers are shuffled with `seed` and then ordered by their clip count in
+    the selection: whole speakers are added to val until it holds
+    `max(min_val_clips, val_fraction x selected)` clips, always leaving at least
+    one clip in train. Few-clip speakers go first, so val holds few hours and
+    heavy speakers (which a per-clip sample would discard wholesale) stay in
+    train. Train keeps every other selected clip; the two splits never share a
+    speaker.
     """
     if len(selected) < 2:
         return selected, []
-    n_val = max(min_val_clips, round(val_fraction * len(selected)))
-    n_val = min(n_val, len(selected) - 1)
-    rng = random.Random(seed)
-    val = rng.sample(selected, n_val)
+    target = max(min_val_clips, round(val_fraction * len(selected)))
+    by_speaker: dict[str, list[tuple[CvClip, float]]] = {}
+    for item in selected:
+        by_speaker.setdefault(speaker_id_of(item[0]), []).append(item)
+    speakers = list(by_speaker)
+    random.Random(seed).shuffle(speakers)
+    speakers.sort(key=lambda speaker: len(by_speaker[speaker]))
+    val: list[tuple[CvClip, float]] = []
+    val_speakers: set[str] = set()
+    remaining = len(selected)
+    for speaker in speakers:
+        clips = by_speaker[speaker]
+        if len(val) >= target or remaining - len(clips) < 1:
+            break
+        val.extend(clips)
+        val_speakers.add(speaker)
+        remaining -= len(clips)
     val.sort(key=lambda item: item[0].path)
-    val_speakers = {speaker_id_of(clip) for clip, _ in val}
-    train = [
-        (clip, duration) for clip, duration in selected if speaker_id_of(clip) not in val_speakers
-    ]
+    train = [item for item in selected if speaker_id_of(item[0]) not in val_speakers]
     return train, val
+
+
+def top_up_train(
+    train: list[tuple[CvClip, float]],
+    pool: list[tuple[CvClip, float]],
+    *,
+    train_hours: float,
+    cap: int,
+    exclude_speakers: set[str],
+    speaker_id_of: Callable[[CvClip], str],
+) -> list[tuple[CvClip, float]]:
+    """Top `train` up to `train_hours` from the unused UTMOS-passed pool.
+
+    The pool keeps its incoming (seeded-shuffle) order, so the top-up is
+    deterministic. Clips of `exclude_speakers` (the val speakers) are skipped,
+    keeping the split speaker-disjoint, and no speaker exceeds `cap` clips
+    counting the ones train already holds.
+    """
+    seconds = sum(duration for _, duration in train)
+    target_seconds = train_hours * 3600.0
+    per_speaker: Counter[str] = Counter(speaker_id_of(clip) for clip, _ in train)
+    added: list[tuple[CvClip, float]] = []
+    for clip, duration in pool:
+        if seconds >= target_seconds:
+            break
+        speaker = speaker_id_of(clip)
+        if speaker in exclude_speakers or per_speaker[speaker] >= cap:
+            continue
+        per_speaker[speaker] += 1
+        added.append((clip, duration))
+        seconds += duration
+    return train + added
 
 
 def prepare_cv(
@@ -252,7 +325,9 @@ def prepare_cv(
     The cheap filters run first; the surviving candidates are shuffled with
     `seed` and scored with `utmos` in that order until the passing clips cover
     `UTMOS_SCORING_HEADROOM × train_hours` (or the candidates run out). Only the
-    passed clips enter the selection and per-speaker cap.
+    passed clips enter the selection and per-speaker cap. The val split is
+    chosen by whole speakers, and train is topped back up to `train_hours` from
+    the unused passed clips when the split left it short.
     """
     root = find_archive_root(archive)
     clips = read_cv_clips(root, cv_locale=lang_config.cv_locale)
@@ -305,13 +380,34 @@ def prepare_cv(
             unscored = len(candidates) - position - 1
             break
 
+    cap = (
+        selection_cap(
+            scored_pool,
+            train_hours=lang_config.train_hours,
+            max_speaker_share=filters.max_speaker_share,
+        )
+        if scored_pool
+        else 1
+    )
     selected, over_cap = select_cv_clips(
         scored_pool,
         train_hours=lang_config.train_hours,
         max_speaker_share=filters.max_speaker_share,
         speaker_id_of=speaker_id_of,
+        cap=cap,
     )
     train, val = split_cv_selection(selected, seed=seed, speaker_id_of=speaker_id_of)
+    target_seconds = lang_config.train_hours * 3600.0
+    if sum(duration for _, duration in train) < target_seconds:
+        selected_paths = {clip.path for clip, _ in selected}
+        train = top_up_train(
+            train,
+            [item for item in scored_pool if item[0].path not in selected_paths],
+            train_hours=lang_config.train_hours,
+            cap=cap,
+            exclude_speakers={speaker_id_of(clip) for clip, _ in val},
+            speaker_id_of=speaker_id_of,
+        )
     if not train:
         raise ValueError(
             f"{lang_config.code}: no train clips left after filtering and the "

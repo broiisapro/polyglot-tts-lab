@@ -5,7 +5,7 @@ fleurs_config: vi_vn
 cv_locale: vi
 whisper_code: vi
 proxy_lang: en
-train_source: cv
+train_source: fleurs
 train_hours: 3.0
 filters:
   min_up_votes: 2

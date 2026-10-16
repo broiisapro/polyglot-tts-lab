@@ -1,55 +1,227 @@
-"""Tests that the CLI tree is complete and every stub exits 2."""
+"""Tests that the CLI tree is complete and every stub exits 2.
+
+The registered commands are read from the Typer app itself, so implementing a
+command never requires editing this file. Every registered command must render
+its help without error; a command whose callback still delegates to
+``cli_common.not_implemented`` is invoked through Typer (with placeholders for
+its required options) and must exit 2 printing ``not implemented``.
+"""
+
+from __future__ import annotations
+
+import inspect
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
 
 import pytest
+import typer
+from typer.main import get_command_name
 from typer.testing import CliRunner
 
 from polyglot_tts.cli import app
+from polyglot_tts.cli_common import not_implemented
+from polyglot_tts.serve import cli as serve_cli
 
 runner = CliRunner()
 
-GROUPS = ("data", "model", "train", "eval", "serve", "site", "mos")
-TOP_LEVEL_COMMANDS = ("doctor", "smoke", "report", "say", "bench")
 
-GROUP_COMMANDS: dict[str, tuple[str, ...]] = {
-    "data": ("fetch-fleurs", "prep-cv", "build", "leakage-check", "stats"),
-    "model": ("extend-tokenizer",),
-    "train": ("precompute",),
-    "eval": (),
-    "serve": (),
-    "site": ("render-audio", "build", "check"),
-    "mos": ("kit", "aggregate"),
-}
+@dataclass(frozen=True)
+class RegisteredCommand:
+    """One invocable path in the CLI tree and the callback behind it."""
 
-# Only commands that are still stubs. A command moves out of this list in the
-# PR that implements it, where its own tests take over.
-STUB_INVOCATIONS: list[list[str]] = [
-    ["site", "render-audio"],
-    ["site", "build"],
-    ["site", "check"],
-    ["mos", "kit", "--langs", "pa,ta,ur", "--items", "20"],
-    ["mos", "aggregate", "--kit", "fixture", "--ratings", "tests/fixtures/mos"],
-]
+    path: tuple[str, ...]
+    callback: Callable[..., Any]
+
+    @property
+    def id(self) -> str:
+        return " ".join(self.path)
 
 
-def test_root_help_lists_groups_and_commands() -> None:
+def _walk(typer_app: typer.Typer, prefix: tuple[str, ...] = ()) -> Iterator[RegisteredCommand]:
+    """Every group callback and command, with its full command path."""
+    for group in typer_app.registered_groups:
+        if group.name is None or group.typer_instance is None:
+            continue
+        path = (*prefix, group.name)
+        callback_info = group.typer_instance.registered_callback
+        if callback_info is not None and callback_info.callback is not None:
+            yield RegisteredCommand(path, callback_info.callback)
+        yield from _walk(group.typer_instance, path)
+    for command in typer_app.registered_commands:
+        if command.callback is None:
+            continue
+        name = command.name or get_command_name(command.callback.__name__)
+        yield RegisteredCommand((*prefix, name), command.callback)
+
+
+REGISTERED = list(_walk(app))
+
+
+def _root_names() -> list[str]:
+    groups = [group.name for group in app.registered_groups if group.name]
+    commands = [
+        command.name or get_command_name(command.callback.__name__)
+        for command in app.registered_commands
+        if command.callback is not None
+    ]
+    return [*groups, *commands]
+
+
+def _is_stub(callback: Callable[..., Any]) -> bool:
+    """True while a command's body still calls ``cli_common.not_implemented``."""
+    code = getattr(callback, "__code__", None)
+    if code is None:
+        return False
+    globalns = getattr(callback, "__globals__", {})
+    return any(globalns.get(name) is not_implemented for name in code.co_names)
+
+
+def _is_required(default: Any) -> bool:
+    if default is inspect.Parameter.empty:
+        return True
+    return default is Ellipsis or getattr(default, "default", None) is Ellipsis
+
+
+def _placeholder(annotation: Any) -> str:
+    if annotation is int:
+        return "1"
+    if annotation is float:
+        return "1.0"
+    return "placeholder"
+
+
+def _stub_args(callback: Callable[..., Any]) -> list[str]:
+    """Placeholder values for the required parameters of a stub callback."""
+    args: list[str] = []
+    for name, parameter in inspect.signature(callback).parameters.items():
+        if not _is_required(parameter.default):
+            continue
+        if parameter.default is inspect.Parameter.empty:
+            args.append(_placeholder(parameter.annotation))
+            continue
+        declarations = getattr(parameter.default, "param_decls", None) or [
+            f"--{name.replace('_', '-')}"
+        ]
+        option = next((decl for decl in declarations if decl.startswith("--")), declarations[0])
+        if parameter.annotation is bool:
+            args.append(option)
+        else:
+            args.extend([option, _placeholder(parameter.annotation)])
+    return args
+
+
+STUBS = [command for command in REGISTERED if _is_stub(command.callback)]
+
+
+def test_root_help_lists_every_group_and_command() -> None:
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
-    for name in (*GROUPS, *TOP_LEVEL_COMMANDS):
+    for name in _root_names():
         assert name in result.output
 
 
-@pytest.mark.parametrize("group", GROUPS)
-def test_group_help_lists_its_commands(group: str) -> None:
-    result = runner.invoke(app, [group, "--help"])
-    assert result.exit_code == 0
-    for command in GROUP_COMMANDS[group]:
-        assert command in result.output
+def test_every_group_help_lists_its_commands() -> None:
+    for group in app.registered_groups:
+        assert group.name is not None
+        assert group.typer_instance is not None
+        result = runner.invoke(app, [group.name, "--help"])
+        assert result.exit_code == 0, result.output
+        for command in group.typer_instance.registered_commands:
+            assert command.callback is not None
+            name = command.name or get_command_name(command.callback.__name__)
+            assert name in result.output
 
 
-@pytest.mark.parametrize(
-    "args", STUB_INVOCATIONS, ids=[" ".join(args) for args in STUB_INVOCATIONS]
-)
-def test_every_stub_prints_not_implemented_and_exits_two(args: list[str]) -> None:
-    result = runner.invoke(app, args)
-    assert result.exit_code == 2
+@pytest.mark.parametrize("command", REGISTERED, ids=[command.id for command in REGISTERED])
+def test_every_registered_command_help_runs(command: RegisteredCommand) -> None:
+    result = runner.invoke(app, [*command.path, "--help"])
+    assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize("command", STUBS, ids=[command.id for command in STUBS])
+def test_every_stub_exits_two_with_not_implemented(command: RegisteredCommand) -> None:
+    result = runner.invoke(app, [*command.path, *_stub_args(command.callback)])
+    assert result.exit_code == 2, result.output
     assert "not implemented" in result.output
+
+
+def test_stub_detection_recognises_a_delegating_callback() -> None:
+    def fake_stub() -> None:
+        not_implemented()
+
+    def implemented() -> None:
+        typer.echo("real work")
+
+    assert _is_stub(fake_stub)
+    assert not _is_stub(implemented)
+    assert not _is_stub(serve_cli.say)
+
+
+def test_say_passes_the_url_through(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    calls: dict[str, Any] = {}
+
+    def fake_say(**kwargs: Any) -> None:
+        calls.update(kwargs)
+
+    monkeypatch.setattr(serve_cli, "say", fake_say)
+    out = str(tmp_path / "say.wav")
+
+    result = runner.invoke(app, ["say", "--text", "hi", "--lang", "pa", "--out", out])
+    assert result.exit_code == 0, result.output
+    assert calls["url"] == "ws://127.0.0.1:8000"
+
+    result = runner.invoke(
+        app,
+        ["say", "--text", "hi", "--lang", "pa", "--out", out, "--url", "ws://smoke:9000"],
+    )
+    assert result.exit_code == 0, result.output
+    assert calls["url"] == "ws://smoke:9000"
+
+
+def test_bench_passes_the_url_and_texts_through(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    calls: dict[str, Any] = {}
+
+    def fake_bench(**kwargs: Any) -> None:
+        calls.update(kwargs)
+
+    monkeypatch.setattr(serve_cli, "bench", fake_bench)
+
+    result = runner.invoke(app, ["bench"])
+    assert result.exit_code == 0, result.output
+    assert calls == {
+        "concurrency": "1,4,16",
+        "requests": 32,
+        "out": Path("results/bench/apple-m5.json"),
+        "url": "ws://127.0.0.1:8000",
+        "texts": Path("bench/texts.jsonl"),
+    }
+
+    result = runner.invoke(
+        app,
+        [
+            "bench",
+            "--url",
+            "ws://smoke:9000",
+            "--texts",
+            "custom.jsonl",
+            "--out",
+            str(tmp_path / "bench.json"),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert calls["url"] == "ws://smoke:9000"
+    assert calls["texts"] == Path("custom.jsonl")
+
+
+def test_server_commands_document_the_client_options() -> None:
+    say = runner.invoke(app, ["say", "--help"])
+    assert say.exit_code == 0
+    assert "--url" in say.output
+    bench = runner.invoke(app, ["bench", "--help"])
+    assert bench.exit_code == 0
+    assert "--url" in bench.output
+    assert "--texts" in bench.output

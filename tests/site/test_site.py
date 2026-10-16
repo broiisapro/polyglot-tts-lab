@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 from dataclasses import dataclass
 from pathlib import Path
@@ -182,6 +183,30 @@ def test_cli_render_build_and_check_with_items_override(tmp_path: Path) -> None:
     checked = runner.invoke(site_app, ["check", "--out", str(dist)])
     assert checked.exit_code == 0, checked.output
     assert "SITE OK 8x2x2" in checked.output
+
+
+def test_render_restricts_clips_to_evaluated_utterances(tmp_path: Path) -> None:
+    eval_dir = tmp_path / "eval"
+    write_all_eval_subsets(eval_dir, 5)
+    results = tmp_path / "results" / "eval"
+    results.mkdir(parents=True)
+    evaluated = ["fleurs_pa_0001", "fleurs_pa_0002"]
+    rows = "".join(
+        json.dumps({"utt_id": utt_id, "lang": "pa", "system": "ft"}) + "\n" for utt_id in evaluated
+    )
+    (results / "pa.utts.jsonl").write_text(rows, encoding="utf-8")
+    audio = tmp_path / "audio"
+    site_render.render_audio(
+        engine="fake",
+        results=tmp_path / "results",
+        eval_dir=eval_dir,
+        items=2,
+        out=audio,
+    )
+    manifest = load_sentences(audio / "sentences.json")
+    by_lang = {entry.lang: entry for entry in manifest.languages}
+    assert [sentence.sentence_id for sentence in by_lang["pa"].sentences] == evaluated
+    assert by_lang["ta"].source == "eval-subset"
 
 
 def test_render_falls_back_to_bench_texts(tmp_path: Path) -> None:

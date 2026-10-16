@@ -114,7 +114,7 @@ class TrainConfig(BaseModel):
     new_rows_lr: float = 1.0e-3
     batch_size: int = 8
     grad_accum: int = 1
-    max_tokens_per_batch: int | None = None
+    max_tokens_per_batch: int | None = 4500
     gradient_checkpointing: bool = True
     max_steps: int = 3000
     ckpt_every: int = 250

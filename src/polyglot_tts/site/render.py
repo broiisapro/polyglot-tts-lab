@@ -23,7 +23,6 @@ from polyglot_tts.config import LANGUAGES, load_site_config
 from polyglot_tts.eval.runner import seed_for_utt
 from polyglot_tts.fakes import FakeSynthesizer
 from polyglot_tts.site.sentences import (
-    BENCH_SOURCE,
     DEFAULT_BENCH_TEXTS,
     DEFAULT_EVAL_DIR,
     DEFAULT_SITE_CONFIG,
@@ -150,8 +149,7 @@ def render_audio(
             )
         )
         if progress is not None:
-            source = "" if sentences.source == BENCH_SOURCE else f" source={sentences.source}"
-            progress(f"{lang}: {rendered} clips{source} -> {out / lang}")
+            progress(f"{lang}: {rendered} clips source={sentences.source} -> {out / lang}")
     write_sentences(out / "sentences.json", SiteSentences(languages=manifest))
     return RenderReport(
         languages=list(LANGUAGES),

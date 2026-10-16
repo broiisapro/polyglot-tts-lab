@@ -44,10 +44,7 @@ def render_audio(
     except (OSError, ValueError) as error:
         typer.echo(f"error: {error}", err=True)
         raise typer.Exit(code=1) from error
-    typer.echo(
-        f"RENDER OK language={report.languages[0]}..{report.languages[-1]} "
-        f"clips={report.clips} -> {report.out}"
-    )
+    typer.echo(f"RENDER OK languages={len(report.languages)} clips={report.clips} -> {report.out}")
 
 
 @app.command("build")

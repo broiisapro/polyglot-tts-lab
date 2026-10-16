@@ -7,10 +7,12 @@ v27.0: `cv-corpus-27.0-2026-09-11/<locale>/` with `validated.tsv` (columns
 `train.tsv`/`dev.tsv`/`test.tsv` with the same columns, `clip_durations.tsv`
 (`clip`, `duration[ms]`) and `clips/*.mp3`. `validated.tsv` is preferred; when
 only the split TSVs are present their union (deduplicated by clip path) is used
-instead.
+instead. The TSVs are not CSV-quoted (a `"` in a sentence is literal), so every
+reader disables CSV quoting.
 
 The audio is never re-hosted and a speaker is only ever a salted SHA-256 of
-`client_id`.
+`client_id`. UTMOS is the expensive filter: the cheap filters run first, then a
+seeded shuffle is scored until the passing clips cover twice `train_hours`.
 """
 
 from __future__ import annotations
@@ -47,6 +49,11 @@ CV_REQUIRED_COLUMNS = ("client_id", "path", "sentence", "up_votes", "down_votes"
 MISSING_FILE = "missing-file"
 CV_FILTER_TARGET_SR = 16000
 
+# UTMOS is the expensive filter, so scoring stops once the clips that passed it
+# cover twice `train_hours`: the headroom lets the per-speaker cap and the
+# selection still reach `train_hours` from a seeded random sample of the pool.
+UTMOS_SCORING_HEADROOM = 2.0
+
 
 @dataclass(frozen=True)
 class CvClip:
@@ -74,6 +81,9 @@ class CvResult:
     speakers: int
     rejected: dict[str, int]
     over_cap: int
+    scored: int
+    utmos_rejected: int
+    unscored: int
 
 
 def find_archive_root(archive: str | Path) -> Path:
@@ -102,7 +112,7 @@ def read_clip_durations(path: str | Path) -> dict[str, int]:
     """`clip_durations.tsv` to clip filename -> duration in milliseconds."""
     durations: dict[str, int] = {}
     with Path(path).open("r", encoding="utf-8", newline="") as handle:
-        reader = csv.DictReader(handle, delimiter="\t")
+        reader = csv.DictReader(handle, delimiter="\t", quoting=csv.QUOTE_NONE)
         columns = reader.fieldnames or []
         missing = [column for column in ("clip", "duration[ms]") if column not in columns]
         if missing:
@@ -137,7 +147,7 @@ def read_cv_clips(root: str | Path, *, cv_locale: str | None = None) -> list[CvC
     clips: dict[str, CvClip] = {}
     for tsv_path in _clip_tsv_paths(root):
         with tsv_path.open("r", encoding="utf-8", newline="") as handle:
-            reader = csv.DictReader(handle, delimiter="\t")
+            reader = csv.DictReader(handle, delimiter="\t", quoting=csv.QUOTE_NONE)
             columns = reader.fieldnames or []
             missing = [column for column in CV_REQUIRED_COLUMNS if column not in columns]
             if missing:
@@ -237,7 +247,13 @@ def prepare_cv(
     seed: int = 1337,
     speaker_salt: str | None = None,
 ) -> CvResult:
-    """Filter, select and write the Common Voice train/val manifests."""
+    """Filter, select and write the Common Voice train/val manifests.
+
+    The cheap filters run first; the surviving candidates are shuffled with
+    `seed` and scored with `utmos` in that order until the passing clips cover
+    `UTMOS_SCORING_HEADROOM × train_hours` (or the candidates run out). Only the
+    passed clips enter the selection and per-speaker cap.
+    """
     root = find_archive_root(archive)
     clips = read_cv_clips(root, cv_locale=lang_config.cv_locale)
     filters = lang_config.filters
@@ -247,7 +263,7 @@ def prepare_cv(
         return salted_id(salt, clip.client_id)
 
     rejected: Counter[str] = Counter()
-    candidates: list[tuple[CvClip, float]] = []
+    candidates: list[CvClip] = []
     for clip in clips:
         duration_s = None if clip.duration_ms is None else clip.duration_ms / 1000.0
         reasons = cv_rejection_reasons(
@@ -266,15 +282,31 @@ def prepare_cv(
         if not clip_path.is_file():
             rejected[MISSING_FILE] += 1
             continue
-        audio = load_audio(clip_path, target_sr=CV_FILTER_TARGET_SR)
-        score = utmos(audio)
-        if score < filters.min_utmos:
+        candidates.append(clip)
+
+    rng = random.Random(seed)
+    rng.shuffle(candidates)
+    score_until_s = UTMOS_SCORING_HEADROOM * lang_config.train_hours * 3600.0
+    scored = 0
+    utmos_rejected = 0
+    passed_s = 0.0
+    scored_pool: list[tuple[CvClip, float]] = []
+    unscored = 0
+    for position, clip in enumerate(candidates):
+        audio = load_audio(root / "clips" / clip.path, target_sr=CV_FILTER_TARGET_SR)
+        scored += 1
+        if utmos(audio) < filters.min_utmos:
+            utmos_rejected += 1
             rejected[UTMOS] += 1
             continue
-        candidates.append((clip, audio.duration_s))
+        scored_pool.append((clip, audio.duration_s))
+        passed_s += audio.duration_s
+        if passed_s >= score_until_s:
+            unscored = len(candidates) - position - 1
+            break
 
     selected, over_cap = select_cv_clips(
-        candidates,
+        scored_pool,
         train_hours=lang_config.train_hours,
         max_speaker_share=filters.max_speaker_share,
         speaker_id_of=speaker_id_of,
@@ -316,6 +348,9 @@ def prepare_cv(
         speakers=len({row.speaker_id for row in train_rows}),
         rejected=dict(sorted(rejected.items())),
         over_cap=over_cap,
+        scored=scored,
+        utmos_rejected=utmos_rejected,
+        unscored=unscored,
     )
 
 

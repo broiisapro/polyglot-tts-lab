@@ -5,11 +5,12 @@ directory with `clips/*.mp3`, `clip_durations.tsv` (`clip`, `duration[ms]`),
 `validated.tsv` and the split TSVs with `client_id`, `path`, `sentence_id`,
 `sentence`, `sentence_domain`, `up_votes`, `down_votes`, `age`, `gender`,
 `accents`, `variant`, `locale`, `segment`. All audio is generated locally.
+The TSVs are written unquoted, like the real archives: Common Voice does not
+CSV-quote fields, so a `"` inside a sentence is literal text.
 """
 
 from __future__ import annotations
 
-import csv
 from pathlib import Path
 from typing import Any
 
@@ -98,16 +99,18 @@ def write_cv_archive(
         )
         records.append(record)
     with tsv_paths.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=CV_COLUMNS, delimiter="\t")
-        writer.writeheader()
-        writer.writerows(records)
+        handle.write("\t".join(CV_COLUMNS) + "\n")
+        for record in records:
+            values = [record[column] for column in CV_COLUMNS]
+            if any("\t" in value or "\n" in value for value in values):
+                raise ValueError("Common Voice TSV fields cannot contain tabs or newlines")
+            handle.write("\t".join(values) + "\n")
     if with_durations:
         with (root / "clip_durations.tsv").open("w", encoding="utf-8", newline="") as handle:
-            duration_writer = csv.writer(handle, delimiter="\t")
-            duration_writer.writerow(["clip", "duration[ms]"])
+            handle.write("clip\tduration[ms]\n")
             for record, row in zip(records, rows, strict=True):
                 audio = row["audio"]
                 if not isinstance(audio, Audio):
                     raise TypeError("row audio must be an Audio")
-                duration_writer.writerow([record["path"], round(audio.duration_s * 1000)])
+                handle.write(f"{record['path']}\t{round(audio.duration_s * 1000)}\n")
     return root

@@ -3,7 +3,7 @@
 import importlib
 from collections.abc import Callable
 from pathlib import Path
-from typing import cast
+from typing import Any, cast
 
 import typer
 
@@ -72,8 +72,8 @@ def bench_texts() -> None:
     typer.echo(f"WROTE bench/texts.jsonl rows={sum(counts.values())}")
 
 
-def _utmos_scorer() -> Callable[[Audio], float]:
-    """Build the real UTMOS scorer, with a clear error when it is absent."""
+def _utmos_scorer(device: str = "cpu") -> Callable[[Audio], float]:
+    """The real UTMOS `score` callable, with a clear error when it is absent."""
     try:
         module = importlib.import_module("polyglot_tts.eval.utmos")
     except ImportError as exc:
@@ -81,8 +81,9 @@ def _utmos_scorer() -> Callable[[Audio], float]:
             "the UTMOS scorer (polyglot_tts.eval.utmos.UtmosScorer) is not available in this "
             "checkout; the Common Voice duration/quality filter needs it"
         ) from exc
-    factory = cast(Callable[..., Callable[[Audio], float]], module.UtmosScorer)
-    return factory(device="cpu")
+    factory = cast(Callable[..., Any], module.UtmosScorer)
+    scorer = factory(device=device)
+    return cast(Callable[[Audio], float], scorer.score)
 
 
 @app.command("prep-cv")
@@ -92,18 +93,27 @@ def prep_cv(
     out_dir: Path = typer.Option(
         Path("data/processed"), "--out-dir", help="Directory for the manifests and WAVs."
     ),
-    seed: int = typer.Option(1337, "--seed", help="Seed of the val split."),
+    seed: int = typer.Option(1337, "--seed", help="Seed of the candidate shuffle and val split."),
+    device: str = typer.Option("cpu", "--device", help="UTMOS device: cpu or mps."),
 ) -> None:
     """Filter and prepare a Common Voice archive for one language (FR-1.2)."""
     result = prepare_cv(
-        _language_config(lang), archive, out_dir=out_dir, utmos=_utmos_scorer(), seed=seed
+        _language_config(lang),
+        archive,
+        out_dir=out_dir,
+        utmos=_utmos_scorer(device),
+        seed=seed,
     )
     typer.echo(
         f"CV {lang}: train={len(result.train_rows)} val={len(result.val_rows)} "
         f"hours={result.train_hours:.2f} speakers={result.speakers}"
     )
     rejected = " ".join(f"{reason}={count}" for reason, count in result.rejected.items())
-    typer.echo(f"rejected: {rejected or 'none'} cap-skipped={result.over_cap}")
+    typer.echo(
+        f"rejected: {rejected or 'none'} cap-skipped={result.over_cap} "
+        f"scored={result.scored} utmos-rejected={result.utmos_rejected} "
+        f"unscored={result.unscored}"
+    )
 
 
 @app.command("build")

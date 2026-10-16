@@ -15,6 +15,7 @@ import json
 import math
 import random
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -129,20 +130,72 @@ class TrainSummary:
     elapsed_s: float
 
 
-def batch_plan(n_samples: int, batch_size: int, max_steps: int, seed: int) -> list[list[int]]:
-    """A deterministic, resumable sequence of index batches."""
-    if n_samples <= 0:
+def bucketed_batches(
+    sample_lens: Sequence[int],
+    batch_size: int,
+    max_tokens_per_batch: int | None,
+    seed: int,
+    epoch: int,
+) -> list[list[int]]:
+    """One epoch of length-bucketed, token-budgeted index batches.
+
+    The seeded shuffle decides the batch order and which rows land in a
+    partial batch; a stable sort by scored-token length then groups utterances
+    of similar length so padding stays small, and the greedy packer starts a
+    new batch when `batch_size` rows or `max_tokens_per_batch` scored tokens
+    would be exceeded. A single row longer than the token budget gets a batch
+    of its own.
+    """
+    rng = np.random.default_rng(seed + epoch)
+    order = rng.permutation(len(sample_lens)).tolist()
+    order.sort(key=lambda index: int(sample_lens[index]))
+    batches: list[list[int]] = []
+    current: list[int] = []
+    tokens = 0
+    for index in order:
+        length = int(sample_lens[index])
+        if current and (
+            len(current) >= batch_size
+            or (max_tokens_per_batch is not None and tokens + length > max_tokens_per_batch)
+        ):
+            batches.append(current)
+            current = []
+            tokens = 0
+        current.append(index)
+        tokens += length
+    if current:
+        batches.append(current)
+    rng.shuffle(batches)
+    return batches
+
+
+def batch_plan(
+    sample_lens: Sequence[int],
+    batch_size: int,
+    max_steps: int,
+    seed: int,
+    max_tokens_per_batch: int | None = None,
+    grad_accum: int = 1,
+) -> list[list[int]]:
+    """A deterministic, resumable sequence of micro-batches.
+
+    `max_steps` counts optimizer steps; with `grad_accum > 1` each step
+    consumes that many consecutive entries, so the plan is
+    `max_steps * grad_accum` micro-batches long.
+    """
+    if len(sample_lens) <= 0:
         raise ValueError("no training samples")
+    if batch_size <= 0:
+        raise ValueError("batch_size must be positive")
+    if grad_accum <= 0:
+        raise ValueError("grad_accum must be positive")
+    needed = max_steps * grad_accum
     plan: list[list[int]] = []
     epoch = 0
-    while len(plan) < max_steps:
-        rng = np.random.default_rng(seed + epoch)
-        order = rng.permutation(n_samples)
-        plan.extend(
-            order[start : start + batch_size].tolist() for start in range(0, n_samples, batch_size)
-        )
+    while len(plan) < needed:
+        plan.extend(bucketed_batches(sample_lens, batch_size, max_tokens_per_batch, seed, epoch))
         epoch += 1
-    return plan[:max_steps]
+    return plan[:needed]
 
 
 class Trainer:
@@ -184,6 +237,9 @@ class Trainer:
         self._frozen_head = model.row_table.head_param.detach()[
             : model.row_table.old_vocab_size
         ].clone()
+        if config.gradient_checkpointing:
+            model.backbone.gradient_checkpointing_enable()
+            model.backbone.config.use_cache = False
 
     def _lr_lambda(self, step: int) -> float:
         warmup = max(1, min(WARMUP_CAP, self.max_steps // 10))
@@ -191,6 +247,18 @@ class Trainer:
             return (step + 1) / warmup
         progress = (step - warmup) / max(1, self.max_steps - warmup)
         return 0.1 + 0.9 * 0.5 * (1.0 + math.cos(math.pi * progress))
+
+    @staticmethod
+    def _mps_allocated_gb() -> float:
+        """Live MPS allocation in GB (0.0 when MPS is unavailable)."""
+        if torch.backends.mps.is_available():
+            return torch.mps.current_allocated_memory() / 1e9
+        return 0.0
+
+    @staticmethod
+    def _empty_cache() -> None:
+        if torch.backends.mps.is_available():
+            torch.mps.empty_cache()
 
     def _autocast(self) -> Any:
         if self.config.dtype == "bf16":
@@ -275,13 +343,15 @@ class Trainer:
         self.model.t3.eval()
         total = 0.0
         count = 0
-        with torch.no_grad():
-            for start in range(0, len(val_samples), self.config.batch_size):
-                chunk = val_samples[start : start + self.config.batch_size]
+        batch_size = max(1, self.config.batch_size)
+        with torch.inference_mode():
+            for start in range(0, len(val_samples), batch_size):
+                chunk = val_samples[start : start + batch_size]
                 loss_speech, _ = self._forward(chunk)
                 total += float(loss_speech.item()) * len(chunk)
                 count += len(chunk)
         self.model.t3.train()
+        self._empty_cache()
         return total / count
 
     def _write_validation_wavs(self, step: int, samples: list[PrecomputedSample]) -> None:
@@ -289,24 +359,28 @@ class Trainer:
             return
         target = self.run_dir / "val_audio" / f"step_{step:08d}"
         target.mkdir(parents=True, exist_ok=True)
-        for index, sample in enumerate(samples[:VALIDATION_WAVS]):
-            text_tokens = generate.text_tokens_for_inference(
-                self.model.raw_tokenizer,
-                sample.text,
-                self.model.language,
-                self.model.t3.hp.start_text_token,
-                self.model.t3.hp.stop_text_token,
-            )
-            cond = self._make_cond([sample])
-            tokens = generate.generate_speech_tokens(
-                self.model.t3,
-                text_tokens,
-                cond,
-                seed=self.config.seed,
-                greedy=True,
-            )
-            wav = generate.vocode_speech_tokens(self.model.s3gen, tokens, self.model.conds.gen)
-            save_wav(Audio(samples=wav, sample_rate=24000), target / f"{index:02d}.wav")
+        self.model.t3.eval()
+        with torch.inference_mode():
+            for index, sample in enumerate(samples[:VALIDATION_WAVS]):
+                text_tokens = generate.text_tokens_for_inference(
+                    self.model.raw_tokenizer,
+                    sample.text,
+                    self.model.language,
+                    self.model.t3.hp.start_text_token,
+                    self.model.t3.hp.stop_text_token,
+                )
+                cond = self._make_cond([sample])
+                tokens = generate.generate_speech_tokens(
+                    self.model.t3,
+                    text_tokens,
+                    cond,
+                    seed=self.config.seed,
+                    greedy=True,
+                )
+                wav = generate.vocode_speech_tokens(self.model.s3gen, tokens, self.model.conds.gen)
+                save_wav(Audio(samples=wav, sample_rate=24000), target / f"{index:02d}.wav")
+        self.model.t3.train()
+        self._empty_cache()
 
     def _save_adapter(self, step: int, val_loss: float | None) -> Path:
         if self.adapter_dir is None:
@@ -356,8 +430,18 @@ class Trainer:
         step_limit = max_steps if max_steps is not None else self.max_steps
         ckpt_every = ckpt_every if ckpt_every is not None else self.config.ckpt_every
         eval_every = eval_every if eval_every is not None else self.config.eval_every
+        grad_accum = max(1, self.config.grad_accum)
+        sample_lens = [
+            len(self._encode_text(sample.text)) + 1 + len(sample.speech_tokens)
+            for sample in train_samples
+        ]
         plan = batch_plan(
-            len(train_samples), self.config.batch_size, self.max_steps, self.config.seed
+            sample_lens,
+            self.config.batch_size,
+            self.max_steps,
+            self.config.seed,
+            self.config.max_tokens_per_batch,
+            grad_accum,
         )
 
         start_step = 0
@@ -386,6 +470,7 @@ class Trainer:
             random.seed(self.config.seed)
             np.random.seed(self.config.seed)
         if start_step >= step_limit:
+            self.model.t3.eval()
             return TrainSummary(
                 lang=self.model.language,
                 run_dir=self.run_dir,
@@ -399,12 +484,25 @@ class Trainer:
         losses: list[float] = []
         adapter_dir: Path | None = None
         for step in range(start_step, step_limit):
-            samples = [train_samples[index] for index in plan[step]]
             step_started = time.perf_counter()
             self.optimizer.zero_grad(set_to_none=True)
-            loss_speech, loss_text = self._forward(samples)
-            loss = loss_speech + self.config.loss.text * loss_text
-            loss.backward()  # type: ignore[no-untyped-call]
+            loss_value = 0.0
+            speech_value = 0.0
+            text_value = 0.0
+            tokens = 0
+            allocated_gb = self._mps_allocated_gb()
+            for micro in range(grad_accum):
+                indices = plan[step * grad_accum + micro]
+                samples = [train_samples[index] for index in indices]
+                tokens += sum(sample_lens[index] for index in indices)
+                loss_speech, loss_text = self._forward(samples)
+                allocated_gb = max(allocated_gb, self._mps_allocated_gb())
+                loss = (loss_speech + self.config.loss.text * loss_text) / grad_accum
+                loss.backward()  # type: ignore[no-untyped-call]
+                allocated_gb = max(allocated_gb, self._mps_allocated_gb())
+                loss_value += float(loss.item())
+                speech_value += float(loss_speech.item()) / grad_accum
+                text_value += float(loss_text.item()) / grad_accum
             torch.nn.utils.clip_grad_norm_(
                 [
                     *self.model.lora.trainable_parameters(),
@@ -415,17 +513,21 @@ class Trainer:
             )
             self.optimizer.step()
             self.scheduler.step()
-            loss_value = float(loss.item())
+            allocated_gb = max(allocated_gb, self._mps_allocated_gb())
             losses.append(loss_value)
+            step_s = time.perf_counter() - step_started
             self._log(
                 {
                     "step": step + 1,
                     "loss": loss_value,
-                    "loss_speech": float(loss_speech.item()),
-                    "loss_text": float(loss_text.item()),
+                    "loss_speech": speech_value,
+                    "loss_text": text_value,
+                    "tokens": tokens,
+                    "mps_allocated_gb": allocated_gb,
+                    "step_s": step_s,
+                    "elapsed_s": step_s,
                     "lr": float(self.scheduler.get_last_lr()[0]),
                     "rows_frozen": self.rows_frozen(),
-                    "elapsed_s": time.perf_counter() - step_started,
                 }
             )
             done = step + 1
@@ -461,6 +563,8 @@ class Trainer:
             if final_val is not None and (best_val is None or final_val <= best_val):
                 best_val = final_val
             adapter_dir = self._save_adapter(step_limit, best_val)
+        self.model.t3.eval()
+        self._empty_cache()
         return TrainSummary(
             lang=self.model.language,
             run_dir=self.run_dir,

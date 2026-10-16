@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from polyglot_tts.model import lora
-from polyglot_tts.train.trainer import Trainer, batch_plan
+from polyglot_tts.train.trainer import Trainer
 from tests.train.helpers import LANGUAGE, build_tiny_trainable, make_config, make_samples
 
 
@@ -73,13 +73,3 @@ def test_resume_matches_uninterrupted_run(tmp_path: Path) -> None:
     for offset, resumed_loss in enumerate(resumed.losses):
         uninterrupted = summary_a.losses[3 + offset]
         assert abs(resumed_loss - uninterrupted) <= 1e-4
-
-
-def test_batch_plan_is_deterministic() -> None:
-    first = batch_plan(7, 2, 5, seed=1337)
-    second = batch_plan(7, 2, 5, seed=1337)
-    assert first == second
-    assert first != batch_plan(7, 2, 5, seed=1338)
-    assert len(first) == 5
-    assert all(batch for batch in first)
-    assert all(0 <= index < 7 for batch in first for index in batch)

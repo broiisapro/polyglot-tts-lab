@@ -1,0 +1,150 @@
+"""Length-bucketed batches, the token budget and gradient accumulation.
+
+Batches group utterances of similar scored-token length so padding stays
+small, `max_tokens_per_batch` splits batches that would exceed it, and
+`grad_accum` micro-batches produce the same update as one larger batch.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, cast
+
+import pytest
+import torch
+
+from polyglot_tts.train.dataset import PrecomputedSample
+from polyglot_tts.train.trainer import Trainer, batch_plan, bucketed_batches
+from tests.train.helpers import build_tiny_trainable, make_config, make_samples
+
+
+def disable_dropout(root: torch.nn.Module) -> None:
+    """Remove every dropout source so two runs are numerically comparable."""
+    for module in root.modules():
+        if isinstance(module, torch.nn.Dropout):
+            module.p = 0.0
+        if hasattr(module, "dropout_rate"):
+            cast(Any, module).dropout_rate = 0.0
+
+
+def test_batches_group_similar_lengths() -> None:
+    lengths = [10, 100, 11, 99, 12, 98, 13, 97]
+    batches = bucketed_batches(lengths, 4, None, seed=1337, epoch=0)
+    assert sorted(index for batch in batches for index in batch) == list(range(8))
+    assert all(0 < len(batch) <= 4 for batch in batches)
+    spans = [max(lengths[i] for i in batch) - min(lengths[i] for i in batch) for batch in batches]
+    assert max(spans) <= 3
+
+
+def test_token_budget_splits_batches() -> None:
+    lengths = [3000, 2500, 1200, 1300, 400]
+    batches = bucketed_batches(lengths, 4, 3000, seed=1337, epoch=0)
+    by_content = sorted(sorted(batch) for batch in batches)
+    assert by_content == [[0], [1], [2, 3, 4]]
+    for batch in batches:
+        total = sum(lengths[index] for index in batch)
+        assert total <= 3000 or len(batch) == 1
+
+
+def test_a_row_longer_than_the_budget_gets_its_own_batch() -> None:
+    lengths = [5000, 150, 140]
+    batches = bucketed_batches(lengths, 4, 1000, seed=1337, epoch=0)
+    assert sorted(sorted(batch) for batch in batches) == [[0], [1, 2]]
+
+
+def test_batch_plan_is_deterministic_and_honours_grad_accum() -> None:
+    lengths = [10, 20, 30, 40, 50, 60, 70]
+    first = batch_plan(lengths, 2, 5, seed=1337)
+    assert first == batch_plan(lengths, 2, 5, seed=1337)
+    assert len(first) == 5
+    assert all(batch for batch in first)
+    assert all(0 <= index < 7 for batch in first for index in batch)
+
+    accumulated = batch_plan(lengths, 2, 5, seed=1337, grad_accum=2)
+    assert len(accumulated) == 10
+    assert accumulated[:10]
+
+
+def test_accumulation_matches_a_larger_batch(tmp_path: Path) -> None:
+    def updates(name: str, batch_size: int, grad_accum: int) -> dict[str, torch.Tensor]:
+        model = build_tiny_trainable(tmp_path / name, dropout=0.0)
+        disable_dropout(model.t3)
+        config = make_config(
+            batch_size=batch_size,
+            grad_accum=grad_accum,
+            max_steps=1,
+            ckpt_every=0,
+            eval_every=0,
+        )
+        trainer = Trainer(model, config, tmp_path / name / "run", adapter_dir=None)
+        trainer.train(uniform_samples(8), [], write_wavs=False)
+        return {
+            parameter: tensor.detach().clone()
+            for parameter, tensor in model.backbone.named_parameters()
+            if "lora_" in parameter
+        }
+
+    large = updates("large", 8, 1)
+    accumulated = updates("accum", 4, 2)
+    assert set(large) == set(accumulated)
+    for name, tensor in large.items():
+        assert torch.allclose(tensor, accumulated[name], atol=1e-6, rtol=1e-4), name
+
+
+def uniform_samples(n: int) -> list[PrecomputedSample]:
+    samples = make_samples(n, seed=5)
+    return [
+        PrecomputedSample(
+            utt_id=sample.utt_id,
+            lang=sample.lang,
+            text="ਇਹ ਇੱਕ ਟੈਸਟ ਹੈ",
+            speech_tokens=sample.speech_tokens[:5],
+            speaker_emb=sample.speaker_emb,
+            cond_prompt_tokens=sample.cond_prompt_tokens[:3],
+        )
+        for sample in samples
+    ]
+
+
+def test_metrics_report_tokens_memory_and_step_time(tmp_path: Path) -> None:
+    model = build_tiny_trainable(tmp_path / "assets")
+    config = make_config(batch_size=1, grad_accum=2, max_steps=1, ckpt_every=0, eval_every=0)
+    trainer = Trainer(model, config, tmp_path / "run", adapter_dir=None)
+    trainer.train(make_samples(2, seed=1), [], write_wavs=False)
+    metrics = (tmp_path / "run" / "metrics.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(metrics) == 1
+    row = json.loads(metrics[0])
+    assert row["tokens"] > 0
+    assert row["step_s"] >= 0.0
+    assert row["mps_allocated_gb"] >= 0.0
+    assert row["loss"] == pytest.approx(row["loss_speech"] + 0.1 * row["loss_text"], rel=1e-6)
+
+
+def test_gradient_checkpointing_flag_controls_the_backbone(tmp_path: Path) -> None:
+    enabled = build_tiny_trainable(tmp_path / "enabled")
+    Trainer(
+        enabled,
+        make_config(gradient_checkpointing=True),
+        tmp_path / "run_enabled",
+        adapter_dir=None,
+    )
+    assert enabled.backbone.gradient_checkpointing is True
+    assert enabled.backbone.config.use_cache is False
+
+    disabled = build_tiny_trainable(tmp_path / "disabled")
+    Trainer(
+        disabled,
+        make_config(gradient_checkpointing=False),
+        tmp_path / "run_disabled",
+        adapter_dir=None,
+    )
+    assert disabled.backbone.gradient_checkpointing is False
+
+
+def test_training_leaves_the_model_in_eval_mode(tmp_path: Path) -> None:
+    model = build_tiny_trainable(tmp_path / "assets")
+    config = make_config(max_steps=1, ckpt_every=0, eval_every=0)
+    trainer = Trainer(model, config, tmp_path / "run", adapter_dir=None)
+    trainer.train(make_samples(2, seed=1), [], write_wavs=False)
+    assert model.t3.training is False

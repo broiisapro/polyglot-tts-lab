@@ -142,6 +142,9 @@ def test_train_base_config_holds_the_placeholders() -> None:
     assert config.lora.targets == ["q_proj", "k_proj", "v_proj", "o_proj"]
     assert config.seed == 1337
     assert config.batch_size == 8
+    assert config.grad_accum == 1
+    assert config.max_tokens_per_batch == 4500
+    assert config.gradient_checkpointing is True
     assert config.max_steps == 3000
     assert config.ckpt_every == 250
     assert config.eval_every == 250

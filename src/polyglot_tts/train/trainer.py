@@ -1,9 +1,11 @@
 """The per-language training loop.
 
 Trains one LoRA adapter plus the new text rows of one language. The loss is
-computed here (`T3.loss` mis-shapes its logits, so the two cross-entropies are
-transposed explicitly), every step builds a fresh `T3Cond`, and the run is
-resumable: optimizer, scheduler and torch RNG state all live in the checkpoint.
+computed here as next-token cross-entropy (each position's logits score the
+following token, and the last scored position predicts the stop token), so the
+causal transformer never sees the token it is asked to predict. Every step
+builds a fresh `T3Cond`, and the run is resumable: optimizer, scheduler and
+torch RNG state all live in the checkpoint.
 """
 
 from __future__ import annotations
@@ -27,7 +29,13 @@ from polyglot_tts.config import ModelConfig, TrainConfig
 from polyglot_tts.model import generate, lora, rows, tokenizer_ext, warmstart
 from polyglot_tts.model.loader import ChatterboxV3
 from polyglot_tts.train import checkpoint as ckpt
-from polyglot_tts.train.dataset import PrecomputedSample, TextSpeechBatch, collate, pad_stack
+from polyglot_tts.train.dataset import (
+    PrecomputedSample,
+    TextSpeechBatch,
+    collate,
+    next_token_targets,
+    pad_stack,
+)
 from polyglot_tts.types import Audio
 
 IGNORE_INDEX = -100
@@ -205,7 +213,9 @@ class Trainer:
 
     def _make_batch(self, samples: list[PrecomputedSample]) -> TextSpeechBatch:
         text_ids = [self._encode_text(sample.text) for sample in samples]
-        return collate(samples, text_ids).to(self.model.device)
+        return collate(
+            samples, text_ids, start_speech_token=self.model.t3.hp.start_speech_token
+        ).to(self.model.device)
 
     def _make_cond(self, samples: list[PrecomputedSample]) -> Any:
         from chatterbox.models.t3.modules.cond_enc import T3Cond
@@ -220,23 +230,20 @@ class Trainer:
         )
 
     def _losses(self, out: Any, batch: TextSpeechBatch) -> tuple[torch.Tensor, torch.Tensor]:
-        text_lens = batch.text_token_lens
-        speech_lens = batch.speech_token_lens
-        mask_text = (
-            torch.arange(out.text_logits.size(1), device=out.text_logits.device)[None]
-            >= text_lens[:, None]
+        hp = self.model.t3.hp
+        speech_targets = next_token_targets(
+            batch.speech_tokens, batch.speech_token_lens, hp.stop_speech_token
         )
-        mask_speech = (
-            torch.arange(out.speech_logits.size(1), device=out.speech_logits.device)[None]
-            >= speech_lens[:, None]
+        text_targets = next_token_targets(
+            batch.text_tokens,
+            (batch.text_token_lens - 1).clamp(min=0),
+            hp.stop_text_token,
         )
-        masked_text = batch.text_tokens.masked_fill(mask_text, IGNORE_INDEX)
-        masked_speech = batch.speech_tokens.masked_fill(mask_speech, IGNORE_INDEX)
         loss_text = F.cross_entropy(
-            out.text_logits.transpose(1, 2), masked_text, ignore_index=IGNORE_INDEX
+            out.text_logits.transpose(1, 2), text_targets, ignore_index=IGNORE_INDEX
         )
         loss_speech = F.cross_entropy(
-            out.speech_logits.transpose(1, 2), masked_speech, ignore_index=IGNORE_INDEX
+            out.speech_logits.transpose(1, 2), speech_targets, ignore_index=IGNORE_INDEX
         )
         return loss_speech, loss_text
 

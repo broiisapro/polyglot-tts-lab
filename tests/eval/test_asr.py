@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import json
+import sys
+import types
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -55,10 +58,11 @@ def test_language_is_forced_not_autodetected(
     with pytest.raises(ValueError):
         recorded.transcribe(audio_16k, None, key=f"base/{PA_UTT}")
 
-    import mlx_whisper
-
+    # A stub injected into `sys.modules` so this test needs no mlx extra.
     spy = RecordingTranscribe()
-    monkeypatch.setattr(mlx_whisper, "transcribe", spy)
+    stub: Any = types.ModuleType("mlx_whisper")
+    stub.transcribe = spy
+    monkeypatch.setitem(sys.modules, "mlx_whisper", stub)
     mlx = MlxWhisperBackend(model_path="/nonexistent/model")
     transcript = mlx.transcribe(audio_16k, "ur")
     assert transcript == "transcript"

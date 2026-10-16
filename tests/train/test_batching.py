@@ -109,10 +109,11 @@ def uniform_samples(n: int) -> list[PrecomputedSample]:
 
 def test_metrics_report_tokens_memory_and_step_time(tmp_path: Path) -> None:
     model = build_tiny_trainable(tmp_path / "assets")
-    config = make_config(max_steps=1, ckpt_every=0, eval_every=0)
+    config = make_config(batch_size=1, grad_accum=2, max_steps=1, ckpt_every=0, eval_every=0)
     trainer = Trainer(model, config, tmp_path / "run", adapter_dir=None)
     trainer.train(make_samples(2, seed=1), [], write_wavs=False)
     metrics = (tmp_path / "run" / "metrics.jsonl").read_text(encoding="utf-8").splitlines()
+    assert len(metrics) == 1
     row = json.loads(metrics[0])
     assert row["tokens"] > 0
     assert row["step_s"] >= 0.0

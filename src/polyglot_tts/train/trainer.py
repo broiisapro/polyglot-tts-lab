@@ -498,8 +498,8 @@ class Trainer:
                 loss.backward()  # type: ignore[no-untyped-call]
                 allocated_gb = max(allocated_gb, self._mps_allocated_gb())
                 loss_value += float(loss.item())
-                speech_value += float(loss_speech.item())
-                text_value += float(loss_text.item())
+                speech_value += float(loss_speech.item()) / grad_accum
+                text_value += float(loss_text.item()) / grad_accum
             torch.nn.utils.clip_grad_norm_(
                 [
                     *self.model.lora.trainable_parameters(),

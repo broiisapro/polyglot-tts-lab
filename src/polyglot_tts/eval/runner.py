@@ -9,6 +9,12 @@ so the model and the scorers are never resident at the same time.
 Phase 2 scores gt (the FLEURS recording, CER/WER only), base and ft with the
 ASR backend, both speaker scorers and UTMOS, and returns an `EvalSummary`
 plus the per-utterance rows.
+
+Degenerate outputs do not abort a language: CER/WER run over every utterance
+including empty ones, empty clips are recorded with null SIM/UTMOS, and each
+scorer call is caught per utterance. A run only fails when the fraction of
+utterances with a failed scorer call is above 5 %, which catches systemic
+scorer breakage while tolerating the odd bad clip.
 """
 
 from __future__ import annotations
@@ -19,6 +25,7 @@ import json
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +36,7 @@ from polyglot_tts.config import BootstrapSettings
 from polyglot_tts.eval.asr import AsrBackend
 from polyglot_tts.eval.bootstrap import bootstrap_corpus
 from polyglot_tts.eval.metrics import utterance_cer, utterance_wer
-from polyglot_tts.eval.speaker import SpeakerScorer, to_16k
+from polyglot_tts.eval.speaker import MIN_SCORER_S, SpeakerScorer, to_16k
 from polyglot_tts.eval.utmos import NaturalnessScorer
 from polyglot_tts.schemas import (
     AdapterInfo,
@@ -49,11 +56,18 @@ ANCHOR_TEXT = "The quick brown fox jumps over the lazy dog."
 ALL_SYSTEMS: tuple[System, ...] = ("gt", "base", "ft")
 SYNTH_SYSTEMS: tuple[System, ...] = ("base", "ft")
 SEED_POLICY = "sha256(utt_id)[:8] % 2**31"
+MAX_SCORER_FAILURE_RATE = 0.05
 
 
 @dataclass(frozen=True)
 class UtteranceScore:
-    """One scored system utterance; one line of `results/eval/<code>.utts.jsonl`."""
+    """One scored system utterance; one line of `results/eval/<code>.utts.jsonl`.
+
+    `duration_s` and `short_output` describe the unpadded 16 kHz output.
+    `scorer_error` names every SIM/UTMOS scorer call that raised on this row
+    (its score is null in that case; the language still finishes). An empty
+    output gets null SIM/UTMOS without an error, and CER/WER still run.
+    """
 
     utt_id: str
     lang: str
@@ -63,6 +77,9 @@ class UtteranceScore:
     sim_wavlm: float | None = None
     sim_ecapa: float | None = None
     utmos: float | None = None
+    duration_s: float = 0.0
+    short_output: bool = False
+    scorer_error: str | None = None
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -74,6 +91,9 @@ class UtteranceScore:
             "sim_wavlm": self.sim_wavlm,
             "sim_ecapa": self.sim_ecapa,
             "utmos": self.utmos,
+            "duration_s": self.duration_s,
+            "short_output": self.short_output,
+            "scorer_error": self.scorer_error,
         }
 
 
@@ -199,6 +219,15 @@ def _mean(values: Sequence[float]) -> float | None:
     return float(np.mean(np.asarray(values, dtype=np.float64)))
 
 
+def _attempt_score(name: str, call: Callable[[], float], errors: list[str]) -> float | None:
+    """Run one scorer call, recording a failure instead of aborting the run."""
+    try:
+        return call()
+    except Exception as error:  # noqa: BLE001 - one bad clip must not abort a language
+        errors.append(f"{name}: {type(error).__name__}: {error}")
+        return None
+
+
 def score_systems(
     items: Sequence[EvalItem],
     scorers: ScorerSet,
@@ -220,6 +249,7 @@ def score_systems(
 
     metrics: dict[str, SystemMetrics] = {}
     rows: list[UtteranceScore] = []
+    failed_utts: set[str] = set()
     for system in systems:
         references: list[str] = []
         hypotheses: list[str] = []
@@ -228,7 +258,14 @@ def score_systems(
         utmos: list[float] = []
         for item in items:
             audio = to_16k(_system_audio(item, system, audio_root))
-            hypothesis = scorers.asr.transcribe(audio, whisper_code, key=f"{system}/{item.utt_id}")
+            duration_s = audio.duration_s
+            empty = len(audio.samples) == 0
+            if empty:
+                hypothesis = ""
+            else:
+                hypothesis = scorers.asr.transcribe(
+                    audio, whisper_code, key=f"{system}/{item.utt_id}"
+                )
             reference = item.text_norm
             normalised = normalize_for_eval(hypothesis, lang)
             references.append(reference)
@@ -236,16 +273,30 @@ def score_systems(
             row_sim_wavlm: float | None = None
             row_sim_ecapa: float | None = None
             row_utmos: float | None = None
-            if system != "gt":
+            errors: list[str] = []
+            if system != "gt" and not empty:
                 if scorers.sim_wavlm is not None and anchor_16k is not None:
-                    row_sim_wavlm = scorers.sim_wavlm.similarity(audio, anchor_16k)
-                    sim_wavlm.append(row_sim_wavlm)
+                    wavlm = scorers.sim_wavlm
+                    row_sim_wavlm = _attempt_score(
+                        "sim_wavlm", partial(wavlm.similarity, audio, anchor_16k), errors
+                    )
+                    if row_sim_wavlm is not None:
+                        sim_wavlm.append(row_sim_wavlm)
                 if scorers.sim_ecapa is not None and anchor_16k is not None:
-                    row_sim_ecapa = scorers.sim_ecapa.similarity(audio, anchor_16k)
-                    sim_ecapa.append(row_sim_ecapa)
+                    ecapa = scorers.sim_ecapa
+                    row_sim_ecapa = _attempt_score(
+                        "sim_ecapa", partial(ecapa.similarity, audio, anchor_16k), errors
+                    )
+                    if row_sim_ecapa is not None:
+                        sim_ecapa.append(row_sim_ecapa)
                 if scorers.utmos is not None:
-                    row_utmos = scorers.utmos.score(audio)
-                    utmos.append(row_utmos)
+                    naturalness = scorers.utmos
+                    row_utmos = _attempt_score("utmos", partial(naturalness.score, audio), errors)
+                    if row_utmos is not None:
+                        utmos.append(row_utmos)
+            row_scorer_error = "; ".join(errors) if errors else None
+            if row_scorer_error is not None:
+                failed_utts.add(item.utt_id)
             rows.append(
                 UtteranceScore(
                     utt_id=item.utt_id,
@@ -256,6 +307,9 @@ def score_systems(
                     sim_wavlm=row_sim_wavlm,
                     sim_ecapa=row_sim_ecapa,
                     utmos=row_utmos,
+                    duration_s=duration_s,
+                    short_output=duration_s < MIN_SCORER_S,
+                    scorer_error=row_scorer_error,
                 )
             )
         boot = bootstrap_corpus(
@@ -272,6 +326,14 @@ def score_systems(
             sim_wavlm=_mean(sim_wavlm),
             sim_ecapa=_mean(sim_ecapa),
             utmos=_mean(utmos),
+        )
+    failed = len(failed_utts)
+    if failed > MAX_SCORER_FAILURE_RATE * len(items):
+        raise ValueError(
+            f"scorer failures on {failed}/{len(items)} utterances "
+            f"({failed / len(items):.1%}) exceed the "
+            f"{MAX_SCORER_FAILURE_RATE:.0%} limit for {lang}; "
+            "see scorer_error in the per-utterance rows"
         )
     return metrics, rows
 

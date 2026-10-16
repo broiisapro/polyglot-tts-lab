@@ -4,6 +4,11 @@ Both scorers consume 16 kHz mono `Audio` and raise `SampleRateError` on
 anything else; callers resample 24 kHz model output with `to_16k` first.
 Models load lazily on the first similarity call so constructing a scorer is
 free and the default test run never touches weights.
+
+Degenerate outputs are expected from the base model on unseen scripts (it
+emits clips as short as 0.16 s and occasionally nothing at all). Both model
+pipelines still have to run over a frame count they can convolve, so every
+scorer zero-pads a clip at the end to `MIN_SCORER_S` before its model call.
 """
 
 from __future__ import annotations
@@ -25,6 +30,16 @@ from polyglot_tts.types import Audio
 
 SCORER_SAMPLE_RATE = 16000
 
+MIN_SCORER_S = 1.0
+"""Shortest clip length (seconds) scorers run a model on.
+
+Shorter clips are zero-padded at the end to this length first: WavLM's
+x-vector TDNN and ECAPA's dilated convolutions need enough frames to convolve
+over, and the base model routinely emits 0.16-0.8 s clips for unseen scripts.
+One second keeps every clip scorable without changing clips that are already
+long enough.
+"""
+
 FloatVector = npt.NDArray[np.float32]
 
 
@@ -40,6 +55,23 @@ def require_16k(audio: Audio) -> Audio:
             f"scorers expect {SCORER_SAMPLE_RATE} Hz audio, got {audio.sample_rate} Hz"
         )
     return audio
+
+
+def pad_for_scoring(audio: Audio, min_s: float = MIN_SCORER_S) -> Audio:
+    """Zero-pad 16 kHz audio at the end to at least `min_s` seconds.
+
+    Clips already at least `min_s` long are returned unchanged. An empty clip
+    becomes `min_s` seconds of silence so scorer model code paths never see a
+    degenerate length; the runner records empty outputs as null instead of
+    calling the scorers, so that value is never reported.
+    """
+    require_16k(audio)
+    target = int(round(min_s * audio.sample_rate))
+    if len(audio.samples) >= target:
+        return audio
+    padded = np.zeros(target, dtype=np.float32)
+    padded[: len(audio.samples)] = audio.samples
+    return Audio(samples=padded, sample_rate=audio.sample_rate)
 
 
 def cosine_similarity(a: FloatVector, b: FloatVector) -> float:
@@ -90,11 +122,11 @@ class WavLMSimilarity:
         return self._model, self._extractor
 
     def _embedding(self, audio: Audio) -> FloatVector:
-        require_16k(audio)
+        padded = pad_for_scoring(audio)
         import torch
 
         model, extractor = self._ensure_model()
-        inputs = extractor(audio.samples, sampling_rate=SCORER_SAMPLE_RATE, return_tensors="pt")
+        inputs = extractor(padded.samples, sampling_rate=SCORER_SAMPLE_RATE, return_tensors="pt")
         moved = {key: value.to(self.device) for key, value in inputs.items()}
         with torch.no_grad():
             embeddings = model(**moved).embeddings
@@ -136,11 +168,11 @@ class EcapaSimilarity:
         return self._model
 
     def _embedding(self, audio: Audio) -> FloatVector:
-        require_16k(audio)
+        padded = pad_for_scoring(audio)
         import torch
 
         classifier = self._ensure_model()
-        wav = np.ascontiguousarray(audio.samples, dtype=np.float32)
+        wav = np.ascontiguousarray(padded.samples, dtype=np.float32)
         with torch.no_grad():
             embeddings = classifier.encode_batch(torch.from_numpy(wav))
         embedding: FloatVector = embeddings.squeeze().detach().cpu().numpy().astype(np.float32)

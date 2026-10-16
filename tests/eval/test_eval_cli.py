@@ -8,18 +8,30 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from polyglot_tts.audio import save_wav
 from polyglot_tts.config import LANGUAGES, load_eval_config, load_language_configs
 from polyglot_tts.eval.cli import (
     DEFAULT_RECORDED_ASR,
     build_adapter_info,
     build_synthesizer_factory,
     evaluate_language,
+    format_eval_line,
     parse_systems,
 )
 from polyglot_tts.eval.cli import (
     app as eval_app,
 )
-from polyglot_tts.schemas import BenchReport, EvalSummary
+from polyglot_tts.eval.runner import ScorerSet, UtteranceScore, load_eval_items
+from polyglot_tts.schemas import (
+    AdapterInfo,
+    AsrInfo,
+    BaseModelInfo,
+    BenchReport,
+    EvalSummary,
+    SystemMetrics,
+)
+from polyglot_tts.types import Audio
+from tests.fixtures.synth import sine
 
 PA_ITEMS = Path("tests/fixtures/fleurs_mini/pa/eval.jsonl")
 FIXTURE_RESULTS = Path("tests/fixtures/results")
@@ -109,6 +121,134 @@ def test_evaluate_language_with_fake_engine_and_recorded_asr(tmp_path: Path) -> 
     rows = [json.loads(line) for line in utts.read_text(encoding="utf-8").splitlines()]
     assert len(rows) == 12
     assert {row["system"] for row in rows} == {"gt", "base", "ft"}
+
+
+def test_eval_line_reports_short_outputs_and_scorer_counts(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    items = load_eval_items(PA_ITEMS)
+    audio_root = tmp_path / "audio"
+    out_dir = audio_root / "pa" / "base"
+    out_dir.mkdir(parents=True)
+    save_wav(sine(440.0, 0.3, sample_rate=24000), out_dir / f"{items[0].utt_id}.wav")
+    out = tmp_path / "pa.json"
+
+    code = evaluate_language(
+        lang="pa",
+        systems="gt,base",
+        asr="recorded",
+        items=PA_ITEMS,
+        out=out,
+        engine="fake",
+        recorded_asr=DEFAULT_RECORDED_ASR,
+        audio_root=audio_root,
+    )
+
+    assert code == 0
+    lines = [line for line in capsys.readouterr().out.splitlines() if line.startswith("EVAL")]
+    assert len(lines) == 1
+    assert "short_outputs=1" in lines[0]
+    assert "scorer_errors=0" in lines[0]
+    assert "sim_wavlm_excluded=0" in lines[0]
+
+
+class _AnyAsr:
+    name = "fake"
+    model = "fake"
+    revision = "n/a"
+
+    def transcribe(self, audio: Audio, language: str | None, *, key: str | None = None) -> str:
+        return ""
+
+
+class _AnySpeakerScorer:
+    name = "any_speaker"
+
+    def similarity(self, audio: Audio, anchor: Audio) -> float:
+        return 0.0
+
+
+class _AnyUtmos:
+    name = "any_utmos"
+
+    def score(self, audio: Audio) -> float:
+        return 0.0
+
+
+def make_summary() -> EvalSummary:
+    return EvalSummary(
+        lang="pa",
+        fleurs_config="pa_in",
+        n_utts=3,
+        asr=AsrInfo(backend="recorded", model="synthetic", revision="n/a", language_forced="pa"),
+        voice_id="default",
+        seed_policy="sha256(utt_id)[:8] % 2**31",
+        systems={
+            "gt": SystemMetrics(cer=0.1, cer_ci95=(0.0, 0.2), wer=0.1),
+            "base": SystemMetrics(cer=0.8, cer_ci95=(0.7, 0.9), wer=0.8),
+        },
+        adapter=AdapterInfo(
+            path="artifacts/adapters/pa",
+            sha256="fixture",
+            steps=0,
+            train_hours=3.0,
+            train_source="fleurs-train",
+        ),
+        base_model=BaseModelInfo(repo="ResembleAI/chatterbox", revision="0" * 40, t3="v3"),
+        git_sha="fixture",
+        created_at="2026-01-01T00:00:00Z",
+    )
+
+
+def test_format_eval_line_counts_excluded_and_failed_rows() -> None:
+    rows = [
+        UtteranceScore("u1", "pa", "gt", 0.1, 0.2, duration_s=3.0),
+        UtteranceScore(
+            "u1",
+            "pa",
+            "base",
+            0.5,
+            0.6,
+            sim_wavlm=0.8,
+            sim_ecapa=0.3,
+            utmos=2.0,
+            duration_s=0.3,
+            short_output=True,
+        ),
+        UtteranceScore("u2", "pa", "base", 1.0, 1.0, duration_s=0.0, short_output=True),
+        UtteranceScore(
+            "u3",
+            "pa",
+            "base",
+            0.9,
+            0.9,
+            sim_ecapa=0.4,
+            utmos=2.2,
+            duration_s=0.05,
+            short_output=True,
+            scorer_error="sim_wavlm: RuntimeError: boom",
+        ),
+    ]
+    scorers = ScorerSet(
+        asr=_AnyAsr(),
+        sim_wavlm=_AnySpeakerScorer(),
+        sim_ecapa=_AnySpeakerScorer(),
+        utmos=_AnyUtmos(),
+    )
+
+    line = format_eval_line(make_summary(), rows, scorers)
+
+    assert line == (
+        "EVAL pa n_utts=3 gt_cer=0.1000 base_cer=0.8000 short_outputs=3 "
+        "sim_wavlm_excluded=2 sim_ecapa_excluded=1 utmos_excluded=1 scorer_errors=1"
+    )
+
+    disabled = ScorerSet(asr=_AnyAsr())
+    disabled_line = format_eval_line(make_summary(), rows, disabled)
+    assert (
+        "sim_wavlm_excluded=0 sim_ecapa_excluded=0 utmos_excluded=0 scorer_errors=1"
+        in disabled_line
+    )
 
 
 def test_eval_cli_runner(tmp_path: Path) -> None:

@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import subprocess
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, cast
 
@@ -31,6 +31,7 @@ from polyglot_tts.eval.runner import (
     DEFAULT_VOICE,
     EvaluationContext,
     ScorerSet,
+    UtteranceScore,
     load_eval_items,
     resolve_anchor,
     run_evaluation,
@@ -39,7 +40,7 @@ from polyglot_tts.eval.runner import (
 from polyglot_tts.eval.speaker import EcapaSimilarity, WavLMSimilarity
 from polyglot_tts.eval.utmos import UtmosScorer
 from polyglot_tts.fakes import FakeSynthesizer
-from polyglot_tts.schemas import AdapterInfo, AsrInfo, BaseModelInfo
+from polyglot_tts.schemas import AdapterInfo, AsrInfo, BaseModelInfo, EvalSummary
 from polyglot_tts.types import Synthesizer, System
 
 app = typer.Typer(help="Score systems on FLEURS and write result files.")
@@ -178,6 +179,32 @@ def _fail(message: str, code: int) -> int:
     return code
 
 
+def format_eval_line(
+    summary: EvalSummary, rows: Sequence[UtteranceScore], scorers: ScorerSet
+) -> str:
+    """The `EVAL` line: metrics plus degeneracy and scorer-failure counts.
+
+    Excluded counts are null SIM/UTMOS values over the synthesised systems
+    (empty outputs and failed scorer calls); a disabled scorer counts zero.
+    """
+    non_gt = [row for row in rows if row.system != "gt"]
+
+    def excluded(attribute: str, enabled: bool) -> int:
+        if not enabled:
+            return 0
+        return sum(1 for row in non_gt if getattr(row, attribute) is None)
+
+    metrics = " ".join(f"{name}_cer={value.cer:.4f}" for name, value in summary.systems.items())
+    return (
+        f"EVAL {summary.lang} n_utts={summary.n_utts} {metrics} "
+        f"short_outputs={sum(1 for row in rows if row.short_output)} "
+        f"sim_wavlm_excluded={excluded('sim_wavlm', scorers.sim_wavlm is not None)} "
+        f"sim_ecapa_excluded={excluded('sim_ecapa', scorers.sim_ecapa is not None)} "
+        f"utmos_excluded={excluded('utmos', scorers.utmos is not None)} "
+        f"scorer_errors={sum(1 for row in rows if row.scorer_error is not None)}"
+    )
+
+
 def evaluate_language(
     *,
     lang: str,
@@ -284,10 +311,7 @@ def evaluate_language(
     utts_path = out_path.with_suffix(".utts.jsonl")
     write_results(summary, rows, out_path, utts_path)
 
-    metric_bits = " ".join(
-        f"{system}_cer={summary.systems[system].cer:.4f}" for system in requested
-    )
-    typer.echo(f"EVAL {lang} n_utts={summary.n_utts} {metric_bits}")
+    typer.echo(format_eval_line(summary, rows, scorers))
     typer.echo(f"wrote {out_path} and {utts_path}")
     return 0
 

@@ -27,6 +27,8 @@ from polyglot_tts.config import LANGUAGES, LanguageConfig
 
 LANGUAGE_TOKEN = "[{}]"
 SPACE_TOKEN = "[SPACE]"
+ADDED_TOKENS_FILE = "added_tokens.json"
+EXTENDED_TOKENIZER_FILE = "mtl_extended.json"
 SCHEMA_VERSION = 1
 
 TokenKind = Literal["grapheme", "language"]
@@ -271,8 +273,8 @@ def write_extension(
     with Path(base_json_path).open("r", encoding="utf-8") as handle:
         base_json = json.load(handle)
     extended = build_extended_json(base_json, plan)
-    extended_path = out / "mtl_extended.json"
-    added_path = out / "added_tokens.json"
+    extended_path = out / EXTENDED_TOKENIZER_FILE
+    added_path = out / ADDED_TOKENS_FILE
     extended_path.write_text(_dump_json(extended), encoding="utf-8")
     added_path.write_text(_dump_json(plan.to_json(base_repo, base_revision)), encoding="utf-8")
     return extended_path, added_path
@@ -354,19 +356,19 @@ def text_to_tokens(
 
 def load_plan(assets_dir: str | Path) -> ExtensionPlan:
     """Read `added_tokens.json` from an extension output directory."""
-    path = Path(assets_dir) / "added_tokens.json"
+    path = Path(assets_dir) / ADDED_TOKENS_FILE
     with path.open("r", encoding="utf-8") as handle:
         return ExtensionPlan.from_json(json.load(handle))
 
 
 def load_extended_tokenizer(assets_dir: str | Path) -> ExtendedTokenizer:
     """Read `mtl_extended.json` from an extension output directory."""
-    return ExtendedTokenizer(Path(assets_dir) / "mtl_extended.json")
+    return ExtendedTokenizer(Path(assets_dir) / EXTENDED_TOKENIZER_FILE)
 
 
 def tokenizer_sha256(assets_dir: str | Path) -> str:
     """The SHA-256 of the extended tokenizer file."""
     import hashlib
 
-    data = (Path(assets_dir) / "mtl_extended.json").read_bytes()
+    data = (Path(assets_dir) / EXTENDED_TOKENIZER_FILE).read_bytes()
     return hashlib.sha256(data).hexdigest()

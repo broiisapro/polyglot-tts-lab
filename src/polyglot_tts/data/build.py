@@ -1,11 +1,12 @@
 """FLEURS-train manifests (FR-1.3).
 
 Used when a language config sets `train_source: fleurs`. The train split is
-pinned like the evaluation data, clips outside the 2-12 s training window or
-with empty text are dropped, sentences whose `text_norm` appears in that
-language's evaluation subset are excluded, and a seeded 2 % (min 20) val split
-is carved out. FLEURS ships no speaker ids, so every clip becomes its own
-speaker per the documented salt rule.
+pinned like the evaluation data, clips outside the 2-15 s window (the FR-1.1
+evaluation window, re-used for training) or with empty text are dropped,
+sentences whose `text_norm` appears in that language's evaluation subset are
+excluded, and a seeded 2 % (min 20) val split is carved out. FLEURS ships no
+speaker ids, so every clip becomes its own speaker per the documented salt
+rule. The `train_hours` cap still applies after the filters.
 """
 
 from __future__ import annotations
@@ -38,8 +39,12 @@ from polyglot_tts.data.manifest import (
 from polyglot_tts.schemas import ManifestRow
 from polyglot_tts.text.normalize import normalize_for_eval
 
+# FLEURS-train keeps the same 2-15 s window as the FR-1.1 evaluation subset
+# (one utterance per unique sentence, 2-15 s), so FLEURS-source languages can
+# approach the 3.0 h `train_hours` cap. Common Voice training keeps the
+# narrower config window (FR-1.2, 2-12 s by default).
 FLEURS_TRAIN_MIN_DURATION_S = 2.0
-FLEURS_TRAIN_MAX_DURATION_S = 12.0
+FLEURS_TRAIN_MAX_DURATION_S = 15.0
 FLEURS_SOURCE = "fleurs-train"
 EVAL_OVERLAP = "eval-overlap"
 

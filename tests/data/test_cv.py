@@ -105,7 +105,7 @@ def test_rejection_reasons_cover_every_filter() -> None:
     assert reasons(up_votes=1) == ["votes"]
     assert reasons(down_votes=1) == ["votes"]
     assert reasons(duration_s=1.5) == ["duration"]
-    assert reasons(duration_s=13.0) == ["duration"]
+    assert reasons(duration_s=14.0) == ["duration"]
     assert reasons(text="б") == ["text"]
     assert reasons(text="це речення 5 для тесту") == ["text"]
     assert reasons(text="я" * 201) == ["text"]
@@ -126,7 +126,7 @@ def test_prepare_cv_filters_selects_and_writes(tmp_path: Path) -> None:
                 "path": "reject_short.mp3",
             },
             {
-                **cv_row(103, speaker="raw-client-reject", duration_s=13.0),
+                **cv_row(103, speaker="raw-client-reject", duration_s=14.0),
                 "path": "reject_long.mp3",
             },
             {

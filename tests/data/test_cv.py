@@ -375,7 +375,7 @@ def _heavy_speaker_selection() -> list[tuple[cv.CvClip, float]]:
 
 
 def test_split_cv_selection_keeps_heavy_speakers_in_train() -> None:
-    """Whole-speaker val keeps let the heavy speakers stay in training."""
+    """Whole-speaker val keeps the heavy speakers in training."""
     selected = _heavy_speaker_selection()
     train, val = cv.split_cv_selection(selected, seed=1337, speaker_id_of=_speaker_of)
     selected_hours = sum(duration for _, duration in selected) / 3600.0

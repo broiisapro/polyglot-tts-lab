@@ -1,7 +1,8 @@
-"""Synthesizer request handling, determinism and streaming chunk math."""
+"""Synthesizer request handling, determinism, streaming and base-only mode."""
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -10,7 +11,7 @@ import numpy as np
 import pytest
 import torch
 
-from polyglot_tts.config import LoraSettings, load_language_configs
+from polyglot_tts.config import LANGUAGES, LoraSettings, load_language_configs
 from polyglot_tts.errors import TextTooLongError, UnknownVoiceError, UnsupportedLanguageError
 from polyglot_tts.model import generate, lora, rows, tokenizer_ext, warmstart
 from polyglot_tts.model.synth import ChatterboxSynth
@@ -24,6 +25,16 @@ from tests.model.tokenizer_fixture import (
 
 BASE_VOCAB = BASE_VOCAB_SIZE
 TEXTS = {"pa": ["ਸਤ ਸ੍ਰੀ ਅਕਾਲ ਜੀ", "ਪੰਜਾਬੀ ਗੀਤ ਸੁਣੋ", "ਕਿਤਾਬ ਪੜ੍ਹੋ ਹੁਣ"]}
+BASE_ONLY_TEXTS = {
+    "pa": "ਸਤ ਸ੍ਰੀ ਅਕਾਲ",
+    "ta": "வணக்கம்",
+    "bn": "নমস্কার",
+    "ur": "السلام علیکم",
+    "fa": "سلام",
+    "uk": "привіт",
+    "vi": "xin chào",
+    "ro": "bună ziua",
+}
 SAMPLES_PER_TOKEN = 960
 REPO_ROOT = Path(__file__).resolve().parents[2]
 LANGUAGE_CONFIGS = load_language_configs(REPO_ROOT / "configs/languages")
@@ -121,6 +132,29 @@ def make_synth(tmp_path: Path) -> tuple[ChatterboxSynth, Any, Any]:
     return synth, watermarker, raw
 
 
+def make_base_only_synth(tmp_path: Path) -> ChatterboxSynth:
+    """A synth whose tokenizer assets do not exist anywhere."""
+    raw = make_base_tokenizer(tmp_path)
+    t3 = build_tiny_t3(BASE_VOCAB)
+    t3.eval()
+    bundle = SimpleNamespace(
+        t3=t3,
+        s3gen=FakeS3Gen(),
+        ve=None,
+        tokenizer=SimpleNamespace(tokenizer=tokenizer_ext.ExtendedTokenizer(raw).tokenizer),
+        conds=SimpleNamespace(t3=make_cond(), gen={}),
+        device="cpu",
+    )
+    return ChatterboxSynth(
+        cast(Any, bundle),
+        tokenizer_dir=tmp_path / "missing" / "assets",
+        adapter_dir=tmp_path / "adapters",
+        voices_path=None,
+        language_configs=LANGUAGE_CONFIGS,
+        watermarker=FakeWatermarker(),
+    )
+
+
 @pytest.fixture(autouse=True)
 def _small_decode(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(generate, "MAX_NEW_TOKENS", 40)
@@ -138,6 +172,7 @@ def test_base_and_ft_use_the_right_tokenizer_and_adapter(tmp_path: Path) -> None
     ft_req = SynthRequest(text="ਸਤ", language="pa", system="ft", seed=1)
     synth.synthesize(ft_req)
     assert synth._active_language == "pa"
+    assert synth._extended is not None
     ft_ids = synth._text_tokens(ft_req)
     assert int(ft_ids[0, 1]) == synth._extended.language_token_id("pa")
     assert synth._controller().active == ["pa"]
@@ -213,7 +248,46 @@ def test_synthesize_anchor_uses_the_english_token(tmp_path: Path) -> None:
     assert result.n_speech_tokens >= 0
 
 
-def test_missing_adapter_raises(tmp_path: Path) -> None:
+def test_missing_adapter_for_one_language_leaves_others_alone(tmp_path: Path) -> None:
     synth, _, _ = make_synth(tmp_path)
-    with pytest.raises(FileNotFoundError):
+    synth.synthesize(SynthRequest(text="ਸਤ", language="pa", system="ft", seed=1))
+    with pytest.raises(UnsupportedLanguageError) as excinfo:
         synth.synthesize(SynthRequest(text="ਸਤ", language="ta", system="ft", seed=1))
+    assert str(excinfo.value) == "no fine-tuned adapter for ta"
+    synth.synthesize(SynthRequest(text="ਸਤ", language="pa", system="ft", seed=1))
+    assert synth._active_language == "pa"
+
+
+def test_base_only_mode_without_tokenizer_assets(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.WARNING, logger="polyglot_tts.model.synth"):
+        synth = make_base_only_synth(tmp_path)
+    assert synth.base_only is True
+    assert synth._extended is None
+    assert synth._plan is None
+    assert synth.row_table is None
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == "polyglot_tts.model.synth"
+    ]
+    assert sum("base-only" in message for message in messages) == 1
+    assert synth.t3.text_emb.num_embeddings == BASE_VOCAB
+    assert synth.t3.text_head.out_features == BASE_VOCAB
+    for lang, text in BASE_ONLY_TEXTS.items():
+        result = synth.synthesize(SynthRequest(text=text, language=lang, system="base", seed=1))
+        assert result.audio.sample_rate == 24000
+        assert result.audio.samples.shape[0] > 0
+    assert synth._active_language is None
+
+
+def test_base_only_mode_rejects_ft_for_every_language(tmp_path: Path) -> None:
+    synth = make_base_only_synth(tmp_path)
+    for lang in LANGUAGES:
+        with pytest.raises(UnsupportedLanguageError) as excinfo:
+            synth.synthesize(SynthRequest(text="hello", language=lang, system="ft"))
+        assert str(excinfo.value) == f"no fine-tuned adapter for {lang}"
+    with pytest.raises(UnsupportedLanguageError) as stream_excinfo:
+        synth.stream(SynthRequest(text="hello", language="pa", system="ft"))
+    assert str(stream_excinfo.value) == "no fine-tuned adapter for pa"

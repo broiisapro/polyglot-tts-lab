@@ -6,6 +6,12 @@ disabled; `system="ft"` uses the extended tokenizer, the target language token
 and that language's LoRA adapter and text rows. Both seed the sampler from
 `SynthRequest.seed` and watermark every returned sample.
 
+Before the integration epic has written `assets/tokenizer/added_tokens.json`
+the synthesizer starts in base-only mode: the text rows are not resized or
+warm-started, and `system="ft"` raises `UnsupportedLanguageError("no fine-tuned
+adapter for <lang>")`. The same error is raised for a language whose adapter
+directory does not exist.
+
 Streaming follows D-43: the first chunk is vocoded after `first_chunk_tokens`
 speech tokens, later chunks every `chunk_tokens`, each with speech-token left
 context and a 20 ms crossfade at the join. The iterator's `close()` stops the
@@ -14,6 +20,7 @@ producer at the next token boundary.
 
 from __future__ import annotations
 
+import logging
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -42,6 +49,8 @@ LEFT_CONTEXT_TOKENS = 25
 FADE_MS = 20
 WATERMARK_SAMPLE_RATE = 24000
 
+logger = logging.getLogger(__name__)
+
 
 def _find_repo_file(relative: Path) -> Path:
     origin = Path(__file__).resolve()
@@ -53,6 +62,22 @@ def _find_repo_file(relative: Path) -> Path:
     if fallback.exists():
         return fallback
     raise FileNotFoundError(f"could not find {relative}")
+
+
+def _resolve_assets_dir(tokenizer_dir: str | Path) -> Path | None:
+    """The tokenizer-extension directory, or None before it has been written.
+
+    `added_tokens.json` is the extension's marker: when it is absent the
+    synthesizer runs in base-only mode instead of failing.
+    """
+    path = Path(tokenizer_dir)
+    if (path / tokenizer_ext.ADDED_TOKENS_FILE).is_file():
+        return path
+    try:
+        found = _find_repo_file(path)
+    except FileNotFoundError:
+        return None
+    return found if (found / tokenizer_ext.ADDED_TOKENS_FILE).is_file() else None
 
 
 class ChatterboxStream(Iterator[FloatArray]):
@@ -161,10 +186,16 @@ class ChatterboxStream(Iterator[FloatArray]):
 
 
 class ChatterboxSynth:
-    """The project's `StreamingSynthesizer` over a loaded V3 stack."""
+    """The project's `StreamingSynthesizer` over a loaded V3 stack.
+
+    `base_only` is True when `assets/tokenizer/added_tokens.json` does not
+    exist: the base system is fully usable and `system="ft"` raises
+    `UnsupportedLanguageError` until the tokenizer is extended.
+    """
 
     sample_rate = SAMPLE_RATE
     watermarked = True
+    base_only: bool
 
     def __init__(
         self,
@@ -181,9 +212,6 @@ class ChatterboxSynth:
         bundle = (
             load_chatterbox(source, device=device) if isinstance(source, ModelConfig) else source
         )
-        tokenizer_path = Path(tokenizer_dir)
-        if not (tokenizer_path / "added_tokens.json").is_file():
-            tokenizer_path = _find_repo_file(tokenizer_path)
         self._bundle = bundle
         self.t3 = bundle.t3
         self.s3gen = bundle.s3gen
@@ -197,26 +225,45 @@ class ChatterboxSynth:
             if language_configs is not None
             else load_language_configs(_find_repo_file(Path("configs") / "languages"))
         )
-        self._plan = tokenizer_ext.load_plan(tokenizer_path)
-        self._extended = tokenizer_ext.load_extended_tokenizer(tokenizer_path)
-        if row_table is not None:
-            # The model was already extended (for example by the trainer on the
-            # same bundle); reuse its table instead of resizing twice.
-            self.row_table = row_table
+        self._assets_dir = _resolve_assets_dir(tokenizer_dir)
+        self.base_only = self._assets_dir is None
+        if self._assets_dir is None:
+            if row_table is not None:
+                raise ValueError(
+                    f"a row table was given but no tokenizer assets were found under "
+                    f"{tokenizer_dir}; extend the tokenizer first"
+                )
+            self._plan: tokenizer_ext.ExtensionPlan | None = None
+            self._extended: tokenizer_ext.ExtendedTokenizer | None = None
+            self.row_table: rows.TextRowTable | None = None
             self._warnings: list[str] = []
-        else:
-            base_vocab = {
-                token: token_id
-                for token, token_id in self._extended.vocab.items()
-                if token_id < self._plan.base_vocab_size
-            }
-            self.row_table = rows.resize_text_rows(
-                self.t3,
-                self._plan.extended_vocab_size,
-                new_ids=[entry.id for entry in self._plan.new_tokens],
+            logger.warning(
+                "no tokenizer assets under %s: starting in base-only mode; "
+                "system='ft' will report no fine-tuned adapter",
+                tokenizer_dir,
             )
-            self._warnings = warmstart.apply_warmstart(self.t3, self._plan, base_vocab)
-            self.row_table.capture_pristine()
+        else:
+            assets_dir = self._assets_dir
+            self._plan = tokenizer_ext.load_plan(assets_dir)
+            self._extended = tokenizer_ext.load_extended_tokenizer(assets_dir)
+            if row_table is not None:
+                # The model was already extended (for example by the trainer on
+                # the same bundle); reuse its table instead of resizing twice.
+                self.row_table = row_table
+                self._warnings = []
+            else:
+                base_vocab = {
+                    token: token_id
+                    for token, token_id in self._extended.vocab.items()
+                    if token_id < self._plan.base_vocab_size
+                }
+                self.row_table = rows.resize_text_rows(
+                    self.t3,
+                    self._plan.extended_vocab_size,
+                    new_ids=[entry.id for entry in self._plan.new_tokens],
+                )
+                self._warnings = warmstart.apply_warmstart(self.t3, self._plan, base_vocab)
+                self.row_table.capture_pristine()
         self._injected: list[str] = []
         self._active_language: str | None = None
         self._voice_conditionals: dict[str, tuple[Any, dict[str, Any]]] = {}
@@ -275,14 +322,16 @@ class ChatterboxSynth:
     def _ensure_adapter(self, language: str) -> None:
         if language in self._injected:
             return
+        if self._extended is None:
+            raise UnsupportedLanguageError(f"no fine-tuned adapter for {language}")
         if language in getattr(self.t3.tfmr, "peft_config", {}):
             self._injected.append(language)
             return
         if self._adapter_dir is None:
-            raise FileNotFoundError("no adapter directory configured")
+            raise UnsupportedLanguageError(f"no fine-tuned adapter for {language}")
         lora_dir = self._adapter_dir / language / lora.ADAPTER_SUBDIR
         if not (lora_dir / "adapter_config.json").is_file():
-            raise FileNotFoundError(f"no adapter for {language!r} under {self._adapter_dir}")
+            raise UnsupportedLanguageError(f"no fine-tuned adapter for {language}")
         lora.inject_saved_adapter(self.t3.tfmr, language, lora_dir)
         self._injected.append(language)
 
@@ -292,14 +341,15 @@ class ChatterboxSynth:
     def _activate_language(self, language: str) -> None:
         self._ensure_adapter(language)
         self._controller().activate(language)
-        if self._adapter_dir is not None:
+        if self._adapter_dir is not None and self.row_table is not None:
             self.row_table.activate_rows(lora.load_adapter_rows(self._adapter_dir / language))
         self._active_language = language
 
     def _deactivate(self) -> None:
         if self._injected:
             self._controller().deactivate()
-        self.row_table.restore_pristine()
+        if self.row_table is not None:
+            self.row_table.restore_pristine()
         self._active_language = None
 
     def _conditionals(self, voice_id: str) -> tuple[Any, dict[str, Any]]:
@@ -349,6 +399,8 @@ class ChatterboxSynth:
         start = self.t3.hp.start_text_token
         stop = self.t3.hp.stop_text_token
         if req.system == "ft":
+            if self._extended is None:
+                raise UnsupportedLanguageError(f"no fine-tuned adapter for {req.language}")
             return generate.text_tokens_for_inference(
                 self._extended.tokenizer,
                 req.text,

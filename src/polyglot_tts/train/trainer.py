@@ -359,6 +359,7 @@ class Trainer:
             return
         target = self.run_dir / "val_audio" / f"step_{step:08d}"
         target.mkdir(parents=True, exist_ok=True)
+        self.model.t3.eval()
         with torch.inference_mode():
             for index, sample in enumerate(samples[:VALIDATION_WAVS]):
                 text_tokens = generate.text_tokens_for_inference(
@@ -378,6 +379,7 @@ class Trainer:
                 )
                 wav = generate.vocode_speech_tokens(self.model.s3gen, tokens, self.model.conds.gen)
                 save_wav(Audio(samples=wav, sample_rate=24000), target / f"{index:02d}.wav")
+        self.model.t3.train()
         self._empty_cache()
 
     def _save_adapter(self, step: int, val_loss: float | None) -> Path:
@@ -468,6 +470,7 @@ class Trainer:
             random.seed(self.config.seed)
             np.random.seed(self.config.seed)
         if start_step >= step_limit:
+            self.model.t3.eval()
             return TrainSummary(
                 lang=self.model.language,
                 run_dir=self.run_dir,
@@ -560,6 +563,8 @@ class Trainer:
             if final_val is not None and (best_val is None or final_val <= best_val):
                 best_val = final_val
             adapter_dir = self._save_adapter(step_limit, best_val)
+        self.model.t3.eval()
+        self._empty_cache()
         return TrainSummary(
             lang=self.model.language,
             run_dir=self.run_dir,

@@ -140,3 +140,11 @@ def test_gradient_checkpointing_flag_controls_the_backbone(tmp_path: Path) -> No
         adapter_dir=None,
     )
     assert disabled.backbone.gradient_checkpointing is False
+
+
+def test_training_leaves_the_model_in_eval_mode(tmp_path: Path) -> None:
+    model = build_tiny_trainable(tmp_path / "assets")
+    config = make_config(max_steps=1, ckpt_every=0, eval_every=0)
+    trainer = Trainer(model, config, tmp_path / "run", adapter_dir=None)
+    trainer.train(make_samples(2, seed=1), [], write_wavs=False)
+    assert model.t3.training is False

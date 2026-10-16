@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="ptl-grid" content="{{ n_languages }}x{{ n_systems }}x{{ n_sentences }}">
+  <title>Polyglot TTS Lab &mdash; base vs fine-tuned samples</title>
+  <link rel="stylesheet" href="site.css">
+</head>
+<body>
+  <header class="page-header">
+    <h1>Polyglot TTS Lab</h1>
+    <p class="tagline">
+      The same FLEURS test sentence in {{ n_languages }} languages, synthesised by the
+      unmodified base model and by the language's LoRA adapter. Text and voice are
+      identical between the two columns; only the system differs.
+    </p>
+    <nav class="links">
+      <a href="{{ repo_url }}">Repository</a>
+      <a href="{{ report_url }}">results/REPORT.md</a>
+      <a href="{{ adapters_url }}">Adapters</a>
+    </nav>
+  </header>
+
+  <section class="notice" id="preset-voices">
+    <h2>Preset voices only</h2>
+    <p>{{ preset_voices_notice }}</p>
+  </section>
+
+  <main>
+  {% for block in grid %}
+    <section class="language" id="lang-{{ block.lang }}">
+      <header class="language-header">
+        <h2>{{ block.name }} <code>{{ block.lang }}</code> <span class="script">{{ block.script }}</span></h2>
+        <p class="provenance">{{ block.metrics.n_utts }} FLEURS utterances, trained on {{ block.metrics.train_source }}.</p>
+      </header>
+      <table class="metrics">
+        <caption>FLEURS round-trip metrics: corpus CER from forced-language Whisper-large-v3; SIM and UTMOS are base &rarr; fine-tuned.</caption>
+        <thead>
+          <tr>
+            <th>GT CER</th>
+            <th>Base CER</th>
+            <th>FT CER</th>
+            <th>CER change</th>
+            <th>SIM-WavLM</th>
+            <th>SIM-ECAPA</th>
+            <th>UTMOS</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr>
+            <td>{{ block.metrics.gt_cer }}</td>
+            <td>{{ block.metrics.base_cer }}</td>
+            <td>{{ block.metrics.ft_cer }}</td>
+            <td>{{ block.metrics.cer_change }}</td>
+            <td>{{ block.metrics.sim_wavlm }}</td>
+            <td>{{ block.metrics.sim_ecapa }}</td>
+            <td>{{ block.metrics.utmos }}</td>
+          </tr>
+        </tbody>
+      </table>
+      {% if block.metrics.suspicious %}
+      <p class="flag">Fine-tuned CER is below the ground-truth floor, which usually means a normalisation or language-forcing bug; treat it as suspicious.</p>
+      {% endif %}
+      <table class="grid">
+        <thead>
+          <tr>
+            <th class="sentence-col">Sentence</th>
+            <th>Base model</th>
+            <th>Fine-tuned</th>
+          </tr>
+        </thead>
+        <tbody>
+        {% for sentence in block.sentences %}
+          <tr>
+            <td class="sentence">
+              <span class="text" lang="{{ block.lang }}">{{ sentence.text }}</span>
+              {% if sentence.english %}<span class="gloss">{{ sentence.english }}</span>{% endif %}
+            </td>
+            {% for system, reference in sentence.clips %}
+            <td class="clip"><audio controls preload="none" src="{{ reference }}"></audio></td>
+            {% endfor %}
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </section>
+  {% endfor %}
+  </main>
+
+  <section class="benchmarks">
+    <h2>Benchmarks</h2>
+    {% if bench_tables %}
+    {% for table in bench_tables %}
+    <p class="provenance">
+      {{ table.hardware }}, engine {{ table.engine }}, system {{ table.system }}.
+      Streamed watermark detection rate {{ "%.2f"|format(table.watermark) }}.
+    </p>
+    <table class="bench">
+      <thead>
+        <tr>
+          <th>Concurrency</th>
+          <th>Requests</th>
+          <th>Errors</th>
+          <th>TTFA p50 (ms)</th>
+          <th>TTFA p95 (ms)</th>
+          <th>RTF p50</th>
+          <th>RTF p95</th>
+          <th>Audio s/s</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for level in table.levels %}
+        <tr>
+          <td>{{ level.concurrency }}</td>
+          <td>{{ level.requests }}</td>
+          <td>{{ level.errors }}</td>
+          <td>{{ "%.1f"|format(level.ttfa_p50) }}</td>
+          <td>{{ "%.1f"|format(level.ttfa_p95) }}</td>
+          <td>{{ "%.2f"|format(level.rtf_p50) }}</td>
+          <td>{{ "%.2f"|format(level.rtf_p95) }}</td>
+          <td>{{ "%.2f"|format(level.audio_s_per_s) }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+    {% endfor %}
+    {% else %}
+    <p>No benchmark report was found under the results directory.</p>
+    {% endif %}
+  </section>
+
+  <footer class="page-footer">
+    <p>{{ fleurs_attribution }}</p>
+    <p>Static page rendered by <code>ptl site build</code>; no external JavaScript or CSS is loaded.</p>
+  </footer>
+</body>
+</html>

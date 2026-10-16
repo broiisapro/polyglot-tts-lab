@@ -155,10 +155,9 @@ def format_metric_row(lang: str, summaries: dict[str, EvalSummary]) -> MetricRow
     )
 
 
-def _bench_view(report: BenchReport, raw: dict[str, object]) -> BenchTableView:
-    cores = raw.get("gpu_cores")
+def _bench_view(report: BenchReport) -> BenchTableView:
     hardware = f"{report.chip} ({report.os}, {report.memory_gb} GB"
-    hardware += f", {cores} GPU cores)" if cores is not None else ")"
+    hardware += f", {report.gpu_cores} GPU cores)" if report.gpu_cores is not None else ")"
     return BenchTableView(
         hardware=hardware,
         engine=report.engine,
@@ -246,7 +245,7 @@ def build_site(
         )
     sentences = load_sentences(manifest_path)
     summaries = load_summaries(results)
-    bench_tables = [_bench_view(report, raw) for report, raw in load_bench_reports(results)]
+    bench_tables = [_bench_view(report) for report, _raw in load_bench_reports(results)]
     language_configs = load_language_configs(languages_dir)
     grid = _grid(sentences, summaries, results, language_configs)
 

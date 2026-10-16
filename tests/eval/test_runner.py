@@ -8,6 +8,7 @@ import json
 import unicodedata
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from polyglot_tts.audio import load_audio, save_wav
@@ -19,6 +20,7 @@ from polyglot_tts.eval.runner import (
     load_eval_items,
     resolve_anchor,
     run_evaluation,
+    score_systems,
     seed_for_utt,
     synthesize_systems,
 )
@@ -290,4 +292,161 @@ def test_write_results_round_trips(tmp_path: Path) -> None:
     assert restored == EvalSummary.model_validate(summary.model_dump())
     lines = [json.loads(line) for line in utts.read_text(encoding="utf-8").splitlines()]
     assert len(lines) == len(rows)
+    assert {"duration_s", "short_output", "scorer_error"} <= set(lines[0])
     assert isinstance(UtteranceScore(**lines[0]), UtteranceScore)
+
+
+def make_items(tmp_path: Path, count: int) -> list[EvalItem]:
+    items = []
+    for index in range(count):
+        text = f"evaluation sentence {index}"
+        gt_path = tmp_path / f"gt_{index:03d}.wav"
+        save_wav(sine(220.0 + index, 2.0, sample_rate=16000), gt_path)
+        items.append(
+            EvalItem(
+                utt_id=f"utt_{index:03d}",
+                lang="pa",
+                fleurs_id=index,
+                text=text,
+                text_norm=normalize_for_eval(text, "pa"),
+                gt_audio_path=str(gt_path),
+                english=None,
+            )
+        )
+    return items
+
+
+def write_outputs(audio_root: Path, items: list[EvalItem], durations: list[float]) -> None:
+    out_dir = audio_root / "pa" / "base"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for item, seconds in zip(items, durations, strict=True):
+        path = out_dir / f"{item.utt_id}.wav"
+        if seconds <= 0.0:
+            empty = Audio(samples=np.zeros(0, dtype=np.float32), sample_rate=16000)
+            save_wav(empty, path)
+        else:
+            save_wav(sine(440.0 + int(seconds * 100), seconds, sample_rate=16000), path)
+
+
+class SilentAsr:
+    name = "fake"
+    model = "fake"
+    revision = "n/a"
+
+    def transcribe(self, audio: Audio, language: str | None, *, key: str | None = None) -> str:
+        assert language == "pa"
+        return ""
+
+
+class LengthFailingSimilarity:
+    name = "length_failing"
+
+    def __init__(self, fail_lengths: set[int], value: float = 0.5) -> None:
+        self.fail_lengths = fail_lengths
+        self.value = value
+        self.calls: list[int] = []
+
+    def similarity(self, audio: Audio, anchor: Audio) -> float:
+        length = len(audio.samples)
+        self.calls.append(length)
+        if length in self.fail_lengths:
+            raise RuntimeError("boom")
+        return self.value
+
+
+def test_short_and_empty_outputs_are_recorded_without_aborting(tmp_path: Path) -> None:
+    items = make_items(tmp_path, 2)
+    audio_root = tmp_path / "audio"
+    write_outputs(audio_root, items, [0.3, 0.0])
+    wavlm = FakeSpeakerSimilarity(0.81)
+    ecapa = FakeSpeakerSimilarity(0.42)
+    utmos = FakeUtmos(2.75)
+    scorers = ScorerSet(asr=SilentAsr(), sim_wavlm=wavlm, sim_ecapa=ecapa, utmos=utmos)
+
+    metrics, rows = score_systems(
+        items,
+        scorers,
+        lang="pa",
+        whisper_code="pa",
+        systems=("base",),
+        audio_root=audio_root,
+        anchor=sine(220.0, 1.0, sample_rate=16000),
+    )
+
+    assert len(rows) == 2
+    by_id = {row.utt_id: row for row in rows}
+    short = by_id["utt_000"]
+    assert short.duration_s == pytest.approx(0.3, abs=1e-3)
+    assert short.short_output is True
+    assert short.sim_wavlm == pytest.approx(0.81)
+    assert short.sim_ecapa == pytest.approx(0.42)
+    assert short.utmos == pytest.approx(2.75)
+    assert short.scorer_error is None
+
+    empty = by_id["utt_001"]
+    assert empty.duration_s == 0.0
+    assert empty.short_output is True
+    assert empty.sim_wavlm is None
+    assert empty.sim_ecapa is None
+    assert empty.utmos is None
+    assert empty.scorer_error is None
+    assert empty.cer == pytest.approx(1.0)
+    assert empty.wer == pytest.approx(1.0)
+
+    assert metrics["base"].sim_wavlm == pytest.approx(0.81)
+    assert metrics["base"].sim_ecapa == pytest.approx(0.42)
+    assert metrics["base"].utmos == pytest.approx(2.75)
+    assert wavlm.calls == 1
+    assert ecapa.calls == 1
+    assert utmos.calls == 1
+
+
+def test_one_scorer_failure_is_recorded_and_the_language_finishes(tmp_path: Path) -> None:
+    items = make_items(tmp_path, 20)
+    durations = [1.0 + index * 0.01 for index in range(len(items))]
+    audio_root = tmp_path / "audio"
+    write_outputs(audio_root, items, durations)
+    wavlm = LengthFailingSimilarity({int(round(durations[0] * 16000))})
+    scorers = ScorerSet(asr=SilentAsr(), sim_wavlm=wavlm, sim_ecapa=FakeSpeakerSimilarity(0.42))
+
+    metrics, rows = score_systems(
+        items,
+        scorers,
+        lang="pa",
+        whisper_code="pa",
+        systems=("base",),
+        audio_root=audio_root,
+        anchor=sine(220.0, 1.0, sample_rate=16000),
+    )
+
+    assert len(rows) == len(items)
+    assert len(wavlm.calls) == len(items)
+    failed = [row for row in rows if row.scorer_error is not None]
+    assert len(failed) == 1
+    assert failed[0].utt_id == items[0].utt_id
+    assert failed[0].sim_wavlm is None
+    assert failed[0].scorer_error is not None
+    assert "sim_wavlm: RuntimeError: boom" in failed[0].scorer_error
+    assert failed[0].cer == pytest.approx(1.0)
+    assert metrics["base"].sim_wavlm == pytest.approx(0.5)
+    assert metrics["base"].sim_ecapa == pytest.approx(0.42)
+
+
+def test_scorer_failure_above_five_percent_fails_the_run(tmp_path: Path) -> None:
+    items = make_items(tmp_path, 20)
+    durations = [1.0 + index * 0.01 for index in range(len(items))]
+    audio_root = tmp_path / "audio"
+    write_outputs(audio_root, items, durations)
+    fail_lengths = {int(round(durations[0] * 16000)), int(round(durations[1] * 16000))}
+    scorers = ScorerSet(asr=SilentAsr(), sim_wavlm=LengthFailingSimilarity(fail_lengths))
+
+    with pytest.raises(ValueError, match="exceed the 5% limit for pa"):
+        score_systems(
+            items,
+            scorers,
+            lang="pa",
+            whisper_code="pa",
+            systems=("base",),
+            audio_root=audio_root,
+            anchor=sine(220.0, 1.0, sample_rate=16000),
+        )

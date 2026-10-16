@@ -2,7 +2,9 @@
 
 The predictor was trained on English speech, so every reported number is a
 relative base-vs-fine-tuned proxy with that caveat attached, never an absolute
-MOS. The model loads lazily on the first `score` call.
+MOS. The model loads lazily on the first `score` call. Clips shorter than
+`MIN_SCORER_S` are zero-padded at the end first, exactly like the speaker
+scorers, so degenerate base-model outputs stay scorable.
 """
 
 from __future__ import annotations
@@ -12,7 +14,7 @@ from typing import Any, Protocol
 import numpy as np
 import torch
 
-from polyglot_tts.eval.speaker import SCORER_SAMPLE_RATE, require_16k
+from polyglot_tts.eval.speaker import SCORER_SAMPLE_RATE, pad_for_scoring
 from polyglot_tts.types import Audio
 
 UTMOS_HUB_REPO = "tarepan/SpeechMOS:v1.2.0"
@@ -44,9 +46,9 @@ class UtmosScorer:
         return self._model
 
     def score(self, audio: Audio) -> float:
-        require_16k(audio)
+        padded = pad_for_scoring(audio)
         model = self._ensure_model()
-        wav = np.ascontiguousarray(audio.samples, dtype=np.float32)
+        wav = np.ascontiguousarray(padded.samples, dtype=np.float32)
         tensor = torch.from_numpy(wav).unsqueeze(0).to(self.device)
         with torch.no_grad():
             value = model(tensor, SCORER_SAMPLE_RATE)

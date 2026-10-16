@@ -3,15 +3,20 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import numpy as np
 import pytest
+import torch
 
 from polyglot_tts.errors import SampleRateError
 from polyglot_tts.eval.speaker import (
+    MIN_SCORER_S,
     SCORER_SAMPLE_RATE,
     EcapaSimilarity,
     WavLMSimilarity,
+    pad_for_scoring,
     to_16k,
 )
 from polyglot_tts.eval.utmos import UtmosScorer
@@ -21,6 +26,7 @@ from tests.fixtures.synth import sine
 FIXTURE_RATE = 24000
 TONE_HZ = 1000.0
 TOLERANCE_HZ = 5.0
+PAD_SAMPLES = int(MIN_SCORER_S * SCORER_SAMPLE_RATE)
 
 
 def peak_frequency(audio: Audio) -> float:
@@ -91,6 +97,110 @@ def test_zero_embedding_is_rejected() -> None:
 
     with pytest.raises(ValueError):
         cosine_similarity(np.zeros(4, dtype=np.float32), np.ones(4, dtype=np.float32))
+
+
+def test_pad_for_scoring_pads_at_the_end_and_keeps_content() -> None:
+    short = sine(TONE_HZ, 0.25, sample_rate=SCORER_SAMPLE_RATE)
+    padded = pad_for_scoring(short)
+
+    assert padded.duration_s == pytest.approx(MIN_SCORER_S)
+    assert len(padded.samples) == PAD_SAMPLES
+    assert np.array_equal(padded.samples[: len(short.samples)], short.samples)
+    assert np.all(padded.samples[len(short.samples) :] == 0.0)
+    assert padded.sample_rate == SCORER_SAMPLE_RATE
+
+    long = sine(TONE_HZ, 2.0, sample_rate=SCORER_SAMPLE_RATE)
+    assert pad_for_scoring(long) is long
+
+    empty = Audio(samples=np.zeros(0, dtype=np.float32), sample_rate=SCORER_SAMPLE_RATE)
+    padded_empty = pad_for_scoring(empty)
+    assert len(padded_empty.samples) == PAD_SAMPLES
+    assert np.all(padded_empty.samples == 0.0)
+
+    with pytest.raises(SampleRateError):
+        pad_for_scoring(sine(TONE_HZ, 0.3, sample_rate=FIXTURE_RATE))
+
+
+def clip_of(seconds: float) -> Audio:
+    if seconds <= 0.0:
+        return Audio(samples=np.zeros(0, dtype=np.float32), sample_rate=SCORER_SAMPLE_RATE)
+    return sine(TONE_HZ, seconds, sample_rate=SCORER_SAMPLE_RATE)
+
+
+class RecordingFeatureExtractor:
+    """Stands in for `AutoFeatureExtractor`; records the sample count it sees."""
+
+    def __init__(self, seen: list[int]) -> None:
+        self.seen = seen
+
+    def __call__(self, samples: Any, sampling_rate: int, return_tensors: str) -> dict[str, Any]:
+        array = np.asarray(samples, dtype=np.float32)
+        self.seen.append(len(array))
+        return {"input_values": torch.from_numpy(array).unsqueeze(0)}
+
+
+class FakeXVectorHead:
+    def __call__(self, **inputs: Any) -> SimpleNamespace:
+        return SimpleNamespace(embeddings=torch.tensor([[1.0, 0.0]]))
+
+
+class RecordingEcapaClassifier:
+    """Stands in for the SpeechBrain classifier; records the sample count."""
+
+    def __init__(self, seen: list[int]) -> None:
+        self.seen = seen
+
+    def encode_batch(self, wav: Any) -> Any:
+        self.seen.append(int(wav.shape[-1]))
+        return torch.tensor([[[1.0, 0.0]]])
+
+
+class RecordingUtmosModel:
+    def __init__(self, seen: list[int]) -> None:
+        self.seen = seen
+
+    def __call__(self, tensor: Any, sample_rate: int) -> Any:
+        self.seen.append(int(tensor.shape[-1]))
+        return torch.tensor([3.0])
+
+
+@pytest.mark.parametrize("kind", ["wavlm", "ecapa", "utmos"])
+def test_short_and_empty_clips_are_padded_before_the_model(
+    kind: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """0.05 s, 0.3 s and empty clips reach every scorer at MIN_SCORER_S."""
+    seen: list[int] = []
+    anchor = sine(TONE_HZ, 2.0, sample_rate=SCORER_SAMPLE_RATE)
+
+    def run(audio: Audio) -> float:
+        if kind == "wavlm":
+            return WavLMSimilarity().similarity(audio, anchor)
+        if kind == "ecapa":
+            return EcapaSimilarity().similarity(audio, anchor)
+        return UtmosScorer().score(audio)
+
+    if kind == "wavlm":
+        monkeypatch.setattr(
+            WavLMSimilarity,
+            "_ensure_model",
+            lambda self: (FakeXVectorHead(), RecordingFeatureExtractor(seen)),
+        )
+    elif kind == "ecapa":
+        classifier = RecordingEcapaClassifier(seen)
+        monkeypatch.setattr(EcapaSimilarity, "_ensure_model", lambda self: classifier)
+    else:
+        utmos_model = RecordingUtmosModel(seen)
+        monkeypatch.setattr(UtmosScorer, "_ensure_model", lambda self: utmos_model)
+
+    for seconds in (0.05, 0.3, 0.0):
+        seen.clear()
+        run(clip_of(seconds))
+        assert seen, (kind, seconds)
+        assert seen[0] == PAD_SAMPLES, (kind, seconds, seen)
+
+    seen.clear()
+    run(sine(TONE_HZ, 2.0, sample_rate=SCORER_SAMPLE_RATE))
+    assert seen[0] == 2 * SCORER_SAMPLE_RATE, (kind, seen)
 
 
 @pytest.mark.model

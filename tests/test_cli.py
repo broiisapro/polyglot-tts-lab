@@ -10,6 +10,7 @@ its required options) and must exit 2 printing ``not implemented``.
 from __future__ import annotations
 
 import inspect
+import re
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,6 +26,13 @@ from polyglot_tts.cli_common import not_implemented
 from polyglot_tts.serve import cli as serve_cli
 
 runner = CliRunner()
+
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _plain(output: str) -> str:
+    """Help text without ANSI styling; Rich styles the first dash separately."""
+    return _ANSI.sub("", output)
 
 
 @dataclass(frozen=True)
@@ -119,7 +127,7 @@ def test_root_help_lists_every_group_and_command() -> None:
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
     for name in _root_names():
-        assert name in result.output
+        assert name in _plain(result.output)
 
 
 def test_every_group_help_lists_its_commands() -> None:
@@ -131,7 +139,7 @@ def test_every_group_help_lists_its_commands() -> None:
         for command in group.typer_instance.registered_commands:
             assert command.callback is not None
             name = command.name or get_command_name(command.callback.__name__)
-            assert name in result.output
+            assert name in _plain(result.output)
 
 
 @pytest.mark.parametrize("command", REGISTERED, ids=[command.id for command in REGISTERED])
@@ -220,8 +228,8 @@ def test_bench_passes_the_url_and_texts_through(
 def test_server_commands_document_the_client_options() -> None:
     say = runner.invoke(app, ["say", "--help"])
     assert say.exit_code == 0
-    assert "--url" in say.output
+    assert "--url" in _plain(say.output)
     bench = runner.invoke(app, ["bench", "--help"])
     assert bench.exit_code == 0
-    assert "--url" in bench.output
-    assert "--texts" in bench.output
+    assert "--url" in _plain(bench.output)
+    assert "--texts" in _plain(bench.output)

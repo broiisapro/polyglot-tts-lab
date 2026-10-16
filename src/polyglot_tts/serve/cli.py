@@ -121,8 +121,8 @@ def say(
 ) -> None:
     """CLI client for the running server; delegated to by `ptl say`.
 
-    The URL is a Python-level parameter defaulting to ``ws://127.0.0.1:8000``
-    because the frozen root CLI exposes no ``--url`` option.
+    The URL defaults to ``ws://127.0.0.1:8000``, the same value the root CLI
+    passes for its ``--url`` option.
     """
     if system not in ("base", "ft"):
         raise typer.BadParameter(f"--system must be base or ft, got {system!r}")
@@ -146,15 +146,15 @@ def bench(
 ) -> None:
     """Concurrent WebSocket benchmark; delegated to by `ptl bench`.
 
-    The benchmark sentences default to ``bench/texts.jsonl`` (or the bundled
-    fixture), and the output path falls back to ``results/bench/<chip-slug>.json``
-    when the frozen root CLI passes its hard-coded placeholder.
+    The requested sentences default to ``bench/texts.jsonl`` (or the bundled
+    fixture when that file is missing), and the output path falls back to
+    ``results/bench/<chip-slug>.json`` when the documented default is passed.
     """
     if system not in ("base", "ft"):
         raise typer.BadParameter(f"--system must be base or ft, got {system!r}")
     levels = _parse_concurrency(concurrency)
     try:
-        bench_texts = bench_mod.load_texts(texts)
+        bench_texts = bench_mod.load_texts(_resolved_texts(texts))
         report = asyncio.run(
             bench_mod.run_bench(
                 url=url,
@@ -191,12 +191,19 @@ def _parse_concurrency(value: str) -> list[int]:
 
 
 _DEFAULT_OUT = Path("results/bench/apple-m5.json")
+_DEFAULT_TEXTS = Path("bench/texts.jsonl")
 
 
 def _resolved_out(out: Path | None) -> Path:
     if out is None or out == _DEFAULT_OUT:
         return bench_mod.default_output_path()
     return out
+
+
+def _resolved_texts(texts: Path | None) -> Path:
+    if texts is None or texts == _DEFAULT_TEXTS:
+        return bench_mod.default_texts_path()
+    return texts
 
 
 _CLIENT_FAILURES = (

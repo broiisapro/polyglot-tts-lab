@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import random
+import shutil
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -16,6 +18,8 @@ CHECKPOINTS_DIR = "checkpoints"
 STATE_FILE = "state.pt"
 ROWS_FILE = "text_rows.safetensors"
 LORA_DIR = "lora"
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -74,13 +78,25 @@ def latest_checkpoint(run_dir: str | Path) -> CheckpointInfo | None:
 
 
 def prune_checkpoints(run_dir: str | Path, keep: int = 2) -> None:
-    """Delete all but the newest `keep` checkpoints."""
-    checkpoints = list_checkpoints(run_dir)
-    for info in checkpoints[:-keep] if keep > 0 else checkpoints:
-        for child in sorted(info.path.rglob("*"), reverse=True):
-            if child.is_file():
-                child.unlink()
-        info.path.rmdir()
+    """Delete old `step_*` directories, including half-written ones.
+
+    Only directories directly under the run's `checkpoints/` are touched, and
+    only when their name starts with `step_`; the adapter directory and
+    anything else in the run stay in place. A failed removal is logged and
+    skipped so a locked or damaged directory cannot abort training.
+    """
+    root = Path(run_dir) / CHECKPOINTS_DIR
+    if not root.is_dir():
+        return
+    valid = list_checkpoints(run_dir)
+    retained = {info.path for info in (valid[-keep:] if keep > 0 else [])}
+    for path in sorted(root.glob("step_*")):
+        if not path.is_dir() or path in retained:
+            continue
+        try:
+            shutil.rmtree(path)
+        except OSError as exc:
+            logger.warning("could not prune checkpoint %s: %s", path, exc)
 
 
 def _restore_last_lr(optimizer: torch.optim.Optimizer, scheduler: Any) -> None:

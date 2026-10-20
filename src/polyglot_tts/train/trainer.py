@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import math
 import random
 import time
@@ -43,6 +44,12 @@ IGNORE_INDEX = -100
 GRAD_CLIP = 1.0
 VALIDATION_WAVS = 5
 WARMUP_CAP = 100
+# Clear the MPS allocator cache before the driver total approaches the 14 GB
+# budget this training setup is measured against, leaving room for one step's
+# growth. `empty_cache_every` is the routine cadence; this is a hard ceiling.
+MPS_DRIVER_CACHE_LIMIT_GB = 12.0
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -237,6 +244,7 @@ class Trainer:
         self._frozen_head = model.row_table.head_param.detach()[
             : model.row_table.old_vocab_size
         ].clone()
+        self._shapes: set[tuple[int, int, int]] = set()
         if config.gradient_checkpointing:
             model.backbone.gradient_checkpointing_enable()
             model.backbone.config.use_cache = False
@@ -253,6 +261,13 @@ class Trainer:
         """Live MPS allocation in GB (0.0 when MPS is unavailable)."""
         if torch.backends.mps.is_available():
             return torch.mps.current_allocated_memory() / 1e9
+        return 0.0
+
+    @staticmethod
+    def _mps_driver_gb() -> float:
+        """Total MPS driver allocation in GB (0.0 when MPS is unavailable)."""
+        if torch.backends.mps.is_available():
+            return torch.mps.driver_allocated_memory() / 1e9
         return 0.0
 
     @staticmethod
@@ -281,9 +296,38 @@ class Trainer:
 
     def _make_batch(self, samples: list[PrecomputedSample]) -> TextSpeechBatch:
         text_ids = [self._encode_text(sample.text) for sample in samples]
-        return collate(
-            samples, text_ids, start_speech_token=self.model.t3.hp.start_speech_token
-        ).to(self.model.device)
+        batch = collate(
+            samples,
+            text_ids,
+            start_speech_token=self.model.t3.hp.start_speech_token,
+            pad_multiple_text=self.config.pad_multiple_text,
+            pad_multiple_speech=self.config.pad_multiple_speech,
+        )
+        shape = (
+            batch.text_tokens.size(0),
+            batch.text_tokens.size(1),
+            batch.speech_tokens.size(1),
+        )
+        if shape not in self._shapes:
+            # A new shape makes the allocator compile and cache new Metal
+            # buffers. Release the previous shapes' cached blocks before
+            # allocating this one, so the driver total does not accumulate
+            # every shape that the run has ever seen.
+            self._empty_cache()
+            self._shapes.add(shape)
+        return batch.to(self.model.device)
+
+    def _sample_lengths(self, samples: list[PrecomputedSample]) -> list[int]:
+        """Scored-token length per sample, used for bucketing and the budget."""
+        return [
+            len(self._encode_text(sample.text)) + 1 + len(sample.speech_tokens)
+            for sample in samples
+        ]
+
+    @property
+    def distinct_shapes(self) -> int:
+        """How many distinct (batch, text width, speech width) shapes this run built."""
+        return len(self._shapes)
 
     def _make_cond(self, samples: list[PrecomputedSample]) -> Any:
         from chatterbox.models.t3.modules.cond_enc import T3Cond
@@ -337,16 +381,28 @@ class Trainer:
         return emb_ok and head_ok
 
     def validate(self, val_samples: list[PrecomputedSample]) -> float:
-        """Mean speech-token cross-entropy on the validation samples."""
+        """Mean speech-token cross-entropy on the validation samples.
+
+        Validation uses the same padded shape buckets and token budget as
+        training, so it does not build a fresh set of Metal kernels for every
+        clip length.
+        """
         if not val_samples:
             return float("nan")
         self.model.t3.eval()
+        self._empty_cache()
         total = 0.0
         count = 0
-        batch_size = max(1, self.config.batch_size)
+        batches = bucketed_batches(
+            self._sample_lengths(val_samples),
+            max(1, self.config.batch_size),
+            self.config.max_tokens_per_batch,
+            self.config.seed,
+            epoch=0,
+        )
         with torch.inference_mode():
-            for start in range(0, len(val_samples), batch_size):
-                chunk = val_samples[start : start + batch_size]
+            for indices in batches:
+                chunk = [val_samples[index] for index in indices]
                 loss_speech, _ = self._forward(chunk)
                 total += float(loss_speech.item()) * len(chunk)
                 count += len(chunk)
@@ -359,28 +415,48 @@ class Trainer:
             return
         target = self.run_dir / "val_audio" / f"step_{step:08d}"
         target.mkdir(parents=True, exist_ok=True)
+        # Upstream `T3.inference` installs an alignment analyzer that leaves
+        # forward hooks on the backbone and switches it to eager attention with
+        # `output_attentions=True`. Left in place, every later training step
+        # would build full attention matrices, blowing up memory and step time,
+        # so snapshot the hooks and config and restore them afterwards.
+        tfmr = self.model.t3.tfmr
+        attention_layers = [layer.self_attn for layer in tfmr.layers]
+        hooks_before = {id(layer): set(layer._forward_hooks) for layer in attention_layers}
+        output_attentions = bool(getattr(tfmr.config, "output_attentions", False))
+        attn_implementation = getattr(tfmr.config, "_attn_implementation", None)
         self.model.t3.eval()
-        with torch.inference_mode():
-            for index, sample in enumerate(samples[:VALIDATION_WAVS]):
-                text_tokens = generate.text_tokens_for_inference(
-                    self.model.raw_tokenizer,
-                    sample.text,
-                    self.model.language,
-                    self.model.t3.hp.start_text_token,
-                    self.model.t3.hp.stop_text_token,
-                )
-                cond = self._make_cond([sample])
-                tokens = generate.generate_speech_tokens(
-                    self.model.t3,
-                    text_tokens,
-                    cond,
-                    seed=self.config.seed,
-                    greedy=True,
-                )
-                wav = generate.vocode_speech_tokens(self.model.s3gen, tokens, self.model.conds.gen)
-                save_wav(Audio(samples=wav, sample_rate=24000), target / f"{index:02d}.wav")
-        self.model.t3.train()
-        self._empty_cache()
+        try:
+            with torch.inference_mode():
+                for index, sample in enumerate(samples[:VALIDATION_WAVS]):
+                    text_tokens = generate.text_tokens_for_inference(
+                        self.model.raw_tokenizer,
+                        sample.text,
+                        self.model.language,
+                        self.model.t3.hp.start_text_token,
+                        self.model.t3.hp.stop_text_token,
+                    )
+                    cond = self._make_cond([sample])
+                    tokens = generate.generate_speech_tokens(
+                        self.model.t3,
+                        text_tokens,
+                        cond,
+                        seed=self.config.seed,
+                        greedy=True,
+                    )
+                    wav = generate.vocode_speech_tokens(
+                        self.model.s3gen, tokens, self.model.conds.gen
+                    )
+                    save_wav(Audio(samples=wav, sample_rate=24000), target / f"{index:02d}.wav")
+        finally:
+            for layer in attention_layers:
+                for hook_id in set(layer._forward_hooks) - hooks_before[id(layer)]:
+                    layer._forward_hooks.pop(hook_id, None)
+            tfmr.config.output_attentions = output_attentions
+            if attn_implementation is not None:
+                tfmr.config._attn_implementation = attn_implementation
+            self.model.t3.train()
+            self._empty_cache()
 
     def _save_adapter(self, step: int, val_loss: float | None) -> Path:
         if self.adapter_dir is None:
@@ -431,10 +507,7 @@ class Trainer:
         ckpt_every = ckpt_every if ckpt_every is not None else self.config.ckpt_every
         eval_every = eval_every if eval_every is not None else self.config.eval_every
         grad_accum = max(1, self.config.grad_accum)
-        sample_lens = [
-            len(self._encode_text(sample.text)) + 1 + len(sample.speech_tokens)
-            for sample in train_samples
-        ]
+        sample_lens = self._sample_lengths(train_samples)
         plan = batch_plan(
             sample_lens,
             self.config.batch_size,
@@ -491,15 +564,18 @@ class Trainer:
             text_value = 0.0
             tokens = 0
             allocated_gb = self._mps_allocated_gb()
+            driver_gb = self._mps_driver_gb()
             for micro in range(grad_accum):
                 indices = plan[step * grad_accum + micro]
                 samples = [train_samples[index] for index in indices]
                 tokens += sum(sample_lens[index] for index in indices)
                 loss_speech, loss_text = self._forward(samples)
                 allocated_gb = max(allocated_gb, self._mps_allocated_gb())
+                driver_gb = max(driver_gb, self._mps_driver_gb())
                 loss = (loss_speech + self.config.loss.text * loss_text) / grad_accum
                 loss.backward()  # type: ignore[no-untyped-call]
                 allocated_gb = max(allocated_gb, self._mps_allocated_gb())
+                driver_gb = max(driver_gb, self._mps_driver_gb())
                 loss_value += float(loss.item())
                 speech_value += float(loss_speech.item()) / grad_accum
                 text_value += float(loss_text.item()) / grad_accum
@@ -514,6 +590,7 @@ class Trainer:
             self.optimizer.step()
             self.scheduler.step()
             allocated_gb = max(allocated_gb, self._mps_allocated_gb())
+            driver_gb = max(driver_gb, self._mps_driver_gb())
             losses.append(loss_value)
             step_s = time.perf_counter() - step_started
             self._log(
@@ -524,6 +601,8 @@ class Trainer:
                     "loss_text": text_value,
                     "tokens": tokens,
                     "mps_allocated_gb": allocated_gb,
+                    "mps_driver_gb": driver_gb,
+                    "distinct_shapes": len(self._shapes),
                     "step_s": step_s,
                     "elapsed_s": step_s,
                     "lr": float(self.scheduler.get_last_lr()[0]),
@@ -531,6 +610,10 @@ class Trainer:
                 }
             )
             done = step + 1
+            if self.config.empty_cache_every > 0 and done % self.config.empty_cache_every == 0:
+                self._empty_cache()
+            elif self._mps_driver_gb() > MPS_DRIVER_CACHE_LIMIT_GB:
+                self._empty_cache()
             if eval_every > 0 and val_samples and (done % eval_every == 0 or done == step_limit):
                 val_loss = self.validate(val_samples)
                 if best_val is None or val_loss < best_val:
@@ -565,6 +648,7 @@ class Trainer:
             adapter_dir = self._save_adapter(step_limit, best_val)
         self.model.t3.eval()
         self._empty_cache()
+        logger.info("run %s: %d distinct padded shapes", self.model.language, len(self._shapes))
         return TrainSummary(
             lang=self.model.language,
             run_dir=self.run_dir,

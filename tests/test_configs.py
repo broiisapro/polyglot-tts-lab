@@ -144,6 +144,9 @@ def test_train_base_config_holds_the_placeholders() -> None:
     assert config.batch_size == 8
     assert config.grad_accum == 1
     assert config.max_tokens_per_batch == 4500
+    assert config.pad_multiple_text == 32
+    assert config.pad_multiple_speech == 64
+    assert config.empty_cache_every == 50
     assert config.gradient_checkpointing is True
     assert config.max_steps == 3000
     assert config.ckpt_every == 250

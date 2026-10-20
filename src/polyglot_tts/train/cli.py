@@ -147,6 +147,7 @@ def train(
         f"train {lang}: best_val_loss={result.best_val_loss} adapter={result.adapter_dir} "
         f"elapsed_s={result.elapsed_s:.1f}"
     )
+    typer.echo(f"train {lang}: distinct_shapes={trainer.distinct_shapes}")
 
 
 def smoke() -> None:

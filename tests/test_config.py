@@ -124,6 +124,9 @@ def test_train_config_extends_base(tmp_path: Path) -> None:
     assert config.batch_size == 8
     assert config.grad_accum == 1
     assert config.max_tokens_per_batch == 4500
+    assert config.pad_multiple_text == 32
+    assert config.pad_multiple_speech == 64
+    assert config.empty_cache_every == 50
     assert config.gradient_checkpointing is True
     assert config.lora.r == 32
     assert config.lora.targets == ["q_proj", "o_proj"]

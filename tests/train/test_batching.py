@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
@@ -197,6 +198,38 @@ def test_empty_cache_runs_on_cadence_and_around_validation(
     # One new-shape clear, two step-cadence calls, before/after each of the two
     # validations, and once at the end of the run.
     assert len(calls) == 8
+
+
+class FakeS3Gen:
+    device = "cpu"
+
+    def inference(
+        self, speech_tokens: torch.Tensor, ref_dict: Any = None
+    ) -> tuple[torch.Tensor, None]:
+        del speech_tokens, ref_dict
+        return torch.zeros(1, 240, dtype=torch.float32), None
+
+
+def test_validation_wavs_restore_the_training_attention_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = build_tiny_trainable(tmp_path / "assets")
+    trainer = Trainer(model, make_config(), tmp_path / "run", adapter_dir=None)
+    trainer.model.s3gen = FakeS3Gen()
+    trainer.model.conds = SimpleNamespace(gen={})
+    from polyglot_tts.model import generate
+
+    monkeypatch.setattr(generate, "MAX_NEW_TOKENS", 5)
+    tfmr = model.backbone
+    assert tfmr.config.output_attentions is False
+    assert tfmr.config._attn_implementation == "sdpa"
+    hooks_before = [len(layer.self_attn._forward_hooks) for layer in tfmr.layers]
+
+    trainer._write_validation_wavs(1, make_samples(1, seed=1))
+
+    assert tfmr.config.output_attentions is False
+    assert tfmr.config._attn_implementation == "sdpa"
+    assert [len(layer.self_attn._forward_hooks) for layer in tfmr.layers] == hooks_before
 
 
 def test_driver_memory_ceiling_clears_the_cache(

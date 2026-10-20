@@ -415,28 +415,48 @@ class Trainer:
             return
         target = self.run_dir / "val_audio" / f"step_{step:08d}"
         target.mkdir(parents=True, exist_ok=True)
+        # Upstream `T3.inference` installs an alignment analyzer that leaves
+        # forward hooks on the backbone and switches it to eager attention with
+        # `output_attentions=True`. Left in place, every later training step
+        # would build full attention matrices, blowing up memory and step time,
+        # so snapshot the hooks and config and restore them afterwards.
+        tfmr = self.model.t3.tfmr
+        attention_layers = [layer.self_attn for layer in tfmr.layers]
+        hooks_before = {id(layer): set(layer._forward_hooks) for layer in attention_layers}
+        output_attentions = bool(getattr(tfmr.config, "output_attentions", False))
+        attn_implementation = getattr(tfmr.config, "_attn_implementation", None)
         self.model.t3.eval()
-        with torch.inference_mode():
-            for index, sample in enumerate(samples[:VALIDATION_WAVS]):
-                text_tokens = generate.text_tokens_for_inference(
-                    self.model.raw_tokenizer,
-                    sample.text,
-                    self.model.language,
-                    self.model.t3.hp.start_text_token,
-                    self.model.t3.hp.stop_text_token,
-                )
-                cond = self._make_cond([sample])
-                tokens = generate.generate_speech_tokens(
-                    self.model.t3,
-                    text_tokens,
-                    cond,
-                    seed=self.config.seed,
-                    greedy=True,
-                )
-                wav = generate.vocode_speech_tokens(self.model.s3gen, tokens, self.model.conds.gen)
-                save_wav(Audio(samples=wav, sample_rate=24000), target / f"{index:02d}.wav")
-        self.model.t3.train()
-        self._empty_cache()
+        try:
+            with torch.inference_mode():
+                for index, sample in enumerate(samples[:VALIDATION_WAVS]):
+                    text_tokens = generate.text_tokens_for_inference(
+                        self.model.raw_tokenizer,
+                        sample.text,
+                        self.model.language,
+                        self.model.t3.hp.start_text_token,
+                        self.model.t3.hp.stop_text_token,
+                    )
+                    cond = self._make_cond([sample])
+                    tokens = generate.generate_speech_tokens(
+                        self.model.t3,
+                        text_tokens,
+                        cond,
+                        seed=self.config.seed,
+                        greedy=True,
+                    )
+                    wav = generate.vocode_speech_tokens(
+                        self.model.s3gen, tokens, self.model.conds.gen
+                    )
+                    save_wav(Audio(samples=wav, sample_rate=24000), target / f"{index:02d}.wav")
+        finally:
+            for layer in attention_layers:
+                for hook_id in set(layer._forward_hooks) - hooks_before[id(layer)]:
+                    layer._forward_hooks.pop(hook_id, None)
+            tfmr.config.output_attentions = output_attentions
+            if attn_implementation is not None:
+                tfmr.config._attn_implementation = attn_implementation
+            self.model.t3.train()
+            self._empty_cache()
 
     def _save_adapter(self, step: int, val_loss: float | None) -> Path:
         if self.adapter_dir is None:

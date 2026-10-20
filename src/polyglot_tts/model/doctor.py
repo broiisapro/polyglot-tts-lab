@@ -113,12 +113,17 @@ def _hf_files_cached(repo: str, filenames: Sequence[str], revision: str) -> bool
     return all(_hf_file_cached(repo, filename, revision) for filename in filenames)
 
 
-def utmos_cached(torch_home: Path | None = None) -> bool:
-    """Whether the UTMOS hub tag and its checkpoint are already cached."""
-    home = Path(torch_home) if torch_home is not None else Path(torch.hub.get_dir())
+def utmos_cached(hub_dir: Path | None = None) -> bool:
+    """Whether the UTMOS hub tag and its checkpoint are already cached.
+
+    `torch.hub.get_dir()` already points at the hub directory (for example
+    `~/.cache/torch/hub`), so the tag directory and `checkpoints/` live
+    directly under it.
+    """
+    home = Path(hub_dir) if hub_dir is not None else Path(torch.hub.get_dir())
     owner, _, name = DEFAULT_UTMOS_HUB_TAG.partition("/")
-    repo_dir = home / "hub" / f"{owner}_{name.replace(':', '_')}"
-    checkpoint = home / "hub" / "checkpoints" / UTMOS_CHECKPOINT
+    repo_dir = home / f"{owner}_{name.replace(':', '_')}"
+    checkpoint = home / "checkpoints" / UTMOS_CHECKPOINT
     return repo_dir.is_dir() or checkpoint.is_file()
 
 
@@ -128,7 +133,7 @@ def build_report(
     run: RunCommand = run_text,
     usage: DiskUsage = shutil.disk_usage,
     cache_dir: str | Path | None = None,
-    torch_home: Path | None = None,
+    hub_dir: Path | None = None,
     devices: list[str] | None = None,
 ) -> DoctorReport:
     """Collect the doctor facts; all machine-dependent probes are injectable."""
@@ -141,7 +146,7 @@ def build_report(
         ),
         "wavlm": _hf_files_cached(DEFAULT_WAVLM_REPO, WAVLM_CACHE_FILES, DEFAULT_WAVLM_REVISION),
         "ecapa": _hf_files_cached(DEFAULT_ECAPA_REPO, ECAPA_CACHE_FILES, DEFAULT_ECAPA_REVISION),
-        "utmos": utmos_cached(torch_home),
+        "utmos": utmos_cached(hub_dir),
     }
     return DoctorReport(
         python=platform.python_version(),

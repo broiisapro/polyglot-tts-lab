@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import torch
 from typer.testing import CliRunner
 
 from polyglot_tts.cli import app
@@ -61,6 +62,27 @@ def test_gpu_cores_handles_missing_command() -> None:
 
 def test_free_disk_gb_uses_disk_usage() -> None:
     assert doctor.free_disk_gb(fake_usage) == 123.5
+
+
+def test_utmos_cached_uses_the_hub_directory(tmp_path: Path) -> None:
+    repo = tmp_path / "tarepan_SpeechMOS_v1.2.0"
+    assert doctor.utmos_cached(tmp_path) is False
+    repo.mkdir()
+    assert doctor.utmos_cached(tmp_path) is True
+
+    checkpoint_home = tmp_path / "checkpoint-home"
+    (checkpoint_home / "checkpoints").mkdir(parents=True)
+    (checkpoint_home / "checkpoints" / doctor.UTMOS_CHECKPOINT).write_bytes(b"")
+    assert doctor.utmos_cached(checkpoint_home) is True
+
+
+def test_utmos_cached_defaults_to_torch_hub_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = tmp_path / "hub"
+    (hub / "tarepan_SpeechMOS_v1.2.0").mkdir(parents=True)
+    monkeypatch.setattr(torch.hub, "get_dir", lambda: str(hub))
+    assert doctor.utmos_cached() is True
 
 
 def test_build_report_collects_every_fact(monkeypatch: pytest.MonkeyPatch) -> None:

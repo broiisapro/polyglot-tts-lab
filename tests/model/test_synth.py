@@ -105,7 +105,7 @@ def save_pa_adapter(tmp_path: Path, plan: tokenizer_ext.ExtensionPlan, assets: P
     )
 
 
-def make_synth(tmp_path: Path) -> tuple[ChatterboxSynth, Any, Any]:
+def make_synth(tmp_path: Path, watermarker: Any | None = None) -> tuple[ChatterboxSynth, Any, Any]:
     assets, plan = make_extension_assets(tmp_path, TEXTS)
     raw = make_base_tokenizer(tmp_path)
     save_pa_adapter(tmp_path, plan, assets)
@@ -120,7 +120,7 @@ def make_synth(tmp_path: Path) -> tuple[ChatterboxSynth, Any, Any]:
         conds=conds,
         device="cpu",
     )
-    watermarker = FakeWatermarker()
+    watermarker = watermarker if watermarker is not None else FakeWatermarker()
     synth = ChatterboxSynth(
         cast(Any, bundle),
         tokenizer_dir=assets,
@@ -219,6 +219,47 @@ def test_stream_covers_the_offline_duration(tmp_path: Path) -> None:
     streamed = np.concatenate(chunks)
     assert abs(len(streamed) - len(offline.audio.samples)) / len(offline.audio.samples) <= 0.02
     assert watermarker.calls == 1 + len(chunks)
+
+
+@pytest.mark.parametrize(("first_chunk_tokens", "chunk_tokens"), [(10, 10), (20, 20), (40, 40)])
+def test_stream_watermarks_tiny_final_tail(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    first_chunk_tokens: int,
+    chunk_tokens: int,
+) -> None:
+    """A 20 ms crossfade tail is watermarked without Perth's padding error."""
+    import perth
+
+    watermarker = perth.PerthImplicitWatermarker()
+    synth, _, _ = make_synth(tmp_path, watermarker)
+
+    def fixed_decode(text_tokens: Any, cond: Any, req: Any) -> Any:
+        yield from range(40)
+
+    monkeypatch.setattr(synth, "_decode_tokens", fixed_decode)
+    req = SynthRequest(text="ਸਤ ਸ੍ਰੀ", language="pa", system="ft", seed=7)
+    chunks = list(
+        synth.stream(req, first_chunk_tokens=first_chunk_tokens, chunk_tokens=chunk_tokens)
+    )
+
+    tail_ms = 1000 * len(chunks[-1]) / 24000
+    assert 1 <= tail_ms <= 40
+    streamed = np.concatenate(chunks)
+    detection = float(watermarker.get_watermark(streamed, sample_rate=24000))
+    assert detection >= 0.9
+
+
+def test_single_tiny_chunk_is_padded_and_trimmed(tmp_path: Path) -> None:
+    """A chunk shorter than the watermark minimum keeps its exact length."""
+    import perth
+
+    synth, _, _ = make_synth(tmp_path, perth.PerthImplicitWatermarker())
+    tiny = np.zeros(240, dtype=np.float32)
+
+    watermarked = synth._watermark(tiny)
+
+    assert len(watermarked) == len(tiny)
 
 
 def test_stream_close_stops_the_producer(tmp_path: Path) -> None:

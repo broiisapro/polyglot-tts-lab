@@ -194,9 +194,34 @@ def test_empty_cache_runs_on_cadence_and_around_validation(
 
     trainer.train(make_samples(2, seed=1), make_samples(2, seed=2), write_wavs=False)
 
-    # Two step-cadence calls, before/after each of the two validations, and once
-    # at the end of the run.
-    assert len(calls) == 7
+    # One new-shape clear, two step-cadence calls, before/after each of the two
+    # validations, and once at the end of the run.
+    assert len(calls) == 8
+
+
+def test_a_new_shape_clears_the_cache_before_allocating(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = build_tiny_trainable(tmp_path / "assets")
+    trainer = Trainer(model, make_config(), tmp_path / "run", adapter_dir=None)
+    calls: list[int] = []
+    monkeypatch.setattr(trainer, "_empty_cache", lambda: calls.append(1))
+    samples = make_samples(2, seed=1)
+    long_sample = PrecomputedSample(
+        utt_id="long",
+        lang=samples[0].lang,
+        text=samples[0].text,
+        speech_tokens=torch.zeros(100, dtype=torch.int64),
+        speaker_emb=samples[0].speaker_emb,
+        cond_prompt_tokens=samples[0].cond_prompt_tokens,
+    )
+
+    trainer._make_batch(samples)
+    assert len(calls) == 1
+    trainer._make_batch(samples)
+    assert len(calls) == 1
+    trainer._make_batch([long_sample])
+    assert len(calls) == 2
 
 
 def test_metrics_report_tokens_memory_and_step_time(tmp_path: Path) -> None:

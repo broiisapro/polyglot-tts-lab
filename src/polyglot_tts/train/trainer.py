@@ -299,13 +299,18 @@ class Trainer:
             pad_multiple_text=self.config.pad_multiple_text,
             pad_multiple_speech=self.config.pad_multiple_speech,
         )
-        self._shapes.add(
-            (
-                batch.text_tokens.size(0),
-                batch.text_tokens.size(1),
-                batch.speech_tokens.size(1),
-            )
+        shape = (
+            batch.text_tokens.size(0),
+            batch.text_tokens.size(1),
+            batch.speech_tokens.size(1),
         )
+        if shape not in self._shapes:
+            # A new shape makes the allocator compile and cache new Metal
+            # buffers. Release the previous shapes' cached blocks before
+            # allocating this one, so the driver total does not accumulate
+            # every shape that the run has ever seen.
+            self._empty_cache()
+            self._shapes.add(shape)
         return batch.to(self.model.device)
 
     def _sample_lengths(self, samples: list[PrecomputedSample]) -> list[int]:

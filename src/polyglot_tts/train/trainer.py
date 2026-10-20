@@ -44,6 +44,10 @@ IGNORE_INDEX = -100
 GRAD_CLIP = 1.0
 VALIDATION_WAVS = 5
 WARMUP_CAP = 100
+# Clear the MPS allocator cache before the driver total approaches the 14 GB
+# budget this training setup is measured against, leaving room for one step's
+# growth. `empty_cache_every` is the routine cadence; this is a hard ceiling.
+MPS_DRIVER_CACHE_LIMIT_GB = 12.0
 
 logger = logging.getLogger(__name__)
 
@@ -587,6 +591,8 @@ class Trainer:
             )
             done = step + 1
             if self.config.empty_cache_every > 0 and done % self.config.empty_cache_every == 0:
+                self._empty_cache()
+            elif self._mps_driver_gb() > MPS_DRIVER_CACHE_LIMIT_GB:
                 self._empty_cache()
             if eval_every > 0 and val_samples and (done % eval_every == 0 or done == step_limit):
                 val_loss = self.validate(val_samples)

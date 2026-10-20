@@ -199,6 +199,22 @@ def test_empty_cache_runs_on_cadence_and_around_validation(
     assert len(calls) == 8
 
 
+def test_driver_memory_ceiling_clears_the_cache(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = build_tiny_trainable(tmp_path / "assets")
+    config = make_config(batch_size=1, max_steps=1, ckpt_every=0, eval_every=0, empty_cache_every=0)
+    trainer = Trainer(model, config, tmp_path / "run", adapter_dir=None)
+    calls: list[int] = []
+    monkeypatch.setattr(trainer, "_empty_cache", lambda: calls.append(1))
+    monkeypatch.setattr(trainer, "_mps_driver_gb", lambda: 13.0)
+
+    trainer.train(make_samples(2, seed=1), [], write_wavs=False)
+
+    # One new-shape clear, one ceiling clear and one final clear.
+    assert len(calls) == 3
+
+
 def test_a_new_shape_clears_the_cache_before_allocating(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

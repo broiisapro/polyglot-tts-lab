@@ -48,6 +48,12 @@ MAX_TEXT_CHARS = 400
 LEFT_CONTEXT_TOKENS = 25
 FADE_MS = 20
 WATERMARK_SAMPLE_RATE = 24000
+# Perth's STFT reflect-pads by n_fft / 2 at its 32 kHz working rate, so a
+# buffer shorter than ~32 ms raises "Padding size should be less than the
+# corresponding input dimension". A quarter second leaves a wide margin for
+# that minimum and for any resampling around it.
+WATERMARK_MIN_SECONDS = 0.25
+WATERMARK_MIN_SAMPLES = int(SAMPLE_RATE * WATERMARK_MIN_SECONDS)
 
 logger = logging.getLogger(__name__)
 
@@ -424,10 +430,24 @@ class ChatterboxSynth:
         return self._text_tokens(req), self._fresh_cond(cond), gen_ref
 
     def _watermark(self, samples: FloatArray) -> FloatArray:
-        if len(samples) == 0:
+        """Watermark one chunk, padding tiny tails for the watermarker.
+
+        Perth cannot process a buffer shorter than roughly 32 ms (its STFT
+        reflect-pads by half the FFT window), and a stream's final crossfade
+        tail is only 20 ms. Buffers below `WATERMARK_MIN_SAMPLES` are
+        zero-padded before watermarking and trimmed back afterwards, so the
+        returned length is the input length while every real sample still
+        carries the watermark.
+        """
+        audio = np.asarray(samples, dtype=np.float32)
+        if len(audio) == 0:
             return np.zeros(0, dtype=np.float32)
-        watermarked = self._watermarker.apply_watermark(samples, sample_rate=WATERMARK_SAMPLE_RATE)
-        return np.asarray(watermarked, dtype=np.float32)
+        padded = audio
+        if len(padded) < WATERMARK_MIN_SAMPLES:
+            padded = np.pad(padded, (0, WATERMARK_MIN_SAMPLES - len(padded)))
+        watermarked = self._watermarker.apply_watermark(padded, sample_rate=WATERMARK_SAMPLE_RATE)
+        result = np.asarray(watermarked, dtype=np.float32)
+        return result[: len(audio)]
 
     def synthesize(self, req: SynthRequest) -> SynthResult:
         """Offline synthesis: one decode, one vocode, one watermark pass."""

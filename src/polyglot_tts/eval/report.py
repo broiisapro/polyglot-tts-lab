@@ -18,6 +18,7 @@ from polyglot_tts.eval.scaling import ScalingPoint, load_scaling_points
 from polyglot_tts.eval.watermark import WatermarkResult
 from polyglot_tts.schemas import BenchReport, EvalSummary, MosResult, SystemMetrics
 
+DEFAULT_MOS_LANGS = ("pa", "ta", "ur")
 README_START = "<!-- results:start -->"
 README_END = "<!-- results:end -->"
 DEFAULT_RESULTS_DIR = Path("results")
@@ -468,10 +469,19 @@ def _readme_table(summaries: dict[str, EvalSummary]) -> list[str]:
 
 
 def render_readme_block(results_dir: str | Path) -> str:
-    """The compact results table and gate line that fills the README block."""
+    """The compact results table, MOS rows/pending line and gate line."""
     results_dir = Path(results_dir)
     summaries = load_summaries(results_dir)
     lines = _readme_table(summaries)
+    lines.append("")
+    mos_results = load_mos_results(results_dir)
+    if mos_results:
+        lines.extend(_mos_table(mos_results))
+        missing_mos = [lang for lang in DEFAULT_MOS_LANGS if lang not in mos_results]
+        if missing_mos:
+            lines.append(f"MOS pending for: {', '.join(missing_mos)}.")
+    else:
+        lines.append("MOS pending")
     lines.append("")
     lines.append(gate_report(results_dir).line())
     return "\n".join(lines) + "\n"
@@ -619,6 +629,8 @@ def render_report(
         UTMOS_CAVEAT,
         "",
     ]
+    if not mos_results:
+        lines.extend(["MOS pending (no `results/mos/<code>.json` files yet).", ""])
     if full_summaries:
         lines.extend(
             [
@@ -645,6 +657,9 @@ def render_report(
         lines.append("No benchmark files found under `results/bench/`.")
     if mos_results:
         lines.extend(["", "## MOS", "", *_mos_table(mos_results)])
+        missing_mos = [lang for lang in DEFAULT_MOS_LANGS if lang not in mos_results]
+        if missing_mos:
+            lines.extend(["", f"MOS pending for: {', '.join(missing_mos)}."])
     if codeswitch_results:
         lines.extend(
             [

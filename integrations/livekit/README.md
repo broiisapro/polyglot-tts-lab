@@ -118,6 +118,62 @@ Connection failures and timeouts raise `APIConnectionError` /
 events (`TTSError`) and retry retryable failures according to the
 `APIConnectOptions` passed to `synthesize()` / `stream()`.
 
+## Example agent
+
+`examples/agent.py` is a minimal local voice agent using the plugin.
+
+### Text-only mode (no LiveKit server)
+
+Streams text through the plugin's `SynthesizeStream` (the same path
+`AgentSession` uses) and writes a 24 kHz mono WAV file:
+
+```bash
+ptl serve --engine fake --host 127.0.0.1 --port 8000   # or `ptl serve`
+
+python integrations/livekit/examples/agent.py --text-only \
+    --url ws://127.0.0.1:8000 --language pa \
+    --text "ਸਤ ਸ੍ਰੀ ਅਕਾਲ।" --out agent.wav
+```
+
+From this repository without installing the package globally:
+
+```bash
+uv run --project integrations/livekit python integrations/livekit/examples/agent.py --text-only --url ws://127.0.0.1:8000
+```
+
+Options: `--url`, `--language`, `--voice`, `--system` (`ft`/`base`), `--seed`,
+`--text` (defaults to a sample sentence for the language), `--out` (default
+`livekit-agent.wav`), `--timeout`.
+
+### Running with a real LiveKit server and an STT/LLM of your choice
+
+The example's `--live` mode runs an `AgentSession` worker through
+`livekit.agents.cli.run_app`. It does **not** add STT or LLM dependencies to
+this package: install the LiveKit provider plugins you want in your own
+environment.
+
+1. Start a LiveKit server (for example `brew install livekit`,
+   `livekit-server --dev`, which uses `devkey` / `secret` on
+   `ws://localhost:7880`) or create a free LiveKit Cloud project.
+2. Install provider plugins for the STT and LLM you want, for example with
+   `uv add livekit-plugins-openai` (and any other provider package) in your
+   application environment, and export their API keys.
+3. Export the LiveKit connection variables:
+   `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`.
+4. Keep the Polyglot TTS server running (`ptl serve` on port 8000).
+5. Start the agent, naming the provider packages:
+
+```bash
+python integrations/livekit/examples/agent.py --live \
+    --stt-provider openai --llm-provider openai \
+    --url ws://127.0.0.1:8000 --language pa
+```
+
+`--stt-provider NAME` imports `livekit.plugins.<NAME>.STT` and
+`--llm-provider NAME` imports `livekit.plugins.<NAME>.LLM`; both are
+constructed with their defaults (environment credentials). Join the room with
+any LiveKit client or the Agents Playground to talk to the agent.
+
 ## Running the tests
 
 The tests start the repository's fake-engine server in-process on an ephemeral

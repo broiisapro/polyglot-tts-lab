@@ -21,7 +21,13 @@ FIXTURE_TEXTS = Path(__file__).resolve().parent / "fixtures" / "texts.jsonl"
 runner = CliRunner()
 
 
-def make_report(levels: dict[int, float], engine: str = "fake") -> BenchReport:
+def make_report(
+    levels: dict[int, float],
+    engine: str = "fake",
+    *,
+    ttfa_p95: dict[int, float] | None = None,
+) -> BenchReport:
+    p95 = ttfa_p95 or {}
     return BenchReport(
         chip="Apple M5",
         memory_gb=32,
@@ -35,7 +41,7 @@ def make_report(levels: dict[int, float], engine: str = "fake") -> BenchReport:
                 concurrency=concurrency,
                 requests=4,
                 errors=0,
-                ttfa_ms=Percentiles(p50=10.0, p95=20.0),
+                ttfa_ms=Percentiles(p50=10.0, p95=p95.get(concurrency, 20.0)),
                 rtf=Percentiles(p50=0.5, p95=0.6),
                 audio_s_per_s=throughput,
             )
@@ -230,13 +236,44 @@ def test_compare_reports_prints_per_level_ratios_and_speedup_verdicts() -> None:
     assert result.passed is True
     text = bench.format_comparison(result)
     assert "concurrency 1: ratio 1.25x" in text
-    assert "SPEEDUP 1.50 PASS" in text
+    assert "SPEEDUP 1.500 PASS" in text
+    assert "P95 TTFA c=4: 20.0 ms vs baseline 20.0 ms PASS" in text
 
     slower = make_report({1: 4.0, 4: 5.0, 16: 7.4})
     result = bench.compare_reports(slower, baseline)
     assert result.speedup == pytest.approx(1.48)
     assert result.passed is False
-    assert "SPEEDUP 1.48 FAIL" in bench.format_comparison(result)
+    assert "SPEEDUP 1.480 FAIL" in bench.format_comparison(result)
+
+
+def test_compare_reports_p95_ttfa_at_c4_verdict() -> None:
+    baseline = make_report({1: 4.0, 4: 5.0, 16: 5.0}, ttfa_p95={1: 10.0, 4: 20.0, 16: 30.0})
+    equal = make_report({1: 5.0, 4: 5.0, 16: 7.5}, ttfa_p95={1: 10.0, 4: 20.0, 16: 30.0})
+    result = bench.compare_reports(equal, baseline)
+    assert result.speedup == pytest.approx(1.5)
+    assert result.ttfa_passed is True
+    assert result.passed is True
+    assert "P95 TTFA c=4: 20.0 ms vs baseline 20.0 ms PASS" in bench.format_comparison(result)
+
+    worse = make_report({1: 5.0, 4: 5.0, 16: 7.5}, ttfa_p95={1: 10.0, 4: 21.0, 16: 30.0})
+    result = bench.compare_reports(worse, baseline)
+    assert result.speedup_passed is True
+    assert result.ttfa_passed is False
+    assert result.passed is False
+    text = bench.format_comparison(result)
+    assert "SPEEDUP 1.500 PASS" in text
+    assert "P95 TTFA c=4: 21.0 ms vs baseline 20.0 ms FAIL" in text
+
+
+def test_compare_reports_requires_a_concurrency_4_level() -> None:
+    with pytest.raises(ValueError, match="concurrency=4"):
+        bench.compare_reports(
+            make_report({1: 4.0, 16: 5.0}), make_report({1: 4.0, 4: 5.0, 16: 5.0})
+        )
+    with pytest.raises(ValueError, match="concurrency=4"):
+        bench.compare_reports(
+            make_report({1: 4.0, 4: 5.0, 16: 5.0}), make_report({1: 4.0, 16: 5.0})
+        )
 
 
 def test_compare_reports_requires_a_concurrency_16_level() -> None:
@@ -251,7 +288,7 @@ def test_bench_cli_compare_prints_ratios_and_verdict(
 ) -> None:
     baseline_out = tmp_path / "baseline.json"
     serve_cli.bench(
-        concurrency="1,16",
+        concurrency="1,4,16",
         requests=16,
         out=baseline_out,
         url=live_server.ws_url,
@@ -261,12 +298,14 @@ def test_bench_cli_compare_prints_ratios_and_verdict(
     for level in payload["levels"]:
         if level["concurrency"] == 16:
             level["audio_s_per_s"] = max(level["audio_s_per_s"] / 100.0, 1e-6)
+        if level["concurrency"] == 4:
+            level["ttfa_ms"]["p95"] = 1e6
     baseline_path = tmp_path / "baseline-scaled.json"
     baseline_path.write_text(json.dumps(payload), encoding="utf-8")
     capsys.readouterr()
 
     serve_cli.bench(
-        concurrency="1,16",
+        concurrency="1,4,16",
         requests=16,
         out=tmp_path / "current.json",
         url=live_server.ws_url,
@@ -275,20 +314,23 @@ def test_bench_cli_compare_prints_ratios_and_verdict(
     )
     captured = capsys.readouterr().out
     assert "concurrency 16: ratio" in captured
+    assert "P95 TTFA c=4:" in captured
     assert "PASS" in captured
 
     for level in payload["levels"]:
         if level["concurrency"] == 16:
             level["audio_s_per_s"] = 1e9
     baseline_path.write_text(json.dumps(payload), encoding="utf-8")
-    serve_cli.bench(
-        concurrency="16",
-        requests=16,
-        out=tmp_path / "slower.json",
-        url=live_server.ws_url,
-        texts=FIXTURE_TEXTS,
-        compare=baseline_path,
-    )
+    with pytest.raises(typer.Exit) as exit_info:
+        serve_cli.bench(
+            concurrency="16",
+            requests=16,
+            out=tmp_path / "slower.json",
+            url=live_server.ws_url,
+            texts=FIXTURE_TEXTS,
+            compare=baseline_path,
+        )
+    assert exit_info.value.exit_code == 1
     captured = capsys.readouterr().out
     assert "SPEEDUP " in captured
     assert "FAIL" in captured

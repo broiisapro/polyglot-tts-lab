@@ -662,8 +662,16 @@ def watermark_study_command(
     )
 
 
-def run_report(*, check: bool, gate: bool, results: Path, readme: Path | None = None) -> int:
+def run_report(
+    *,
+    check: bool,
+    gate: bool,
+    results: Path,
+    readme: Path | None = None,
+    scaling: bool = False,
+) -> int:
     """Render, check or gate the report; returns the process exit code."""
+    scaling_opt: bool | None = True if scaling else None
     try:
         if gate:
             result = gate_report(results)
@@ -675,7 +683,7 @@ def run_report(*, check: bool, gate: bool, results: Path, readme: Path | None = 
             if not path.is_file():
                 typer.echo(f"error: no report at {path}; run `ptl report` first", err=True)
                 return 1
-            if check_report(results):
+            if check_report(results, scaling=scaling_opt):
                 typer.echo("REPORT UP TO DATE")
             else:
                 typer.echo(f"REPORT STALE: {path} differs from the committed results", err=True)
@@ -701,7 +709,7 @@ def run_report(*, check: bool, gate: bool, results: Path, readme: Path | None = 
             new_readme = replace_readme_block(
                 readme.read_text(encoding="utf-8"), render_readme_block(results)
             )
-        path = write_report(results)
+        path = write_report(results, scaling=scaling_opt)
         typer.echo(f"wrote {path}")
         if readme is not None and new_readme is not None:
             readme.write_text(new_readme, encoding="utf-8")
@@ -712,10 +720,21 @@ def run_report(*, check: bool, gate: bool, results: Path, readme: Path | None = 
         return 1
 
 
-def report(check: bool = False, gate: bool = False, readme: Path | None = None) -> None:
+def report(
+    check: bool = False,
+    gate: bool = False,
+    readme: Path | None = None,
+    scaling: bool = False,
+) -> None:
     """Render results/REPORT.md; delegated to by `ptl report`."""
     raise typer.Exit(
-        code=run_report(check=check, gate=gate, results=DEFAULT_RESULTS_DIR, readme=readme)
+        code=run_report(
+            check=check,
+            gate=gate,
+            results=DEFAULT_RESULTS_DIR,
+            readme=readme,
+            scaling=scaling,
+        )
     )
 
 
@@ -733,6 +752,19 @@ def report_command(
         "--readme",
         help="Also write/check the results block between the markers in this README.",
     ),
+    scaling: bool = typer.Option(
+        False,
+        "--scaling",
+        help="Include the CER vs training hours scaling table and curve.",
+    ),
 ) -> None:
     """Render results/REPORT.md for an explicit results directory."""
-    raise typer.Exit(code=run_report(check=check, gate=gate, results=results, readme=readme))
+    raise typer.Exit(
+        code=run_report(
+            check=check,
+            gate=gate,
+            results=results,
+            readme=readme,
+            scaling=scaling,
+        )
+    )

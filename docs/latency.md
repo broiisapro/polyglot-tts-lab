@@ -155,6 +155,36 @@ threshold is `<= -40 dB` (FR-2.6). The CLI prints one line per model and
 Artifact sizes, hashes and the real-weight Core ML vs MPS `ptl bench`
 comparison are recorded by the real-weight benchmark work in `results/bench/`.
 
+### Serving with an exported vocoder
+
+`ptl serve --vocoder torch|coreml|onnx` (and the local server started by
+`ptl bench --engine coreml|onnx`) attaches an exported artifact with
+`attach_exported_vocoder`; `--export-dir` defaults to `artifacts/export` and the
+chosen artifact target lives under `<export-dir>/<target>/`. The wrapper
+replaces `synth.s3gen` and is used by both streaming chunk vocoding and offline
+`synthesize()`:
+
+- For a request it picks the exported model for the speech-token length,
+  preferring `fp16` over `fp32`, checks the conditioning digest recorded in the
+  manifest (so an artifact exported for the default bundled voice does not
+  silently serve a different voice), fills the declared noise inputs
+  (`normal`/`uniform` tensors) and runs Core ML (compute units `ALL`) or
+  onnxruntime (Core ML EP with CPU fallback).
+- Missing artifact, missing runtime package, an unknown token length or a
+  conditioning mismatch logs a warning and falls back to the original torch
+  S3Gen; a missing artifact at startup also makes `/healthz` report
+  `"vocoder": "torch"` (the vocoder actually in use). Per-request shape
+  mismatches log a warning and fall back to torch for that chunk/request.
+- The Python HTTP API, WebSocket handler and `/healthz` are unchanged: the
+  effective vocoder name returned by `attach_exported_vocoder` is what the CLI
+  passes to `run_server`/`create_app`; the local bench server does the same, so
+  a bench run expecting `coreml` refuses a server that fell back to `torch`.
+
+Tests use a deterministic tiny exported vocoder: streamed and offline output
+stay within the -40 dB spectral tolerance of the torch path for both Core ML
+and ONNX, missing artifacts and shape mismatches fall back with warnings, and
+the CLI passes the effective vocoder to the server.
+
 ### ONNX export and the Core ML execution provider
 
 `ptl model export --target onnx --out artifacts/export/` exports the same

@@ -20,6 +20,7 @@ negative when the approximation is close and passes at ``<= -40 dB``.
 
 from __future__ import annotations
 
+import gc
 import importlib
 import json
 import logging
@@ -87,6 +88,10 @@ class ExportableVocoder(torch.nn.Module):
     def make_inputs(self, token_length: int, seed: int = EXPORT_SEED) -> dict[str, torch.Tensor]:
         """Example inputs matching ``input_specs(token_length)``."""
         return generate_inputs(self.input_specs(token_length), seed=seed)
+
+    def manifest_metadata(self) -> dict[str, Any] | None:
+        """Optional metadata recorded in the export manifest (for example conditioning)."""
+        return None
 
 
 class TinyVocoder(ExportableVocoder):
@@ -355,6 +360,7 @@ def export_vocoder(
         ct = _import_coremltools()
     else:
         _import_onnxruntime()
+    metadata = module.manifest_metadata() or {}
     entries: list[dict[str, Any]] = []
     for token_length in lengths:
         specs = module.input_specs(token_length)
@@ -425,6 +431,8 @@ def export_vocoder(
                 compute_units=ct.ComputeUnit.CPU_ONLY,
             )
             mlmodel.save(str(model_path))
+            del mlmodel, traced
+            gc.collect()
             entries.append(
                 {
                     "precision": precision,
@@ -439,6 +447,7 @@ def export_vocoder(
         "target": target,
         "token_lengths": list(lengths),
         "precisions": list(precision_list),
+        "metadata": metadata,
         "models": entries,
     }
     path = manifest_path(out_dir, target)
@@ -536,6 +545,8 @@ def check_vocoder(
             model = ct.models.MLModel(str(model_path), compute_units=ct.ComputeUnit.CPU_ONLY)
             prediction = model.predict(feed)
             output = np.asarray(prediction["waveform"], dtype=np.float32)
+            del model, prediction
+            gc.collect()
             provider: str | None = None
         else:
             session, provider = _onnx_session(ort, model_path)

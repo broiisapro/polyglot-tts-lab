@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "provider": "modal",
+  "gpu": "A100 40GB",
+  "steps_per_s": 0.55,
+  "tokens_per_step": 34500
+}

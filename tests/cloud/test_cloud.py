@@ -208,7 +208,7 @@ def test_cloud_cli_plan_output_and_validation(tmp_path: Path) -> None:
     assert "CLOUD PLAN provider=modal gpu=A100 40GB" in result.output
     assert "| uk | 10 | 10000 | 5.5556 | 11.11 | 10000000 |" in result.output
     assert "| uk | 20 | 20000 | 11.1111 | 22.22 | 20000000 |" in result.output
-    assert "TOTAL steps=30000" in result.output
+    assert "TOTAL hours=30 steps=30000" in result.output
     assert "cost_usd=33.33" in result.output
 
     for bad_args in (
@@ -235,7 +235,7 @@ def test_cloud_cli_run_spend_guard_and_dry_run(tmp_path: Path) -> None:
     cfg = throughput_file(tmp_path)
     configs = copy_configs(tmp_path)
     approvals = tmp_path / "APPROVALS.md"
-    scale_dir = configs / "scale"
+    scale_dir = configs / "generated"
     runner = CliRunner()
     base = [
         "run",
@@ -389,4 +389,4 @@ def test_job_payload_and_scaling_result(tmp_path: Path) -> None:
     assert "uk" in load_scaling_points(results_dir)
     report = render_report(results_dir, scaling=True)
     assert "| uk | 10 | 0.160 | 10000 | modal | A100 40GB | 11.11 |" in report
-    assert "- uk: 10 h 0.160" in report
+    assert "- uk: 3 h 0.235 \u2192 10 h 0.160" in report

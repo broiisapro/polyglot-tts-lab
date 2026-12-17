@@ -323,3 +323,11 @@ def test_watermark_study_passes_options_through(monkeypatch: pytest.MonkeyPatch)
     assert help_result.exit_code == 0
     for option in ("--langs", "--n", "--audio-root", "--out"):
         assert option in _plain(help_result.output)
+
+
+def test_cloud_group_is_mounted_with_plan_and_run() -> None:
+    result = runner.invoke(app, ["cloud", "--help"])
+    assert result.exit_code == 0, result.output
+    output = _plain(result.output)
+    assert "plan" in output
+    assert "run" in output

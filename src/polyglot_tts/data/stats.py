@@ -194,10 +194,6 @@ def collect_available_hours(
     parquets = fleurs_train_parquets or {}
     rows: list[AvailableHours] = []
     for lang_dir in sorted(path for path in manifest_dir.iterdir() if path.is_dir()):
-        manifest_paths = [lang_dir / f"{split}.jsonl" for split in ("train", "val")]
-        manifest_paths = [path for path in manifest_paths if path.is_file()]
-        if not manifest_paths:
-            continue
         sidecar = lang_dir / "available_hours.json"
         if sidecar.is_file():
             try:
@@ -212,6 +208,10 @@ def collect_available_hours(
                 continue
             except (KeyError, TypeError, ValueError):
                 pass
+        manifest_paths = [lang_dir / f"{split}.jsonl" for split in ("train", "val")]
+        manifest_paths = [path for path in manifest_paths if path.is_file()]
+        if not manifest_paths:
+            continue
         manifest_rows: list[ManifestRow] = []
         for path in manifest_paths:
             manifest_rows.extend(ManifestRow.model_validate(row) for row in _read_rows(path))

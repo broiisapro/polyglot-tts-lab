@@ -55,8 +55,9 @@ def build_job_payload(
     eval_items = eval_items_dir / f"{lang}.jsonl"
     eval_audio = eval_items_dir / lang
 
-    train_manifest = str(data_root / "processed" / lang / "train.jsonl")
-    val_manifest = str(data_root / "processed" / lang / "val.jsonl")
+    budget_dir = data_root / "processed" / lang / f"h{format_hours(hours)}"
+    train_manifest = str(budget_dir / "train.jsonl")
+    val_manifest = str(budget_dir / "val.jsonl")
     cache_dir = str(data_root / "cache" / lang)
     runs_dir = str(artifacts_root / "runs")
     adapters_root = artifacts_root / "adapters"

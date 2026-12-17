@@ -41,8 +41,8 @@ def test_fleurs_nested_subsets_and_same_val_across_hours(tmp_path: Path) -> None
         )
 
     # Same budget is deterministic across runs.
-    first_train = (tmp_path / "out-0.002" / "pa" / "train.jsonl").read_bytes()
-    first_val = (tmp_path / "out-0.002" / "pa" / "val.jsonl").read_bytes()
+    first_train = (tmp_path / "out-0.002" / "pa" / "h0.002" / "train.jsonl").read_bytes()
+    first_val = (tmp_path / "out-0.002" / "pa" / "h0.002" / "val.jsonl").read_bytes()
     repeat = build_fleurs_manifests(
         config,
         out_dir=tmp_path / "out-0.002",
@@ -51,5 +51,5 @@ def test_fleurs_nested_subsets_and_same_val_across_hours(tmp_path: Path) -> None
         train_hours=0.002,
     )
     assert len(repeat.train_rows) == len(results[0.002].train_rows)
-    assert (tmp_path / "out-0.002" / "pa" / "train.jsonl").read_bytes() == first_train
-    assert (tmp_path / "out-0.002" / "pa" / "val.jsonl").read_bytes() == first_val
+    assert (tmp_path / "out-0.002" / "pa" / "h0.002" / "train.jsonl").read_bytes() == first_train
+    assert (tmp_path / "out-0.002" / "pa" / "h0.002" / "val.jsonl").read_bytes() == first_val

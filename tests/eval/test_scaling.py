@@ -125,7 +125,10 @@ def test_report_scaling_complete_has_table_curve_and_links(tmp_path: Path) -> No
     assert (
         "| Language | Hours | FT CER | Steps | Provider | GPU | Cost (USD) | Source |"
     ) in report
-    assert "| pa | 3 | 0.160 | 3000 | local | n/a | 0.00 | [eval/pa.json](eval/pa.json) |" in report
+    assert (
+        "| pa | 3 | 0.160 | 3000 | local | n/a | 0.00 | "
+        "[eval/pa.json](eval/pa.json) (main run, not nested) |"
+    ) in report
     assert (
         "| pa | 10 | 0.120 | 6000 | modal | A100 40GB | 12.50 | "
         "[scaling/pa-10h.json](scaling/pa-10h.json) |"
@@ -134,8 +137,8 @@ def test_report_scaling_complete_has_table_curve_and_links(tmp_path: Path) -> No
         "| pa | 20 | 0.100 | 12000 | modal | A100 40GB | 25.00 | "
         "[scaling/pa-20h.json](scaling/pa-20h.json) |"
     ) in report
-    assert "- pa: 3 h 0.160 \u2192 10 h 0.120 \u2192 20 h 0.100" in report
-    assert "- ro: 3 h 0.265 \u2192 10 h 0.120 \u2192 20 h 0.100" in report
+    assert "- pa: 3 h 0.160 (main run, not nested) \u2192 10 h 0.120 \u2192 20 h 0.100" in report
+    assert "- ro: 3 h 0.265 (main run, not nested) \u2192 10 h 0.120 \u2192 20 h 0.100" in report
     assert report.index("| pa | 3 |") < report.index("| pa | 10 |") < report.index("| pa | 20 |")
     assert report.index("| pa | 20 |") < report.index("| ta | 3 |")
 
@@ -152,7 +155,7 @@ def test_report_scaling_partial_handles_missing_points_and_main_summary(tmp_path
 
     report = render_report(results, scaling=True)
     section = report.split("## CER vs training hours", 1)[1].split("## Benchmarks", 1)[0]
-    assert "- pa: 3 h 0.160 \u2192 10 h 0.120" in section
+    assert "- pa: 3 h 0.160 (main run, not nested) \u2192 10 h 0.120" in section
     assert "20 h" not in section.split("- pa: 3 h")[1].splitlines()[0]
     assert "- ta: 20 h 0.100" in section
     assert "| ta | 3 |" not in section

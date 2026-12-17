@@ -41,7 +41,6 @@ from polyglot_tts.data.manifest import (
     manifest_row,
     resolve_speaker_salt,
     salted_id,
-    wav_path,
     write_manifest_rows,
     write_manifest_wav,
 )
@@ -445,6 +444,7 @@ def _prepare_cv_nested(
         )
 
     code = lang_config.code
+    budget_dir = out_dir / code / f"h{hours:g}"
     train_rows = _write_split(
         selected,
         split="train",
@@ -452,6 +452,7 @@ def _prepare_cv_nested(
         root=root,
         out_dir=out_dir,
         speaker_id_of=speaker_id_of,
+        language_dir=budget_dir,
     )
     val_rows = _write_split(
         val_passed,
@@ -460,12 +461,13 @@ def _prepare_cv_nested(
         root=root,
         out_dir=out_dir,
         speaker_id_of=speaker_id_of,
+        language_dir=budget_dir,
     )
-    write_manifest_rows(train_rows, out_dir / code / "train.jsonl")
-    write_manifest_rows(val_rows, out_dir / code / "val.jsonl")
+    write_manifest_rows(train_rows, budget_dir / "train.jsonl")
+    write_manifest_rows(val_rows, budget_dir / "val.jsonl")
     return CvResult(
         lang=code,
-        out_dir=out_dir,
+        out_dir=budget_dir,
         train_rows=tuple(train_rows),
         val_rows=tuple(val_rows),
         train_hours=sum(row.duration_s for row in train_rows) / 3600.0,
@@ -644,8 +646,10 @@ def _write_split(
     root: Path,
     out_dir: Path,
     speaker_id_of: Callable[[CvClip], str],
+    language_dir: Path | None = None,
 ) -> list[ManifestRow]:
     code = lang_config.code
+    base_dir = language_dir if language_dir is not None else out_dir / code
     rows: list[ManifestRow] = []
     seen: set[str] = set()
     for clip, _duration in clips:
@@ -654,7 +658,7 @@ def _write_split(
             raise ValueError(f"duplicate utt_id {utt_id}")
         seen.add(utt_id)
         audio = load_audio(root / "clips" / clip.path, target_sr=CV_FILTER_TARGET_SR)
-        path = wav_path(out_dir, code, utt_id)
+        path = base_dir / "wav" / f"{utt_id}.wav"
         write_manifest_wav(audio, path)
         rows.append(
             manifest_row(

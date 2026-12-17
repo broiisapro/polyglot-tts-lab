@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import shutil
 from pathlib import Path
 
 import pytest
@@ -16,8 +15,8 @@ from polyglot_tts.data.cv import prepare_cv
 from polyglot_tts.eval.report import render_report
 from tests.data.cv_fixtures import cv_row, write_cv_archive
 from tests.data.fleurs_fixtures import write_fleurs_parquet
-from tests.fixtures.synth import sine
 from tests.eval.test_scaling import add_scaling, copy_fixture_results
+from tests.fixtures.synth import sine
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 UK_CONFIG_PATH = REPO_ROOT / "configs" / "languages" / "uk.yaml"
@@ -76,7 +75,7 @@ def test_prep_cv_budgets_write_to_their_own_h_directories(tmp_path: Path) -> Non
     )
     assert (out_root / "uk" / "train.jsonl").is_file()
     assert (out_root / "uk" / "val.jsonl").is_file()
-    assert legacy.out_dir == out_root / "uk"
+    assert legacy.out_dir == out_root
     assert not any("h0.01" in row.audio_path for row in legacy.train_rows)
 
 
@@ -116,11 +115,9 @@ def test_fleurs_build_budgets_write_to_their_own_h_directories(tmp_path: Path) -
     )
     assert (out_root / "pa" / "train.jsonl").is_file()
     assert (out_root / "pa" / "val.jsonl").is_file()
-    assert legacy.out_dir == out_root / "pa"
+    assert legacy.out_dir == out_root
     assert not any("/h0.005/" in row.audio_path for row in legacy.train_rows)
-    assert {row.utt_id for row in budget.train_rows}.isdisjoint(
-        {row.utt_id for row in legacy.train_rows}
-    )
+    assert {row.utt_id for row in budget.train_rows} < {row.utt_id for row in legacy.train_rows}
 
 
 def test_cli_prep_cv_train_hours_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

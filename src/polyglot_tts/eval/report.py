@@ -14,6 +14,7 @@ from pathlib import Path
 
 from polyglot_tts.config import LANGUAGES, EvalConfig, load_eval_config
 from polyglot_tts.eval.codeswitch import CodeSwitchResult
+from polyglot_tts.eval.scaling import ScalingPoint, load_scaling_points
 from polyglot_tts.eval.watermark import WatermarkResult
 from polyglot_tts.schemas import BenchReport, EvalSummary, MosResult, SystemMetrics
 
@@ -505,7 +506,82 @@ def check_readme(results_dir: str | Path, readme_path: str | Path) -> bool:
     return replace_readme_block(text, render_readme_block(results_dir)) == text
 
 
-def render_report(results_dir: str | Path, eval_config: EvalConfig | None = None) -> str:
+def _format_hours(hours: float) -> str:
+    return str(int(hours)) if float(hours).is_integer() else f"{hours:g}"
+
+
+def _scaling_section(
+    summaries: dict[str, EvalSummary],
+    scaling_points: dict[str, list[tuple[Path, ScalingPoint]]],
+) -> list[str]:
+    if not scaling_points:
+        return []
+    table_lines = [
+        "| Language | Hours | FT CER | Steps | Provider | GPU | Cost (USD) | Source |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    curve_lines: list[str] = []
+    for lang in ordered_languages(list(scaling_points)):
+        points: list[tuple[float, float, int, str, str, float, str]] = []
+        main = summaries.get(lang)
+        main_hours: float | None = None
+        if main is not None and "ft" in main.systems:
+            main_hours = float(main.adapter.train_hours)
+            points.append(
+                (
+                    main_hours,
+                    main.systems["ft"].cer,
+                    main.adapter.steps,
+                    "local",
+                    "n/a",
+                    0.0,
+                    f"eval/{lang}.json",
+                )
+            )
+        for path, point in scaling_points[lang]:
+            if main_hours is not None and abs(point.train_hours - main_hours) <= 1e-9:
+                continue
+            points.append(
+                (
+                    float(point.train_hours),
+                    point.eval_summary.systems["ft"].cer,
+                    point.steps,
+                    point.provider,
+                    point.gpu,
+                    point.cost_usd,
+                    f"scaling/{path.name}",
+                )
+            )
+        points.sort(key=lambda row: row[0])
+        curve_parts: list[str] = []
+        for hours, cer, steps, provider, gpu, cost, source in points:
+            table_lines.append(
+                f"| {lang} | {_format_hours(hours)} | {_fmt(cer)} | {steps} | {provider} | "
+                f"{gpu} | {cost:.2f} | [{source}]({source}) |"
+            )
+            curve_parts.append(f"{_format_hours(hours)} h {_fmt(cer)}")
+        if curve_parts:
+            curve_lines.append(f"- {lang}: " + " → ".join(curve_parts))
+    return [
+        "## CER vs training hours",
+        "",
+        "Fine-tuned CER at each training budget; the 3 h point is the main "
+        "evaluation result and other budgets come from "
+        "`results/scaling/<code>-<hours>h.json`.",
+        "",
+        *table_lines,
+        "",
+        "### Curve",
+        "",
+        *curve_lines,
+    ]
+
+
+def render_report(
+    results_dir: str | Path,
+    eval_config: EvalConfig | None = None,
+    scaling: bool | None = None,
+) -> str:
     """Render the full report text from a results directory."""
     results_dir = Path(results_dir)
     summaries = load_summaries(results_dir)
@@ -514,6 +590,8 @@ def render_report(results_dir: str | Path, eval_config: EvalConfig | None = None
     codeswitch_results = load_codeswitch_results(results_dir)
     full_summaries = load_full_summaries(results_dir)
     watermark_result = load_watermark_result(results_dir)
+    scaling_points = load_scaling_points(results_dir)
+    include_scaling = bool(scaling_points) if scaling is None else scaling and bool(scaling_points)
     if eval_config is None:
         try:
             eval_config = load_eval_config(DEFAULT_EVAL_CONFIG)
@@ -555,6 +633,8 @@ def render_report(results_dir: str | Path, eval_config: EvalConfig | None = None
                 "",
             ]
         )
+    if include_scaling:
+        lines.extend([*_scaling_section(summaries, scaling_points), ""])
     lines.extend(["## Benchmarks", ""])
     if bench_reports:
         for index, (report, raw) in enumerate(bench_reports):
@@ -615,19 +695,25 @@ def gate_report(results_dir: str | Path) -> GateResult:
     )
 
 
-def check_report(results_dir: str | Path, report_path: str | Path | None = None) -> bool:
+def check_report(
+    results_dir: str | Path,
+    report_path: str | Path | None = None,
+    scaling: bool | None = None,
+) -> bool:
     """True when the committed report already matches a fresh render."""
     results_dir = Path(results_dir)
     path = Path(report_path) if report_path is not None else results_dir / "REPORT.md"
     if not path.is_file():
         return False
-    return path.read_text(encoding="utf-8") == render_report(results_dir)
+    return path.read_text(encoding="utf-8") == render_report(results_dir, scaling=scaling)
 
 
-def write_report(results_dir: str | Path = DEFAULT_RESULTS_DIR) -> Path:
+def write_report(
+    results_dir: str | Path = DEFAULT_RESULTS_DIR, scaling: bool | None = None
+) -> Path:
     """Render and write `REPORT.md`; returns its path."""
     results_dir = Path(results_dir)
     path = results_dir / "REPORT.md"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render_report(results_dir), encoding="utf-8")
+    path.write_text(render_report(results_dir, scaling=scaling), encoding="utf-8")
     return path

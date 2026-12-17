@@ -151,14 +151,15 @@ def test_report_scaling_partial_handles_missing_points_and_main_summary(tmp_path
     (results / "eval" / "ta.json").unlink()
 
     report = render_report(results, scaling=True)
-    assert "- pa: 3 h 0.160 \u2192 10 h 0.120" in report
-    assert "- pa: 3 h" in report and "20 h" not in report.split("- pa: 3 h")[1].splitlines()[0]
-    assert "- ta: 20 h 0.100" in report
-    assert "| ta | 3 |" not in report
-    assert "| ta | 20 | 0.100 |" in report
+    section = report.split("## CER vs training hours", 1)[1].split("## Benchmarks", 1)[0]
+    assert "- pa: 3 h 0.160 \u2192 10 h 0.120" in section
+    assert "20 h" not in section.split("- pa: 3 h")[1].splitlines()[0]
+    assert "- ta: 20 h 0.100" in section
+    assert "| ta | 3 |" not in section
+    assert "| ta | 20 | 0.100 |" in section
     for lang in ("bn", "ur", "fa", "uk", "vi", "ro"):
-        assert f"| {lang} |" not in report
-        assert f"- {lang}:" not in report
+        assert f"| {lang} |" not in section
+        assert f"- {lang}:" not in section
 
 
 def test_report_scaling_check_covers_scaling_files(tmp_path: Path) -> None:

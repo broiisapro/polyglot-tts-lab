@@ -89,6 +89,11 @@ behaviour and output format.
 
 For FLEURS-source languages (`pa`, `ta`, `bn`, `ur`, `fa`, `vi`), FLEURS train
 holds only about 5–10 h, so larger budgets are capped at the available hours.
+`ptl data build --train-hours` also keeps budgets nested: the whole val split
+is sampled once from the seeded candidate shuffle (2 % of candidates, minimum
+20, leaving at least one clip) before the hours cut, and train is the duration
+prefix of the remaining shuffled clips. Val is identical for every budget and
+`train(k h)` is a subset of `train(k+1 h)`.
 `ptl data build --train-hours <hours>` accepts a budget, never exceeds the
 available filtered clips, writes the actual train/val manifests plus an
 `available_hours.json` sidecar in `data/processed/<lang>/`, and prints

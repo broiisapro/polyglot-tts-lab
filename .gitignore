@@ -6,7 +6,10 @@
 /.env
 
 # Data, caches, artifacts, generated site
-/data/
+/data/*
+!/data/eval/
+/data/eval/*
+!/data/eval/codeswitch/
 /artifacts/
 /site/dist/
 

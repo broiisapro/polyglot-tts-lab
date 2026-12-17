@@ -185,3 +185,21 @@ otherwise. `ptl report` renders a `## Dialogue` table (voice, turns,
 same-voice SIM, anchor self-SIM, ratio, pass/fail) when the file exists, and
 `ptl report --check` covers it. Unit tests inject stubbed duration embeddings
 to cover pass and fail cases without loading real speaker weights.
+
+
+## Multi-seed evaluation notes
+
+With `ptl eval --seeds K`, the per-utterance seed for seed index `k` is the
+original single-seed value for `k = 0` and `sha256(f"{utt_id}:{k}")[:8] % 2**31`
+for `k > 0`; base and ft share text, voice and seed for each `k`. Phase-1 audio
+is cached per seed (seed 0 keeps the original `<utt_id>.wav` path, seed `k`
+uses `<utt_id>.seed<k>.wav`). The ASR fixture lookup key follows the same rule:
+`{system}/{utt_id}` for `k = 0` and `{system}/{utt_id}.seed{k}` for `k > 0`, so
+recorded backends can supply a different transcript per seed.
+
+The reported CER/WER confidence interval resamples **utterances as clusters**:
+all seed rows of one `utt_id` are drawn together (keeping every seed of the
+drawn utterance), so correlated seeds are not treated as independent
+observations. When seeds produce identical transcripts the clustered interval
+therefore equals the single-seed interval. `gt` is the same real recording for
+every seed and is scored once, so it carries no `*_seed_*` fields.

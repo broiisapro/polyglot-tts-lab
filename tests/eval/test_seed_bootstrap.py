@@ -4,19 +4,20 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from polyglot_tts.audio import save_wav
 from polyglot_tts.eval.asr import RecordedAsrBackend
 from polyglot_tts.eval.bootstrap import bootstrap_corpus
-from polyglot_tts.fakes import FakeSynthesizer
 from polyglot_tts.eval.runner import (
     ScorerSet,
     audio_path,
     run_evaluation,
     score_systems,
 )
+from polyglot_tts.fakes import FakeSynthesizer
 from tests.eval.test_runner import make_context, make_items
 from tests.fixtures.synth import sine
 
@@ -66,7 +67,7 @@ def write_seed_recording(tmp_path: Path) -> Path:
     return path
 
 
-def write_seed_audio(tmp_path: Path, items, seeds: int) -> Path:
+def write_seed_audio(tmp_path: Path, items: list[Any], seeds: int) -> Path:
     root = tmp_path / "audio"
     for item in items:
         for k in range(seeds):

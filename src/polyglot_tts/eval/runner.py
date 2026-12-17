@@ -292,7 +292,12 @@ def _score_pass(
         if empty:
             hypothesis = ""
         else:
-            hypothesis = scorers.asr.transcribe(audio, whisper_code, key=f"{system}/{item.utt_id}")
+            asr_key = (
+                f"{system}/{item.utt_id}"
+                if seed_index == 0
+                else f"{system}/{item.utt_id}.seed{seed_index}"
+            )
+            hypothesis = scorers.asr.transcribe(audio, whisper_code, key=asr_key)
         reference = item.text_norm
         normalised = normalize_for_eval(hypothesis, lang)
         references.append(reference)
@@ -407,18 +412,22 @@ def score_systems(
         hypotheses = [hyp for result in results for hyp in result.hypotheses]
         for result in results:
             rows.extend(result.rows)
+        cluster_ids: list[str] | None = None
+        if seeds > 1 and system != "gt":
+            cluster_ids = [item.utt_id for _result in results for item in items]
         boot = bootstrap_corpus(
             references,
             hypotheses,
             n_resamples=settings.n_resamples,
             seed=settings.seed,
             ci=settings.ci,
+            cluster_ids=cluster_ids,
         )
         all_wavlm = [value for result in results for value in result.sim_wavlm]
         all_ecapa = [value for result in results for value in result.sim_ecapa]
         all_utmos = [value for result in results for value in result.utmos]
         seed_fields: dict[str, float | None] = {}
-        if seeds > 1:
+        if seeds > 1 and system != "gt":
             per_seed_cer = [corpus_cer(r.references, r.hypotheses) for r in results]
             per_seed_wer = [corpus_wer(r.references, r.hypotheses) for r in results]
             per_seed_wavlm = [

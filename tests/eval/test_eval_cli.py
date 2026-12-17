@@ -310,6 +310,15 @@ def test_fixture_results_validate_against_the_schemas() -> None:
 
 def test_eval_cli_seeds_option_and_validation(tmp_path: Path) -> None:
     out = tmp_path / "pa.json"
+    fake_path = Path("tests/fixtures/recorded_asr/fake.json")
+    payload = json.loads(fake_path.read_text(encoding="utf-8"))
+    entries = dict(payload["entries"])
+    for key, entry in payload["entries"].items():
+        entries[f"{key}.seed1"] = entry
+    recorded = tmp_path / "recorded_seeded.json"
+    recorded.write_text(
+        json.dumps({**payload, "entries": entries}, ensure_ascii=False), encoding="utf-8"
+    )
     result = CliRunner().invoke(
         eval_app,
         [
@@ -321,6 +330,8 @@ def test_eval_cli_seeds_option_and_validation(tmp_path: Path) -> None:
             "fake",
             "--asr",
             "recorded",
+            "--recorded-asr",
+            str(recorded),
             "--items",
             str(PA_ITEMS),
             "--out",

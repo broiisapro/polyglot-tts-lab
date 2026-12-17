@@ -7,7 +7,7 @@ Voice-agent framework integrations for the Polyglot TTS Lab streaming server
 |---|---|---|---|
 | `integrations/pipecat/` | `pipecat-polyglot-tts` | Pipecat 1.18.x | Own package environment (`uv run --project integrations/pipecat`); tested with `pipecat-ai==1.18.0` |
 | `integrations/livekit/` | `livekit-plugins-polyglot` | LiveKit Agents 1.8.x | Own package environment (`uv run --project integrations/livekit`); tested with `livekit-agents==1.8.13` |
-| `integrations/conformance/` | shared conformance tests | both plugins | Protocol checks both plugins run in their test commands |
+| `integrations/conformance/` | shared conformance tests | both plugins | Protocol checks both plugins run inside their test commands; also runnable standalone with `uv run pytest integrations/conformance -q` |
 
 The plugin packages have no runtime dependency on the server package; they
 only speak the `/v1/stream` protocol documented in `docs/integrations.md`.

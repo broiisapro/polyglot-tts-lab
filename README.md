@@ -138,6 +138,16 @@ uv run --project integrations/pipecat python integrations/pipecat/examples/found
 uv run --project integrations/pipecat pytest integrations/pipecat -q
 ```
 
+### Loading adapters from the Hugging Face Hub
+
+`ptl publish-adapters` uploads the trained adapters and tokenizer assets to `<hf-user>/polyglot-tts-lab-adapters` with the layout `<lang>/` (`meta.json`, `text_rows.safetensors`, `lora/…`), `tokenizer/…` and a generated `README.md` model card. `ptl serve` accepts that Hub path directly through `--adapter` (append `@<revision>` to the language path to pin a snapshot); `ChatterboxSynth.from_config(adapter_dir="hf://…")` does the same in Python:
+
+```bash
+uv run ptl serve --adapter hf://<hf-user>/polyglot-tts-lab-adapters/pa --port 8000
+```
+
+`ptl say` is a client for an already-running server and has no `--adapter` option: adapters are selected server-side, so pass `--adapter` to `ptl serve` before starting the client.
+
 ## Why no voice cloning
 
 The demo and API accept no reference audio anywhere: there is no upload box, no voice-cloning input and no endpoint that takes audio. Outputs use the bundled preset voice from [voices/registry.yaml](voices/registry.yaml) and carry the Perth implicit watermark. This keeps the project usable with public data and without impersonating real people.

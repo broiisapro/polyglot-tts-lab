@@ -282,6 +282,13 @@ class ChatterboxSynth:
         self.ve = bundle.ve
         self.device = bundle.device
         self._base_raw = bundle.tokenizer.tokenizer
+        if isinstance(adapter_dir, str) and adapter_dir.startswith("hf://"):
+            from polyglot_tts.model.adapters import resolve_adapter_source
+
+            location = resolve_adapter_source(adapter_dir, tokenizer_dir=tokenizer_dir)
+            adapter_dir = location.root
+            if location.tokenizer_dir is not None:
+                tokenizer_dir = location.tokenizer_dir
         self._adapter_dir = Path(adapter_dir) if adapter_dir is not None else None
         self._voices_path = voices_path
         self._language_configs = (

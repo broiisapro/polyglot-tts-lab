@@ -7,9 +7,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 
+import huggingface_hub
 import numpy as np
 import pytest
-import huggingface_hub
 from typer.testing import CliRunner
 
 from polyglot_tts.cli import app
@@ -136,9 +136,9 @@ def test_resolve_hf_adapter_pins_revision_and_patterns(
     ]
 
     calls.clear()
-    resolve_adapter_source("hf://alice/repo/ta")
+    resolve_adapter_source("hf://alice/repo/pa")
     assert calls[0][0] == "alice/repo"
-    assert calls[0][1]["allow_patterns"] == ["ta/**", "tokenizer/**"]
+    assert calls[0][1]["allow_patterns"] == ["pa/**", "tokenizer/**"]
     assert "revision" not in calls[0][1]
 
 
@@ -154,7 +154,7 @@ def test_resolve_hf_adapter_missing_language_raises(
     monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot_download)
     with pytest.raises(FileNotFoundError, match="pa"):
         resolve_adapter_source("hf://alice/repo/pa")
-    with pytest.raises(ValueError, match="not.*ta"):
+    with pytest.raises(ValueError, match="not 'pa'"):
         resolve_adapter_source("hf://alice/repo/ta", language="pa")
 
 
@@ -220,9 +220,7 @@ def test_serve_cli_accepts_adapter_source(monkeypatch: pytest.MonkeyPatch) -> No
     def fake_build(
         engine_name: str, token_delay_ms: int, adapter: str | None = None
     ) -> tuple[Any, str]:
-        captured.update(
-            engine_name=engine_name, token_delay_ms=token_delay_ms, adapter=adapter
-        )
+        captured.update(engine_name=engine_name, token_delay_ms=token_delay_ms, adapter=adapter)
         from polyglot_tts.fakes import FakeSynthesizer
 
         return FakeSynthesizer(), "cpu"

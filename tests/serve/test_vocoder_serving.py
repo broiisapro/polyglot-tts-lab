@@ -220,8 +220,10 @@ def test_serve_cli_passes_the_effective_vocoder_to_the_server(
     synth = make_synth(tmp_path / "synth", module)
     captured: dict[str, Any] = {}
 
-    def fake_build(engine_name: str, token_delay_ms: int) -> tuple[ChatterboxSynth, str]:
-        del engine_name, token_delay_ms
+    def fake_build(
+        engine_name: str, token_delay_ms: int, adapter: str | None = None
+    ) -> tuple[ChatterboxSynth, str]:
+        del engine_name, token_delay_ms, adapter
         return synth, "cpu"
 
     def fake_run_server(synthesizer: ChatterboxSynth, **kwargs: Any) -> None:

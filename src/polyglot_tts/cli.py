@@ -13,6 +13,7 @@ from polyglot_tts.data import cli as data_cli
 from polyglot_tts.eval import cli as eval_cli
 from polyglot_tts.model import cli as model_cli
 from polyglot_tts.mos import cli as mos_cli
+from polyglot_tts.publish import cli as publish_cli
 from polyglot_tts.serve import cli as serve_cli
 from polyglot_tts.site import cli as site_cli
 from polyglot_tts.train import cli as train_cli
@@ -85,3 +86,37 @@ def bench(
 ) -> None:
     """Benchmark the running server under concurrency."""
     serve_cli.bench(concurrency=concurrency, requests=requests, out=out, url=url, texts=texts)
+
+
+@app.command("publish-adapters")
+def publish_adapters(
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Write the model card and upload plan without network."
+    ),
+    out: Path | None = typer.Option(
+        None, "--out", help="Directory for the card and upload plan (required with --dry-run)."
+    ),
+    adapters_dir: Path = typer.Option(
+        Path("artifacts/adapters"), "--adapters-dir", help="Directory of trained adapters."
+    ),
+    tokenizer_dir: Path = typer.Option(
+        Path("assets/tokenizer"), "--tokenizer-dir", help="Directory of tokenizer assets."
+    ),
+    results: Path = typer.Option(
+        Path("results"), "--results", help="Directory with evaluation summaries."
+    ),
+    repo_id: str | None = typer.Option(
+        None,
+        "--repo-id",
+        help="Hugging Face model repo id (default: <HF_USER>/polyglot-tts-lab-adapters).",
+    ),
+) -> None:
+    """Upload trained adapters and tokenizer assets to the Hugging Face Hub."""
+    publish_cli.run_publish_adapters(
+        dry_run=dry_run,
+        out=out,
+        adapters_dir=adapters_dir,
+        tokenizer_dir=tokenizer_dir,
+        results=results,
+        repo_id=repo_id,
+    )

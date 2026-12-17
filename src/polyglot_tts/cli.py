@@ -56,9 +56,14 @@ def report(
         "--readme",
         help="Also write/check the results block between the markers in this README.",
     ),
+    scaling: bool = typer.Option(
+        False,
+        "--scaling",
+        help="Include the CER vs training hours scaling table and curve.",
+    ),
 ) -> None:
     """Render results/REPORT.md from the committed result files."""
-    eval_cli.report(check=check, gate=gate, readme=readme)
+    eval_cli.report(check=check, gate=gate, readme=readme, scaling=scaling)
 
 
 @app.command()

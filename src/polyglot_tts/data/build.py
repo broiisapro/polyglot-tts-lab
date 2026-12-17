@@ -22,6 +22,7 @@ from polyglot_tts.config import LanguageConfig
 from polyglot_tts.data.fleurs import (
     FLEURS_REPO,
     FLEURS_REVISION,
+    FleursClip,
     decode_clip,
     delete_cached_file,
     download_fleurs_parquet,
@@ -132,20 +133,28 @@ def build_fleurs_manifests(
     available_hours = sum(clip.duration_s for clip in candidates) / 3600.0
     rng = random.Random(seed)
     rng.shuffle(candidates)
+    # Hold the val split out of the seeded shuffle before the hours cut, so val
+    # is identical for every training budget and the train set at each budget
+    # is a duration prefix of the remaining shuffled clips (nested subsets).
+    n_val = (
+        min(max(20, round(0.02 * len(candidates))), len(candidates) - 1)
+        if len(candidates) > 1
+        else 0
+    )
+    val_clips = rng.sample(candidates, n_val)
+    val_stems = {clip.stem for clip in val_clips}
+    train_candidates = [clip for clip in candidates if clip.stem not in val_stems]
     target_seconds = hours * 3600.0
-    taken = []
+    taken: list[FleursClip] = []
     seconds = 0.0
-    for clip in candidates:
+    for clip in train_candidates:
         taken.append(clip)
         seconds += clip.duration_s
         if seconds >= target_seconds:
             break
-    taken.sort(key=lambda clip: clip.stem)
-
-    n_val = min(max(20, round(0.02 * len(taken))), len(taken) - 1) if len(taken) > 1 else 0
-    val_clips = rng.sample(taken, n_val)
-    val_stems = {clip.stem for clip in val_clips}
-    split_of = {clip.stem: ("val" if clip.stem in val_stems else "train") for clip in taken}
+    split_of = {clip.stem: "val" for clip in val_clips}
+    for clip in taken:
+        split_of[clip.stem] = "train"
 
     out_dir = Path(out_dir)
     train_rows: list[ManifestRow] = []

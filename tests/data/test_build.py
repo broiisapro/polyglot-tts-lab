@@ -164,7 +164,7 @@ def test_build_fleurs_honours_train_hours(tmp_path: Path) -> None:
             "audio": sine(440.0, 3.0),
             "text": f"ਵਾਕ ਨੰਬਰ {index} ਪੰਜਾਬੀ ਵਿੱਚ",
         }
-        for index in range(10)
+        for index in range(30)
     ]
     parquet = write_fleurs_parquet(tmp_path / "hours.parquet", rows)
     result = build_fleurs_manifests(
@@ -173,9 +173,14 @@ def test_build_fleurs_honours_train_hours(tmp_path: Path) -> None:
         eval_jsonl=tmp_path / "missing.jsonl",
         train_parquet=parquet,
     )
-    assert len(result.train_rows) + len(result.val_rows) == 6
-    assert len(result.val_rows) == 5
-    assert len(result.train_rows) == 1
+    # Val is held out before the hours cut (20 clips of 30); the train budget
+    # of 18 s takes the first six 3 s clips of the remaining ten.
+    assert len(result.val_rows) == 20
+    assert len(result.train_rows) == 6
+    assert result.train_hours == pytest.approx(18.0 / 3600.0)
+    assert {row.utt_id for row in result.train_rows}.isdisjoint(
+        {row.utt_id for row in result.val_rows}
+    )
 
 
 def test_build_warns_when_eval_subset_is_absent(

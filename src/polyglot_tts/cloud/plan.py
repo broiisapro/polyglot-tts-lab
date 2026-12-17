@@ -42,6 +42,8 @@ class ThroughputConfig(BaseModel):
     gpu: str = "A100 40GB"
     steps_per_s: float = Field(gt=0.0)
     tokens_per_step: int = Field(ge=1)
+    precompute_hours: float = Field(default=0.0, ge=0.0)
+    eval_hours: float = Field(default=0.0, ge=0.0)
 
 
 @dataclass(frozen=True)
@@ -52,6 +54,10 @@ class PlanRow:
     hours: float
     requested_hours: float
     steps: int
+    training_gpu_hours: float
+    precompute_hours: float
+    eval_hours: float
+    overhead_gpu_hours: float
     gpu_hours: float
     tokens: int
     cost_usd: float
@@ -66,6 +72,8 @@ class Plan:
     gpu: str
     steps_per_s: float
     tokens_per_step: int
+    precompute_hours: float
+    eval_hours: float
     gpu_usd_per_hour: float
     rows: tuple[PlanRow, ...]
     total_hours: float
@@ -104,10 +112,8 @@ def estimate_plan(
     train_configs_dir: str | Path = DEFAULT_TRAIN_CONFIG_DIR,
 ) -> Plan:
     """Compute step, token and cost estimates for every language x hours."""
-    if not math.isfinite(gpu_usd_per_hour) or gpu_usd_per_hour < 0.0:
-        raise ValueError(
-            f"gpu_usd_per_hour must be finite and non-negative, got {gpu_usd_per_hour}"
-        )
+    if not math.isfinite(gpu_usd_per_hour) or gpu_usd_per_hour <= 0.0:
+        raise ValueError(f"gpu_usd_per_hour must be finite and positive, got {gpu_usd_per_hour}")
     if not langs:
         raise ValueError("at least one language is required")
     if not hours_list:
@@ -136,13 +142,19 @@ def estimate_plan(
                 effective = float(available)
                 capped = True
             steps = scale_steps(base_steps, base_hours, effective)
-            gpu_hours = steps / throughput.steps_per_s / 3600.0
+            training_gpu_hours = steps / throughput.steps_per_s / 3600.0
+            overhead_hours = throughput.precompute_hours + throughput.eval_hours
+            gpu_hours = training_gpu_hours + overhead_hours
             rows.append(
                 PlanRow(
                     lang=lang,
                     hours=effective,
                     requested_hours=float(requested),
                     steps=steps,
+                    training_gpu_hours=training_gpu_hours,
+                    precompute_hours=throughput.precompute_hours,
+                    eval_hours=throughput.eval_hours,
+                    overhead_gpu_hours=overhead_hours,
                     gpu_hours=gpu_hours,
                     tokens=steps * throughput.tokens_per_step,
                     cost_usd=gpu_hours * gpu_usd_per_hour,
@@ -154,6 +166,8 @@ def estimate_plan(
         gpu=throughput.gpu,
         steps_per_s=throughput.steps_per_s,
         tokens_per_step=throughput.tokens_per_step,
+        precompute_hours=throughput.precompute_hours,
+        eval_hours=throughput.eval_hours,
         gpu_usd_per_hour=float(gpu_usd_per_hour),
         rows=tuple(rows),
         total_hours=sum(row.hours for row in rows),
@@ -200,6 +214,8 @@ def plan_to_dict(plan: Plan) -> dict[str, Any]:
         "gpu": plan.gpu,
         "steps_per_s": plan.steps_per_s,
         "tokens_per_step": plan.tokens_per_step,
+        "precompute_hours": plan.precompute_hours,
+        "eval_hours": plan.eval_hours,
         "gpu_usd_per_hour": plan.gpu_usd_per_hour,
         "rows": [
             {
@@ -207,6 +223,10 @@ def plan_to_dict(plan: Plan) -> dict[str, Any]:
                 "hours": row.hours,
                 "requested_hours": row.requested_hours,
                 "steps": row.steps,
+                "training_gpu_hours": row.training_gpu_hours,
+                "precompute_hours": row.precompute_hours,
+                "eval_hours": row.eval_hours,
+                "overhead_gpu_hours": row.overhead_gpu_hours,
                 "gpu_hours": row.gpu_hours,
                 "tokens": row.tokens,
                 "cost_usd": row.cost_usd,

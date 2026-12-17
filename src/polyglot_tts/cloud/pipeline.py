@@ -16,6 +16,7 @@ from polyglot_tts.cloud.scale import format_hours
 from polyglot_tts.config import LANGUAGES
 
 DEFAULT_SCALE_CONFIG_DIR = Path("configs") / "scale"
+DEFAULT_TIMEOUT_S = 12 * 3600
 
 
 def build_job_payload(
@@ -33,6 +34,7 @@ def build_job_payload(
     tokenizer_dir: str | Path = Path("assets") / "tokenizer",
     cloud_model_config: str | Path | None = None,
     eval_items_dir: str | Path = Path("data") / "eval" / "fleurs100",
+    timeout_s: float | None = None,
 ) -> dict[str, Any]:
     """The JSON-serialisable payload sent to the Modal app."""
     if lang not in LANGUAGES:
@@ -137,6 +139,9 @@ def build_job_payload(
         "uv.lock",
     ]
     download = [adapter_dir, result_path]
+    resolved_timeout = float(timeout_s) if timeout_s is not None else float(DEFAULT_TIMEOUT_S)
+    if resolved_timeout <= 0.0:
+        raise ValueError(f"timeout_s must be positive, got {resolved_timeout}")
     return {
         "lang": lang,
         "hours": float(hours),
@@ -144,6 +149,7 @@ def build_job_payload(
         "provider": provider,
         "gpu": gpu,
         "cost_usd": float(cost_usd),
+        "timeout_s": resolved_timeout,
         "scale_config": str(scale_config),
         "adapter_dir": adapter_dir,
         "result_path": result_path,

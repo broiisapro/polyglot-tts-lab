@@ -36,14 +36,14 @@ curl -s localhost:8000/healthz                     # -> JSON with "status":"ok" 
 uv run ptl say --text "ਸਤ ਸ੍ਰੀ ਅਕਾਲ, ਤੁਹਾਡਾ ਕੀ ਹਾਲ ਹੈ?" --lang pa --stream --out /tmp/pa.wav
                                                    # -> "ttfa_ms=<int> rtf=<float> seconds=<float>", exit 0
 uv run python -c 'import soundfile as s; i=s.info("/tmp/pa.wav"); assert i.samplerate==24000 and i.channels==1 and i.duration>1'
-uv run ptl bench --concurrency 1,4,16 --requests 32 --out /tmp/bench.json
+uv run ptl bench --concurrency 1,4,16 --requests 32 --out /tmp/bench.json --url ws://127.0.0.1:8000
                                                    # -> table with 3 rows; "BENCH OK errors=0"; exit 0
 kill %1
 uv run ptl site build && uv run ptl site check     # -> "SITE OK 8x2x5", exit 0
 uv run ptl mos aggregate --kit fixture --ratings tests/fixtures/mos   # -> "MOS OK langs=1 raters=4 excluded=1", exit 0
 ```
 
-`ptl report` and `ptl site build` / `ptl site check` read the committed `results/` and `site/audio/` trees; they work from a fresh clone once those committed results are present and fail with a message naming the missing file otherwise. `ptl smoke` and the `-m model` tests are the only steps that need real weights; unit tests run offline on CPU with `HF_HUB_OFFLINE=1`.
+`ptl report`, `ptl site build` and `ptl site check` read the committed `results/` and `site/audio/` trees. `ptl site build` renders a clear empty-state page when results or rendered audio have not been committed yet, and `ptl site check` accepts that page (`SITE OK 0x0x0`); once the data is present they render and validate the full grid. `ptl smoke` and the `-m model` tests are the only steps that need real weights; unit tests run offline on CPU with `HF_HUB_OFFLINE=1`.
 
 `--extra mlx` installs the Apple-silicon Whisper backend (`mlx-whisper`); on other platforms the CPU `faster-whisper` backend is available instead. Optional extras: `export` (coremltools, onnxruntime), `watermark` (audioseal), `integrations` (livekit-agents), `demo` (gradio, spaces) and `cloud` (modal).
 
@@ -145,21 +145,28 @@ The demo and API accept no reference audio anywhere: there is no upload box, no 
 ## Repository layout
 
 ```
-configs/                 model, eval, site and per-language/training YAML
+configs/                 model, eval, site, language, training and scaling YAML
 src/polyglot_tts/        Python package and `ptl` CLI
-  data/                  FLEURS / Common Voice preparation and leakage checks
-  model/                 tokenizer extension, warm start, LoRA, loader, synthesis
+  data/                  FLEURS / Common Voice preparation, code-switch sets, leakage checks
+  model/                 tokenizer extension, warm start, LoRA, loader, synthesis, export, dialogue
   train/                 precompute cache, trainer, smoke pipeline
-  eval/                  ASR, CER/WER, speaker similarity, UTMOS, report and gate
+  eval/                  ASR, CER/WER, speaker similarity, UTMOS, report, code-switch, watermark, scaling
   serve/                 FastAPI WebSocket server, client, benchmark
-  site/                  Jinja2 static sample grid and MOS rater page
+  site/                  Jinja2 static sample grid and optional Phase 2/3 sections
   mos/                   blind rating kits, statistics, aggregation
+  publish/               Hugging Face Hub adapter upload and model card (`ptl publish-adapters`)
+  cloud/                 Phase 3 cloud-GPU scaling runner (`ptl cloud plan|run`) with spend guard
   text/                  the single evaluation normaliser
+integrations/            voice-agent plugins, each with its own project environment
+  pipecat/               `pipecat-polyglot-tts` Pipecat 1.18 service and foundational example
+  livekit/               `livekit-plugins-polyglot` LiveKit Agents 1.8 plugin and example agent
+  conformance/           shared WebSocket protocol conformance suite
 tests/                   pytest suite (fixtures, recorded ASR, fake synth)
 docs/                    architecture notes and write-ups
+data/eval/codeswitch/    committed reviewed code-switch evaluation sets
 bench/                   benchmark sentences (FLEURS validation, CC-BY-4.0)
 voices/                  preset voice registry
-.github/                 CI workflows (lint, test, attribution)
+.github/workflows/       ci.yml (lint, test, integrations), attribution.yml, secrets.yml, pages.yml
 ```
 
 `results/`, `site/audio/` and `assets/tokenizer/` hold committed outputs once the full training and evaluation runs have produced them. Local data, model caches, adapters and run artifacts live under `data/`, `artifacts/` and `.env` and are never committed.

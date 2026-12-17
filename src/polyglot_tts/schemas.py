@@ -6,6 +6,8 @@ summaries, benchmark reports, and the MOS kit/key/ratings/result documents.
 
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel, ConfigDict, Field, RootModel
 
 from polyglot_tts.types import System
@@ -152,6 +154,9 @@ class BenchReport(BaseModel):
     torch: str
     device: str
     engine: str
+    vocoder: str = "torch"
+    batching: int = 1
+    healthz: dict[str, Any] = Field(default_factory=dict)
     system: System
     levels: list[BenchLevel]
     watermark_detect_rate_stream: float

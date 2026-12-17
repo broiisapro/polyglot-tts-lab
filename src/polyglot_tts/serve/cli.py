@@ -4,14 +4,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+import threading
+import time
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import httpx
 import typer
 import websockets
 
 from polyglot_tts.fakes import FakeSynthesizer
+from polyglot_tts.schemas import BenchReport
 from polyglot_tts.serve import bench as bench_mod
 from polyglot_tts.serve import client
 from polyglot_tts.serve.app import create_app
@@ -21,6 +26,31 @@ from polyglot_tts.types import StreamingSynthesizer
 app = typer.Typer(help="Streaming server, client and latency benchmark.")
 
 _MODEL_CONFIG_PATH = Path("configs/model.yaml")
+VOCODERS = ("torch", "coreml", "onnx")
+BUILT_VOCODERS = ("torch",)
+BUILT_BATCHING = 1
+LOCAL_SERVER_START_TIMEOUT_S = 60.0
+LOCAL_SERVER_STOP_TIMEOUT_S = 30.0
+
+
+def validate_vocoder(vocoder: str) -> None:
+    """Reject unknown vocoder names and backends that are not built yet."""
+    if vocoder not in VOCODERS:
+        raise typer.BadParameter(f"unknown vocoder {vocoder!r}; choose torch, coreml or onnx")
+    if vocoder not in BUILT_VOCODERS:
+        raise typer.BadParameter(
+            f"vocoder {vocoder!r} is not built yet; only --vocoder torch is available"
+        )
+
+
+def validate_batching(batching: int) -> None:
+    """Reject non-positive batch sizes and sizes that are not built yet."""
+    if batching < 1:
+        raise typer.BadParameter(f"--batching must be at least 1, got {batching}")
+    if batching != BUILT_BATCHING:
+        raise typer.BadParameter(
+            f"--batching {batching} is not built yet; only --batching 1 is available"
+        )
 
 
 @app.callback(invoke_without_command=True)
@@ -30,6 +60,10 @@ def serve(
     engine: str = typer.Option(
         "chatterbox", "--engine", help="Inference engine: chatterbox or fake."
     ),
+    vocoder: str = typer.Option(
+        "torch", "--vocoder", help="Vocoder backend: torch, coreml or onnx."
+    ),
+    batching: int = typer.Option(1, "--batching", help="Micro-batch size (only 1 is built)."),
     token_delay_ms: int = typer.Option(
         0, "--token-delay-ms", help="Per-token delay for the fake engine, in milliseconds."
     ),
@@ -37,10 +71,20 @@ def serve(
     """Start the streaming TTS API server."""
     if engine not in ("chatterbox", "fake"):
         raise typer.BadParameter(f"unknown engine {engine!r}; choose chatterbox or fake")
+    validate_vocoder(vocoder)
+    validate_batching(batching)
     if token_delay_ms < 0:
         raise typer.BadParameter("--token-delay-ms must not be negative")
     synthesizer, device = _build_synthesizer(engine, token_delay_ms)
-    run_server(synthesizer, device=device, engine_name=engine, host=host, port=port)
+    run_server(
+        synthesizer,
+        device=device,
+        engine_name=engine,
+        host=host,
+        port=port,
+        vocoder=vocoder,
+        batching=batching,
+    )
 
 
 def run_server(
@@ -50,6 +94,8 @@ def run_server(
     engine_name: str,
     host: str = "127.0.0.1",
     port: int = 8000,
+    vocoder: str = "torch",
+    batching: int = 1,
 ) -> None:
     """Serve one synthesizer until interrupted; logs READY once loaded."""
     import uvicorn
@@ -60,7 +106,14 @@ def run_server(
     def on_ready() -> None:
         ready_logger.info("READY device=%s", device)
 
-    application = create_app(engine, device=device, engine_name=engine_name, on_ready=on_ready)
+    application = create_app(
+        engine,
+        device=device,
+        engine_name=engine_name,
+        on_ready=on_ready,
+        vocoder=vocoder,
+        batching=batching,
+    )
     uvicorn.run(application, host=host, port=port)
 
 
@@ -136,34 +189,137 @@ def say(
     typer.echo(client.format_say_result(result))
 
 
+class _LocalBenchServer:
+    """A uvicorn server on an ephemeral local port in a background thread."""
+
+    def __init__(self, *, vocoder: str, batching: int) -> None:
+        self.vocoder = vocoder
+        self.batching = batching
+        self._server: Any = None
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> str:
+        """Start the server, wait until it is accepting, and return its URL."""
+        import uvicorn
+
+        validate_vocoder(self.vocoder)
+        validate_batching(self.batching)
+        synthesizer, device = _build_synthesizer("chatterbox", 0)
+        engine = Engine(synthesizer)
+        application = create_app(
+            engine,
+            device=device,
+            engine_name="chatterbox",
+            vocoder=self.vocoder,
+            batching=self.batching,
+        )
+        config = uvicorn.Config(
+            application,
+            host="127.0.0.1",
+            port=0,
+            log_level="warning",
+            lifespan="on",
+            access_log=False,
+        )
+        server = uvicorn.Server(config)
+        thread = threading.Thread(target=server.run, name="ptl-bench-server", daemon=True)
+        thread.start()
+        deadline = time.monotonic() + LOCAL_SERVER_START_TIMEOUT_S
+        while not server.started:
+            if time.monotonic() > deadline or not thread.is_alive():
+                server.should_exit = True
+                thread.join(timeout=LOCAL_SERVER_STOP_TIMEOUT_S)
+                raise RuntimeError("the local benchmark server did not start")
+            time.sleep(0.02)
+        port = int(server.servers[0].sockets[0].getsockname()[1])
+        self._server = server
+        self._thread = thread
+        return f"ws://127.0.0.1:{port}"
+
+    def stop(self) -> None:
+        """Ask the server to exit and wait for its thread to finish."""
+        server = self._server
+        thread = self._thread
+        self._server = None
+        self._thread = None
+        if server is None or thread is None:
+            return
+        server.should_exit = True
+        thread.join(timeout=LOCAL_SERVER_STOP_TIMEOUT_S)
+
+
+@contextmanager
+def _local_server(*, vocoder: str, batching: int) -> Iterator[str]:
+    """Run a local server for one benchmark and yield its WebSocket URL."""
+    server = _LocalBenchServer(vocoder=vocoder, batching=batching)
+    url = server.start()
+    try:
+        yield url
+    finally:
+        server.stop()
+
+
 def bench(
     concurrency: str,
     requests: int,
     out: Path,
-    url: str = client.DEFAULT_URL,
+    url: str | None = None,
     system: str = "ft",
     texts: Path | None = None,
+    engine: str = "torch",
+    batching: int = 1,
+    compare: Path | None = None,
 ) -> None:
     """Concurrent WebSocket benchmark; delegated to by `ptl bench`.
 
     The requested sentences default to ``bench/texts.jsonl`` (or the bundled
     fixture when that file is missing), and the output path falls back to
     ``results/bench/<chip-slug>.json`` when the documented default is passed.
+    ``engine`` selects the vocoder (torch, coreml or onnx). Without ``url`` a
+    local server is started for the run; with ``url`` the running server's
+    ``/healthz`` must report the requested vocoder and batching. ``compare``
+    loads a baseline report and prints per-level ratios and the c=16 speedup.
     """
     if system not in ("base", "ft"):
         raise typer.BadParameter(f"--system must be base or ft, got {system!r}")
+    if engine not in VOCODERS:
+        raise typer.BadParameter(f"unknown engine {engine!r}; choose torch, coreml or onnx")
+    if batching < 1:
+        raise typer.BadParameter(f"--batching must be at least 1, got {batching}")
     levels = _parse_concurrency(concurrency)
+    if url is None:
+        validate_vocoder(engine)
+        validate_batching(batching)
     try:
         bench_texts = bench_mod.load_texts(_resolved_texts(texts))
-        report = asyncio.run(
-            bench_mod.run_bench(
-                url=url,
-                concurrency=levels,
-                requests=requests,
-                texts=bench_texts,
-                system=system,
+        baseline = bench_mod.load_report(compare) if compare is not None else None
+        target_url = url
+        if target_url is None:
+            with _local_server(vocoder=engine, batching=batching) as local_url:
+                report = asyncio.run(
+                    _run_bench(
+                        local_url,
+                        concurrency=levels,
+                        requests=requests,
+                        texts=bench_texts,
+                        system=system,
+                        vocoder=engine,
+                        batching=batching,
+                    )
+                )
+        else:
+            report = asyncio.run(
+                _run_bench(
+                    target_url,
+                    concurrency=levels,
+                    requests=requests,
+                    texts=bench_texts,
+                    system=system,
+                    vocoder=engine,
+                    batching=batching,
+                )
             )
-        )
+        comparison = bench_mod.compare_reports(report, baseline) if baseline is not None else None
     except _CLIENT_FAILURES as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
@@ -171,11 +327,34 @@ def bench(
     bench_mod.write_report(report, out_path)
     typer.echo(f"wrote {out_path}")
     typer.echo(bench_mod.format_table(report))
+    if comparison is not None:
+        typer.echo(bench_mod.format_comparison(comparison))
     errors = sum(level.errors for level in report.levels)
     if errors:
         typer.echo(f"BENCH FAIL errors={errors}", err=True)
         raise typer.Exit(code=1)
     typer.echo("BENCH OK errors=0")
+
+
+async def _run_bench(
+    url: str,
+    *,
+    concurrency: list[int],
+    requests: int,
+    texts: list[bench_mod.BenchText],
+    system: str,
+    vocoder: str,
+    batching: int,
+) -> BenchReport:
+    return await bench_mod.run_bench(
+        url=url,
+        concurrency=concurrency,
+        requests=requests,
+        texts=texts,
+        system=system,
+        expected_vocoder=vocoder,
+        expected_batching=batching,
+    )
 
 
 def _parse_concurrency(value: str) -> list[int]:
@@ -211,6 +390,7 @@ _CLIENT_FAILURES = (
     ValueError,
     OSError,
     TimeoutError,
+    RuntimeError,
     httpx.HTTPError,
     websockets.WebSocketException,
 )

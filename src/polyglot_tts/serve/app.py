@@ -312,6 +312,8 @@ def create_app(
     device: str = "cpu",
     engine_name: str = "fake",
     on_ready: Callable[[], None] | None = None,
+    vocoder: str = "torch",
+    batching: int = 1,
 ) -> FastAPI:
     """Build the ASGI app around one engine instance."""
 
@@ -357,6 +359,8 @@ def create_app(
             "languages": engine.languages(),
             "voices": engine.voices(),
             "engine": engine_name,
+            "vocoder": vocoder,
+            "batching": batching,
             "sample_rate": engine.sample_rate,
             "watermarked": engine.watermarked,
         }

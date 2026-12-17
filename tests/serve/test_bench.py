@@ -175,9 +175,11 @@ def test_bench_cli_refuses_a_mismatched_running_server(
 def test_bench_cli_starts_a_local_server_when_no_url_is_given(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(
-        serve_cli, "_build_synthesizer", lambda engine_name, token_delay_ms: (FakeSynthesizer(), "cpu")
-    )
+    def fake_build(engine_name: str, token_delay_ms: int) -> tuple[FakeSynthesizer, str]:
+        del engine_name, token_delay_ms
+        return FakeSynthesizer(), "cpu"
+
+    monkeypatch.setattr(serve_cli, "_build_synthesizer", fake_build)
     out = tmp_path / "local.json"
     serve_cli.bench(concurrency="1", requests=1, out=out, url=None, texts=FIXTURE_TEXTS)
     captured = capsys.readouterr()
@@ -220,9 +222,9 @@ def test_compare_reports_prints_per_level_ratios_and_speedup_verdicts() -> None:
 
     result = bench.compare_reports(faster, baseline)
     assert [(row.concurrency, row.ratio) for row in result.levels] == [
-        (1, pytest.approx(1.25)),
-        (4, pytest.approx(1.0)),
-        (16, pytest.approx(1.5)),
+        (1, 1.25),
+        (4, 1.0),
+        (16, 1.5),
     ]
     assert result.speedup == pytest.approx(1.5)
     assert result.passed is True

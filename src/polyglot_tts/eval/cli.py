@@ -226,10 +226,13 @@ def evaluate_language(
     model_config: Path = DEFAULT_MODEL_CONFIG,
     audio_root: Path = DEFAULT_AUDIO_ROOT,
     results_dir: Path = DEFAULT_RESULTS_DIR,
+    seeds: int = 1,
 ) -> int:
     """Run one language end to end; returns the process exit code."""
     if engine not in ("chatterbox", "fake"):
         return _fail(f"unknown engine {engine!r}; expected chatterbox or fake", USAGE_EXIT)
+    if seeds < 1:
+        return _fail(f"--seeds must be at least 1, got {seeds}", USAGE_EXIT)
     try:
         eval_config = load_eval_config(config)
         model_settings = load_model_config(model_config)
@@ -310,6 +313,7 @@ def evaluate_language(
             audio_root=audio_root,
             anchor=anchor,
             bootstrap=eval_config.bootstrap,
+            seeds=seeds,
         )
     except (KeyError, OSError, PolyglotTTSError, ValueError) as error:
         return _fail(str(error), RUNTIME_EXIT)
@@ -354,6 +358,9 @@ def evaluate(
         DEFAULT_AUDIO_ROOT, "--audio-root", help="Synthesised audio root."
     ),
     results_dir: Path = typer.Option(DEFAULT_RESULTS_DIR, "--results", help="Results directory."),
+    seeds: int = typer.Option(
+        1, "--seeds", help="Number of synthesis seeds per system (base and ft share each)."
+    ),
 ) -> None:
     """Evaluate the selected systems for one language."""
     if ctx.invoked_subcommand is not None:
@@ -374,6 +381,7 @@ def evaluate(
         model_config=model_config,
         audio_root=audio_root,
         results_dir=results_dir,
+        seeds=seeds,
     )
     raise typer.Exit(code=code)
 

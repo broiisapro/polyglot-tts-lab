@@ -64,6 +64,16 @@ class SystemMetrics(BaseModel):
     sim_wavlm: float | None = None
     sim_ecapa: float | None = None
     utmos: float | None = None
+    cer_seed_mean: float | None = None
+    cer_seed_std: float | None = None
+    wer_seed_mean: float | None = None
+    wer_seed_std: float | None = None
+    sim_wavlm_seed_mean: float | None = None
+    sim_wavlm_seed_std: float | None = None
+    sim_ecapa_seed_mean: float | None = None
+    sim_ecapa_seed_std: float | None = None
+    utmos_seed_mean: float | None = None
+    utmos_seed_std: float | None = None
 
 
 class AdapterInfo(BaseModel):
@@ -93,7 +103,7 @@ class EvalSummary(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: int = 1
+    schema_version: int = 2
     lang: str
     fleurs_config: str
     n_utts: int

@@ -13,7 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from polyglot_tts.config import LANGUAGES, EvalConfig, load_eval_config
-from polyglot_tts.schemas import BenchReport, EvalSummary, MosResult
+from polyglot_tts.schemas import BenchReport, EvalSummary, MosResult, SystemMetrics
 
 README_START = "<!-- results:start -->"
 README_END = "<!-- results:end -->"
@@ -120,6 +120,13 @@ def _fmt(value: float | None, digits: int = 3) -> str:
     return f"{value:.{digits}f}"
 
 
+def _cer_cell(metrics: SystemMetrics) -> str:
+    """CER cell: mean ± std across seeds when present, else the point CER."""
+    if metrics.cer_seed_mean is not None and metrics.cer_seed_std is not None:
+        return f"{_fmt(metrics.cer_seed_mean)} ± {_fmt(metrics.cer_seed_std)}"
+    return _fmt(metrics.cer)
+
+
 def _pair(base_value: float | None, ft_value: float | None, digits: int = 3) -> str:
     if base_value is None and ft_value is None:
         return "n/a"
@@ -170,9 +177,9 @@ def _eval_table(summaries: dict[str, EvalSummary]) -> list[str]:
             "{ecapa} | {utmos} | {flags} |".format(
                 lang=lang,
                 source=summary.adapter.train_source,
-                gt=_fmt(gt.cer),
-                base=_fmt(base.cer),
-                ft=_fmt(ft.cer),
+                gt=_cer_cell(gt),
+                base=_cer_cell(base),
+                ft=_cer_cell(ft),
                 change="n/a" if change is None else f"{change * 100:+.1f}%",
                 wavlm=_pair(base.sim_wavlm, ft.sim_wavlm),
                 ecapa=_pair(base.sim_ecapa, ft.sim_ecapa),
@@ -310,9 +317,9 @@ def _readme_table(summaries: dict[str, EvalSummary]) -> list[str]:
         lines.append(
             "| {lang} | {gt} | {base} | {ft_low} | {change} | {wavlm} | {ecapa} | {utmos} |".format(
                 lang=lang,
-                gt=_fmt(gt.cer),
-                base=_fmt(base.cer),
-                ft_low=f"{_fmt(ft.cer)} ({_fmt(low)}\u2013{_fmt(high)})",
+                gt=_cer_cell(gt),
+                base=_cer_cell(base),
+                ft_low=f"{_cer_cell(ft)} ({_fmt(low)}\u2013{_fmt(high)})",
                 change="n/a" if change is None else f"{change * 100:+.1f}%",
                 wavlm=_pair(base.sim_wavlm, ft.sim_wavlm),
                 ecapa=_pair(base.sim_ecapa, ft.sim_ecapa),

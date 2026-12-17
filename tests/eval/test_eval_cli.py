@@ -306,3 +306,51 @@ def test_fixture_results_validate_against_the_schemas() -> None:
     assert bench.chip == "Apple M5"
     assert [level.concurrency for level in bench.levels] == [1, 4, 16]
     assert bench.git_sha == "fixture"
+
+
+def test_eval_cli_seeds_option_and_validation(tmp_path: Path) -> None:
+    out = tmp_path / "pa.json"
+    result = CliRunner().invoke(
+        eval_app,
+        [
+            "--lang",
+            "pa",
+            "--systems",
+            "base,ft",
+            "--engine",
+            "fake",
+            "--asr",
+            "recorded",
+            "--items",
+            str(PA_ITEMS),
+            "--out",
+            str(out),
+            "--audio-root",
+            str(tmp_path / "audio"),
+            "--seeds",
+            "2",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    summary = EvalSummary.model_validate_json(out.read_text(encoding="utf-8"))
+    assert summary.schema_version == 2
+    assert summary.systems["ft"].cer_seed_mean is not None
+    assert summary.systems["ft"].cer_seed_std is not None
+    assert summary.systems["base"].wer_seed_mean is not None
+    utts = [json.loads(line) for line in (tmp_path / "pa.utts.jsonl").read_text().splitlines()]
+    assert len(utts) == 2 * 2 * len(load_eval_items(PA_ITEMS))
+    assert {row["seed_index"] for row in utts if row["system"] == "base"} == {0, 1}
+
+    assert (
+        evaluate_language(
+            lang="pa",
+            systems="base",
+            seeds=0,
+            engine="fake",
+            asr="recorded",
+            items=PA_ITEMS,
+            out=tmp_path / "x.json",
+            audio_root=tmp_path / "a2",
+        )
+        == 2
+    )

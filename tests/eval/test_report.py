@@ -374,3 +374,29 @@ def test_report_cli_readme_update_and_check(tmp_path: Path) -> None:
     )
     assert result.exit_code == 1
     assert "results:start" in result.output
+
+
+def test_report_and_readme_show_seed_mean_and_std_when_present(tmp_path: Path) -> None:
+    from polyglot_tts.eval.report import render_readme_block
+
+    results = copy_fixture_results(tmp_path)
+    for lang in LANGS:
+        patch_summary(
+            results,
+            lang,
+            {
+                "base": {"cer_seed_mean": 0.900, "cer_seed_std": 0.020},
+                "ft": {"cer_seed_mean": 0.160, "cer_seed_std": 0.012},
+            },
+        )
+    report = render_report(results)
+    pa_row = next(line for line in report.splitlines() if line.startswith("| pa |"))
+    assert "0.900 \u00b1 0.020" in pa_row
+    assert "0.160 \u00b1 0.012" in pa_row
+    assert "0.160 \u00b1 0.012" not in render_report(FIXTURE_RESULTS)
+
+    block = render_readme_block(results)
+    pa_block = next(line for line in block.splitlines() if line.startswith("| pa |"))
+    assert "0.900 \u00b1 0.020" in pa_block
+    assert "0.160 \u00b1 0.012 (0.136\u20130.184)" in pa_block
+    assert "\u00b1" not in render_readme_block(FIXTURE_RESULTS)

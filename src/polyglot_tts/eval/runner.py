@@ -35,7 +35,7 @@ from polyglot_tts.audio import load_audio, save_wav
 from polyglot_tts.config import BootstrapSettings
 from polyglot_tts.eval.asr import AsrBackend
 from polyglot_tts.eval.bootstrap import bootstrap_corpus
-from polyglot_tts.eval.metrics import utterance_cer, utterance_wer
+from polyglot_tts.eval.metrics import corpus_cer, corpus_wer, utterance_cer, utterance_wer
 from polyglot_tts.eval.speaker import MIN_SCORER_S, SpeakerScorer, to_16k
 from polyglot_tts.eval.utmos import NaturalnessScorer
 from polyglot_tts.schemas import (
@@ -80,6 +80,7 @@ class UtteranceScore:
     duration_s: float = 0.0
     short_output: bool = False
     scorer_error: str | None = None
+    seed_index: int = 0
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -94,6 +95,7 @@ class UtteranceScore:
             "duration_s": self.duration_s,
             "short_output": self.short_output,
             "scorer_error": self.scorer_error,
+            "seed_index": self.seed_index,
         }
 
 
@@ -126,14 +128,34 @@ def seed_for_utt(utt_id: str) -> int:
     return int(hashlib.sha256(utt_id.encode("utf-8")).hexdigest()[:8], 16) % 2**31
 
 
+def seed_for_utt_k(utt_id: str, k: int = 0) -> int:
+    """Per-utterance seed for seed index `k` (FR-2.3).
+
+    `k == 0` reproduces the original single-seed value exactly; `k > 0`
+    hashes `f"{utt_id}:{k}"` so every seed index is independent and
+    deterministic.
+    """
+    if k < 0:
+        raise ValueError(f"seed index must be non-negative, got {k}")
+    if k == 0:
+        return seed_for_utt(utt_id)
+    payload = f"{utt_id}:{k}".encode()
+    return int(hashlib.sha256(payload).hexdigest()[:8], 16) % 2**31
+
+
 def utc_now() -> str:
     """UTC timestamp in the format the schemas use."""
     return datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
-def audio_path(root: Path, lang: str, system: str, utt_id: str) -> Path:
-    """Where one system's utterance audio lives under `root`."""
-    return root / lang / system / f"{utt_id}.wav"
+def audio_path(root: Path, lang: str, system: str, utt_id: str, seed_index: int = 0) -> Path:
+    """Where one system's utterance audio lives under `root`, keyed by seed.
+
+    Seed index 0 keeps the original single-seed path so existing caches and
+    single-seed runs are unchanged; other seeds get a `.seed<k>` suffix.
+    """
+    name = f"{utt_id}.wav" if seed_index == 0 else f"{utt_id}.seed{seed_index}.wav"
+    return root / lang / system / name
 
 
 def load_eval_items(path: str | Path) -> list[EvalItem]:
@@ -152,28 +174,32 @@ def synthesize_systems(
     systems: Sequence[System] = SYNTH_SYSTEMS,
     voice_id: str = DEFAULT_VOICE,
     audio_root: Path = DEFAULT_AUDIO_ROOT,
+    seeds: int = 1,
 ) -> list[Path]:
-    """Phase 1: synthesise the requested non-gt systems; skip existing files."""
+    """Phase 1: synthesise the non-gt systems per seed; skip existing files."""
+    if seeds < 1:
+        raise ValueError(f"seeds must be at least 1, got {seeds}")
     written: list[Path] = []
     for item in items:
-        seed = seed_for_utt(item.utt_id)
-        for system in systems:
-            if system == "gt":
-                continue
-            out = audio_path(audio_root, item.lang, system, item.utt_id)
-            if out.exists():
-                continue
-            out.parent.mkdir(parents=True, exist_ok=True)
-            request = SynthRequest(
-                text=item.text,
-                language=item.lang,
-                voice_id=voice_id,
-                system=system,
-                seed=seed,
-            )
-            result = synthesizer.synthesize(request)
-            save_wav(result.audio, out)
-            written.append(out)
+        for k in range(seeds):
+            seed = seed_for_utt_k(item.utt_id, k)
+            for system in systems:
+                if system == "gt":
+                    continue
+                out = audio_path(audio_root, item.lang, system, item.utt_id, k)
+                if out.exists():
+                    continue
+                out.parent.mkdir(parents=True, exist_ok=True)
+                request = SynthRequest(
+                    text=item.text,
+                    language=item.lang,
+                    voice_id=voice_id,
+                    system=system,
+                    seed=seed,
+                )
+                result = synthesizer.synthesize(request)
+                save_wav(result.audio, out)
+                written.append(out)
     return written
 
 
@@ -207,10 +233,10 @@ def resolve_anchor(
     return load_audio(ensure_anchor(voice_id))
 
 
-def _system_audio(item: EvalItem, system: System, audio_root: Path) -> Audio:
+def _system_audio(item: EvalItem, system: System, audio_root: Path, seed_index: int = 0) -> Audio:
     if system == "gt":
         return load_audio(item.gt_audio_path)
-    return load_audio(audio_path(audio_root, item.lang, system, item.utt_id))
+    return load_audio(audio_path(audio_root, item.lang, system, item.utt_id, seed_index))
 
 
 def _mean(values: Sequence[float]) -> float | None:
@@ -228,6 +254,109 @@ def _attempt_score(name: str, call: Callable[[], float], errors: list[str]) -> f
         return None
 
 
+@dataclass
+class _PassResult:
+    """One (system, seed) scoring pass over all eval items."""
+
+    references: list[str]
+    hypotheses: list[str]
+    rows: list[UtteranceScore]
+    sim_wavlm: list[float]
+    sim_ecapa: list[float]
+    utmos: list[float]
+
+
+def _score_pass(
+    items: Sequence[EvalItem],
+    system: System,
+    *,
+    seed_index: int,
+    scorers: ScorerSet,
+    lang: str,
+    whisper_code: str,
+    audio_root: Path,
+    anchor_16k: Audio | None,
+    failed_utts: set[str],
+) -> _PassResult:
+    """Score one system's audio for one seed index over every item."""
+    references: list[str] = []
+    hypotheses: list[str] = []
+    rows: list[UtteranceScore] = []
+    sim_wavlm: list[float] = []
+    sim_ecapa: list[float] = []
+    utmos: list[float] = []
+    for item in items:
+        audio = to_16k(_system_audio(item, system, audio_root, seed_index))
+        duration_s = audio.duration_s
+        empty = len(audio.samples) == 0
+        if empty:
+            hypothesis = ""
+        else:
+            hypothesis = scorers.asr.transcribe(audio, whisper_code, key=f"{system}/{item.utt_id}")
+        reference = item.text_norm
+        normalised = normalize_for_eval(hypothesis, lang)
+        references.append(reference)
+        hypotheses.append(normalised)
+        row_sim_wavlm: float | None = None
+        row_sim_ecapa: float | None = None
+        row_utmos: float | None = None
+        errors: list[str] = []
+        if system != "gt" and not empty:
+            if scorers.sim_wavlm is not None and anchor_16k is not None:
+                wavlm = scorers.sim_wavlm
+                row_sim_wavlm = _attempt_score(
+                    "sim_wavlm", partial(wavlm.similarity, audio, anchor_16k), errors
+                )
+                if row_sim_wavlm is not None:
+                    sim_wavlm.append(row_sim_wavlm)
+            if scorers.sim_ecapa is not None and anchor_16k is not None:
+                ecapa = scorers.sim_ecapa
+                row_sim_ecapa = _attempt_score(
+                    "sim_ecapa", partial(ecapa.similarity, audio, anchor_16k), errors
+                )
+                if row_sim_ecapa is not None:
+                    sim_ecapa.append(row_sim_ecapa)
+            if scorers.utmos is not None:
+                naturalness = scorers.utmos
+                row_utmos = _attempt_score("utmos", partial(naturalness.score, audio), errors)
+                if row_utmos is not None:
+                    utmos.append(row_utmos)
+        row_scorer_error = "; ".join(errors) if errors else None
+        if row_scorer_error is not None:
+            failed_utts.add(item.utt_id)
+        rows.append(
+            UtteranceScore(
+                utt_id=item.utt_id,
+                lang=lang,
+                system=system,
+                cer=utterance_cer(reference, normalised),
+                wer=utterance_wer(reference, normalised),
+                sim_wavlm=row_sim_wavlm,
+                sim_ecapa=row_sim_ecapa,
+                utmos=row_utmos,
+                duration_s=duration_s,
+                short_output=duration_s < MIN_SCORER_S,
+                scorer_error=row_scorer_error,
+                seed_index=seed_index,
+            )
+        )
+    return _PassResult(
+        references=references,
+        hypotheses=hypotheses,
+        rows=rows,
+        sim_wavlm=sim_wavlm,
+        sim_ecapa=sim_ecapa,
+        utmos=utmos,
+    )
+
+
+def _seed_std(values: Sequence[float]) -> float | None:
+    """Population standard deviation across seeds, or None for no values."""
+    if not values:
+        return None
+    return float(np.std(np.asarray(values, dtype=np.float64)))
+
+
 def score_systems(
     items: Sequence[EvalItem],
     scorers: ScorerSet,
@@ -239,8 +368,16 @@ def score_systems(
     audio_root: Path = DEFAULT_AUDIO_ROOT,
     anchor: Audio | None = None,
     bootstrap: BootstrapSettings | None = None,
+    seeds: int = 1,
 ) -> tuple[dict[str, SystemMetrics], list[UtteranceScore]]:
-    """Phase 2: score every requested system and return metrics plus rows."""
+    """Phase 2: score every requested system and return metrics plus rows.
+
+    With `seeds > 1`, base and ft are scored once per seed index and the
+    system's CER/WER CI is bootstrapped over the pooled utterances of all
+    seeds; gt is the same real recording every time and is scored once.
+    """
+    if seeds < 1:
+        raise ValueError(f"seeds must be at least 1, got {seeds}")
     settings = bootstrap if bootstrap is not None else BootstrapSettings()
     anchor_16k = to_16k(anchor) if anchor is not None else None
     if any(scorer is not None for scorer in (scorers.sim_wavlm, scorers.sim_ecapa)):
@@ -251,67 +388,25 @@ def score_systems(
     rows: list[UtteranceScore] = []
     failed_utts: set[str] = set()
     for system in systems:
-        references: list[str] = []
-        hypotheses: list[str] = []
-        sim_wavlm: list[float] = []
-        sim_ecapa: list[float] = []
-        utmos: list[float] = []
-        for item in items:
-            audio = to_16k(_system_audio(item, system, audio_root))
-            duration_s = audio.duration_s
-            empty = len(audio.samples) == 0
-            if empty:
-                hypothesis = ""
-            else:
-                hypothesis = scorers.asr.transcribe(
-                    audio, whisper_code, key=f"{system}/{item.utt_id}"
-                )
-            reference = item.text_norm
-            normalised = normalize_for_eval(hypothesis, lang)
-            references.append(reference)
-            hypotheses.append(normalised)
-            row_sim_wavlm: float | None = None
-            row_sim_ecapa: float | None = None
-            row_utmos: float | None = None
-            errors: list[str] = []
-            if system != "gt" and not empty:
-                if scorers.sim_wavlm is not None and anchor_16k is not None:
-                    wavlm = scorers.sim_wavlm
-                    row_sim_wavlm = _attempt_score(
-                        "sim_wavlm", partial(wavlm.similarity, audio, anchor_16k), errors
-                    )
-                    if row_sim_wavlm is not None:
-                        sim_wavlm.append(row_sim_wavlm)
-                if scorers.sim_ecapa is not None and anchor_16k is not None:
-                    ecapa = scorers.sim_ecapa
-                    row_sim_ecapa = _attempt_score(
-                        "sim_ecapa", partial(ecapa.similarity, audio, anchor_16k), errors
-                    )
-                    if row_sim_ecapa is not None:
-                        sim_ecapa.append(row_sim_ecapa)
-                if scorers.utmos is not None:
-                    naturalness = scorers.utmos
-                    row_utmos = _attempt_score("utmos", partial(naturalness.score, audio), errors)
-                    if row_utmos is not None:
-                        utmos.append(row_utmos)
-            row_scorer_error = "; ".join(errors) if errors else None
-            if row_scorer_error is not None:
-                failed_utts.add(item.utt_id)
-            rows.append(
-                UtteranceScore(
-                    utt_id=item.utt_id,
-                    lang=lang,
-                    system=system,
-                    cer=utterance_cer(reference, normalised),
-                    wer=utterance_wer(reference, normalised),
-                    sim_wavlm=row_sim_wavlm,
-                    sim_ecapa=row_sim_ecapa,
-                    utmos=row_utmos,
-                    duration_s=duration_s,
-                    short_output=duration_s < MIN_SCORER_S,
-                    scorer_error=row_scorer_error,
-                )
+        passes = 1 if system == "gt" else seeds
+        results = [
+            _score_pass(
+                items,
+                system,
+                seed_index=k,
+                scorers=scorers,
+                lang=lang,
+                whisper_code=whisper_code,
+                audio_root=audio_root,
+                anchor_16k=anchor_16k,
+                failed_utts=failed_utts,
             )
+            for k in range(passes)
+        ]
+        references = [ref for result in results for ref in result.references]
+        hypotheses = [hyp for result in results for hyp in result.hypotheses]
+        for result in results:
+            rows.extend(result.rows)
         boot = bootstrap_corpus(
             references,
             hypotheses,
@@ -319,13 +414,42 @@ def score_systems(
             seed=settings.seed,
             ci=settings.ci,
         )
+        all_wavlm = [value for result in results for value in result.sim_wavlm]
+        all_ecapa = [value for result in results for value in result.sim_ecapa]
+        all_utmos = [value for result in results for value in result.utmos]
+        seed_fields: dict[str, float | None] = {}
+        if seeds > 1:
+            per_seed_cer = [corpus_cer(r.references, r.hypotheses) for r in results]
+            per_seed_wer = [corpus_wer(r.references, r.hypotheses) for r in results]
+            per_seed_wavlm = [
+                value for value in (_mean(r.sim_wavlm) for r in results) if value is not None
+            ]
+            per_seed_ecapa = [
+                value for value in (_mean(r.sim_ecapa) for r in results) if value is not None
+            ]
+            per_seed_utmos = [
+                value for value in (_mean(r.utmos) for r in results) if value is not None
+            ]
+            seed_fields = {
+                "cer_seed_mean": _mean(per_seed_cer),
+                "cer_seed_std": _seed_std(per_seed_cer),
+                "wer_seed_mean": _mean(per_seed_wer),
+                "wer_seed_std": _seed_std(per_seed_wer),
+                "sim_wavlm_seed_mean": _mean(per_seed_wavlm),
+                "sim_wavlm_seed_std": _seed_std(per_seed_wavlm),
+                "sim_ecapa_seed_mean": _mean(per_seed_ecapa),
+                "sim_ecapa_seed_std": _seed_std(per_seed_ecapa),
+                "utmos_seed_mean": _mean(per_seed_utmos),
+                "utmos_seed_std": _seed_std(per_seed_utmos),
+            }
         metrics[system] = SystemMetrics(
             cer=boot.cer,
             cer_ci95=boot.cer_ci95,
             wer=boot.wer,
-            sim_wavlm=_mean(sim_wavlm),
-            sim_ecapa=_mean(sim_ecapa),
-            utmos=_mean(utmos),
+            sim_wavlm=_mean(all_wavlm),
+            sim_ecapa=_mean(all_ecapa),
+            utmos=_mean(all_utmos),
+            **seed_fields,
         )
     failed = len(failed_utts)
     if failed > MAX_SCORER_FAILURE_RATE * len(items):
@@ -348,8 +472,11 @@ def run_evaluation(
     audio_root: Path = DEFAULT_AUDIO_ROOT,
     anchor: Audio | None = None,
     bootstrap: BootstrapSettings | None = None,
+    seeds: int = 1,
 ) -> tuple[EvalSummary, list[UtteranceScore]]:
     """Run phase 1, release the synthesizer, then run phase 2."""
+    if seeds < 1:
+        raise ValueError(f"seeds must be at least 1, got {seeds}")
     synthesizer = synthesizer_factory()
     synthesize_systems(
         items,
@@ -357,6 +484,7 @@ def run_evaluation(
         systems=systems,
         voice_id=context.voice_id,
         audio_root=audio_root,
+        seeds=seeds,
     )
     del synthesizer
     gc.collect()
@@ -371,6 +499,7 @@ def run_evaluation(
         audio_root=audio_root,
         anchor=anchor,
         bootstrap=bootstrap,
+        seeds=seeds,
     )
     summary = EvalSummary(
         lang=context.lang,

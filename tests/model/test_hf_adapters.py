@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import shutil
 from pathlib import Path
@@ -249,3 +250,166 @@ def test_serve_cli_accepts_adapter_source(monkeypatch: pytest.MonkeyPatch) -> No
     help_result = runner.invoke(app, ["serve", "--help"])
     plain_help = re.sub(r"\x1b\[[0-9;]*m", "", help_result.output)
     assert "--adapter" in plain_help
+
+
+def test_eval_cli_adapter_accepts_hf_source_with_mocked_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    snapshot, _, _ = make_snapshot(tmp_path)
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def fake_snapshot_download(repo_id: str, **kwargs: Any) -> str:
+        calls.append((repo_id, kwargs))
+        return str(snapshot)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot_download)
+    out = tmp_path / "eval-pa.json"
+    result = runner.invoke(
+        app,
+        [
+            "eval",
+            "--lang",
+            "pa",
+            "--systems",
+            "base",
+            "--engine",
+            "fake",
+            "--asr",
+            "recorded",
+            "--items",
+            "tests/fixtures/fleurs_mini/pa/eval.jsonl",
+            "--out",
+            str(out),
+            "--audio-root",
+            str(tmp_path / "audio"),
+            "--adapter",
+            "hf://alice/polyglot-tts-lab-adapters/pa@rev42",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert calls == [
+        (
+            "alice/polyglot-tts-lab-adapters",
+            {"allow_patterns": ["pa/**", "tokenizer/**"], "revision": "rev42"},
+        )
+    ]
+    summary = json.loads(out.read_text(encoding="utf-8"))
+    assert summary["adapter"]["path"] == str(snapshot / "pa")
+
+
+def _fixture_bundle(tmp_path: Path) -> Any:
+    synth = build_fixture_synth(
+        tmp_path / "bundle",
+        tokenizer_dir=tmp_path / "missing-tokenizer",
+        adapter_dir=tmp_path / "missing-adapters",
+    )
+    return synth._bundle
+
+
+def test_synth_from_config_resolves_hf_adapter_with_mocked_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from polyglot_tts.config import load_model_config
+    from polyglot_tts.model import synth as synth_mod
+
+    snapshot, _, _ = make_snapshot(tmp_path)
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def fake_snapshot_download(repo_id: str, **kwargs: Any) -> str:
+        calls.append((repo_id, kwargs))
+        return str(snapshot)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot_download)
+    monkeypatch.setattr(
+        synth_mod, "load_chatterbox", lambda config, device=None: _fixture_bundle(tmp_path)
+    )
+    config = load_model_config(REPO_ROOT / "configs/model.yaml")
+    synth = ChatterboxSynth.from_config(
+        model_config=config,
+        adapter_dir="hf://alice/polyglot-tts-lab-adapters/pa@rev7",
+    )
+    assert synth._adapter_dir == snapshot
+    assert calls == [
+        (
+            "alice/polyglot-tts-lab-adapters",
+            {"allow_patterns": ["pa/**", "tokenizer/**"], "revision": "rev7"},
+        )
+    ]
+
+
+def test_serve_build_resolves_hf_adapter_with_mocked_download(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from polyglot_tts.model import synth as synth_mod
+
+    snapshot, _, _ = make_snapshot(tmp_path)
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    def fake_snapshot_download(repo_id: str, **kwargs: Any) -> str:
+        calls.append((repo_id, kwargs))
+        return str(snapshot)
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot_download)
+    monkeypatch.setattr(
+        synth_mod, "load_chatterbox", lambda config, device=None: _fixture_bundle(tmp_path)
+    )
+    synth, _device = serve_cli._load_chatterbox_synth(
+        "hf://alice/polyglot-tts-lab-adapters/pa@rev9"
+    )
+    assert isinstance(synth, ChatterboxSynth)
+    assert synth._adapter_dir == snapshot
+    assert calls == [
+        (
+            "alice/polyglot-tts-lab-adapters",
+            {"allow_patterns": ["pa/**", "tokenizer/**"], "revision": "rev9"},
+        )
+    ]
+
+
+def test_say_cli_adapter_resolves_hf_source_and_serves_locally(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    snapshot, _, _ = make_snapshot(tmp_path)
+    calls: list[tuple[str, dict[str, Any]]] = []
+    built: list[str | None] = []
+
+    def fake_snapshot_download(repo_id: str, **kwargs: Any) -> str:
+        calls.append((repo_id, kwargs))
+        return str(snapshot)
+
+    def fake_build(
+        engine_name: str, token_delay_ms: int, adapter: str | None = None
+    ) -> tuple[Any, str]:
+        del engine_name, token_delay_ms
+        built.append(adapter)
+        from polyglot_tts.fakes import FakeSynthesizer
+
+        return FakeSynthesizer(), "cpu"
+
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", fake_snapshot_download)
+    monkeypatch.setattr(serve_cli, "_build_synthesizer", fake_build)
+    out = tmp_path / "say.wav"
+    result = runner.invoke(
+        app,
+        [
+            "say",
+            "--text",
+            "hello there",
+            "--lang",
+            "pa",
+            "--out",
+            str(out),
+            "--adapter",
+            "hf://alice/polyglot-tts-lab-adapters/pa@rev3",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "ttfa_ms=" in result.output
+    assert out.is_file()
+    assert calls == [
+        (
+            "alice/polyglot-tts-lab-adapters",
+            {"allow_patterns": ["pa/**", "tokenizer/**"], "revision": "rev3"},
+        )
+    ]
+    assert built == [str(snapshot)]

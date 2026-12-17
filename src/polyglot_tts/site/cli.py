@@ -75,9 +75,10 @@ def build(
     except (OSError, ValueError) as error:
         typer.echo(f"error: {error}", err=True)
         raise typer.Exit(code=1) from error
+    note = " (no results yet)" if report.empty else ""
     typer.echo(
         f"SITE BUILT {report.languages}x{report.systems}x{report.sentences_per_language} "
-        f"clips={report.clips} -> {report.out}"
+        f"clips={report.clips} -> {report.out}{note}"
     )
 
 

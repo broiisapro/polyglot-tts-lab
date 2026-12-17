@@ -258,3 +258,44 @@ def test_build_requires_a_summary_for_every_language(tmp_path: Path) -> None:
     (results / "eval" / "ro.json").unlink()
     with pytest.raises(FileNotFoundError, match="ro"):
         site_build.build_site(results=results, audio=audio, out=tmp_path / "dist")
+
+
+def test_build_without_results_renders_empty_state_page(tmp_path: Path) -> None:
+    results = tmp_path / "results"
+    audio = tmp_path / "audio"
+    dist = tmp_path / "dist"
+    report = site_build.build_site(results=results, audio=audio, out=dist)
+    assert report.empty is True
+    assert (report.languages, report.clips) == (0, 0)
+    html = (dist / "index.html").read_text(encoding="utf-8")
+    assert "No results yet" in html
+    assert "<audio" not in html
+    assert 'name="ptl-empty"' in html
+    assert (dist / "site.css").is_file()
+    result = site_check.check_site(dist)
+    assert result.ok, result.problems
+    assert result.grid == "0x0x0"
+
+
+def test_cli_builds_and_checks_the_empty_state_page(tmp_path: Path) -> None:
+    results = tmp_path / "results"
+    audio = tmp_path / "audio"
+    dist = tmp_path / "dist"
+    built = runner.invoke(
+        site_app,
+        [
+            "build",
+            "--results",
+            str(results),
+            "--audio",
+            str(audio),
+            "--out",
+            str(dist),
+        ],
+    )
+    assert built.exit_code == 0, built.output
+    assert "SITE BUILT 0x0x0" in built.output
+    assert "no results yet" in built.output.lower()
+    checked = runner.invoke(site_app, ["check", "--out", str(dist)])
+    assert checked.exit_code == 0, checked.output
+    assert "SITE OK 0x0x0" in checked.output

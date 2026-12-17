@@ -120,6 +120,7 @@ class BuildReport:
     sentences_per_language: int
     clips: int
     out: Path
+    empty: bool = False
 
 
 def _fmt(value: float | None, digits: int = 3) -> str:
@@ -239,15 +240,29 @@ def build_site(
     audio = Path(audio)
     out = Path(out)
     manifest_path = audio / "sentences.json"
-    if not manifest_path.is_file():
-        raise FileNotFoundError(
-            f"no sentence manifest at {manifest_path}; run `ptl site render-audio` first"
-        )
-    sentences = load_sentences(manifest_path)
-    summaries = load_summaries(results)
+    empty = False
+    sentences: SiteSentences | None = None
+    if manifest_path.is_file():
+        sentences = load_sentences(manifest_path)
+        summaries = load_summaries(results)
+    else:
+        try:
+            summaries = load_summaries(results)
+        except FileNotFoundError:
+            summaries = {}
+        if not summaries:
+            empty = True
+        else:
+            raise FileNotFoundError(
+                f"no sentence manifest at {manifest_path}; run `ptl site render-audio` first"
+            )
     bench_tables = [_bench_view(report) for report, _raw in load_bench_reports(results)]
     language_configs = load_language_configs(languages_dir)
-    grid = _grid(sentences, summaries, results, language_configs)
+    if empty:
+        grid: list[LanguageGrid] = []
+    else:
+        assert sentences is not None
+        grid = _grid(sentences, summaries, results, language_configs)
 
     out.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(STATIC_DIR / STYLESHEET, out / STYLESHEET)
@@ -274,6 +289,7 @@ def build_site(
     template = environment.get_template(INDEX_TEMPLATE)
     payload = template.render(
         grid=grid,
+        empty=empty,
         n_languages=len(grid),
         n_systems=2,
         n_sentences=len(grid[0].sentences) if grid else 0,
@@ -287,8 +303,9 @@ def build_site(
     (out / "index.html").write_text(payload, encoding="utf-8")
     return BuildReport(
         languages=len(grid),
-        systems=2,
+        systems=2 if grid else 0,
         sentences_per_language=len(grid[0].sentences) if grid else 0,
         clips=clips,
         out=out,
+        empty=empty,
     )

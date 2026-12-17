@@ -21,6 +21,7 @@ EXTERNAL_ASSET_RE = re.compile(
 )
 AUDIO_REFERENCE_RE = re.compile(r"^audio/(?P<lang>[^/]+)/(?P<system>[^/]+)/(?P<name>[^/]+\.mp3)$")
 SKIPPED_PREFIXES = ("http://", "https://", "//", "#", "mailto:", "tel:", "data:")
+EMPTY_PAGE_RE = re.compile(r'<meta\s+name="ptl-empty"\s+content="true"\s*/?>', re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,7 @@ def check_site(out: str | Path = DEFAULT_DIST_DIR) -> CheckResult:
     if not index.is_file():
         return CheckResult(ok=False, grid="0x0x0", problems=["index.html is missing"])
     html = index.read_text(encoding="utf-8")
+    empty_page = EMPTY_PAGE_RE.search(html) is not None
     problems: list[str] = []
     dimensions: dict[str, dict[str, int]] = {}
     resolved_out = out.resolve()
@@ -67,12 +69,18 @@ def check_site(out: str | Path = DEFAULT_DIST_DIR) -> CheckResult:
             per_system[match["system"]] = per_system.get(match["system"], 0) + 1
     if EXTERNAL_ASSET_RE.search(html):
         problems.append("the page loads a script or stylesheet from an external host")
-    grid = _grid_size(dimensions, problems)
+    grid = _grid_size(dimensions, problems, empty=empty_page)
     return CheckResult(ok=not problems, grid=grid, problems=problems)
 
 
-def _grid_size(dimensions: dict[str, dict[str, int]], problems: list[str]) -> str:
+def _grid_size(
+    dimensions: dict[str, dict[str, int]], problems: list[str], *, empty: bool = False
+) -> str:
+    if empty and dimensions:
+        problems.append("empty-state page references audio clips")
     if not dimensions:
+        if empty:
+            return "0x0x0"
         problems.append("no audio clips are referenced by index.html")
         return "0x0x0"
     systems = sorted({system for counts in dimensions.values() for system in counts})

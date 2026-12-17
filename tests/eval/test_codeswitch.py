@@ -288,7 +288,18 @@ def test_codeswitch_cli_rejects_bad_arguments(tmp_path: Path) -> None:
     runner = CliRunner()
     missing = runner.invoke(
         eval_app,
-        ["--set", "codeswitch", "--lang", "pa", "--engine", "fake", "--asr", "recorded"],
+        [
+            "--set",
+            "codeswitch",
+            "--lang",
+            "pa",
+            "--engine",
+            "fake",
+            "--asr",
+            "recorded",
+            "--items",
+            str(tmp_path / "missing.jsonl"),
+        ],
     )
     assert missing.exit_code == 2
 

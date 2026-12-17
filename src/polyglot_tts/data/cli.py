@@ -7,8 +7,15 @@ from typing import Any, cast
 
 import typer
 
-from polyglot_tts.config import EvalConfig, LanguageConfig, load_eval_config, load_language_configs
+from polyglot_tts.config import (
+    LANGUAGES,
+    EvalConfig,
+    LanguageConfig,
+    load_eval_config,
+    load_language_configs,
+)
 from polyglot_tts.data.build import build_fleurs_manifests
+from polyglot_tts.data.codeswitch import import_review_csv
 from polyglot_tts.data.cv import prepare_cv
 from polyglot_tts.data.fleurs import (
     build_bench_texts,
@@ -190,3 +197,39 @@ def stats() -> None:
         return
     for row in rows:
         typer.echo(row.format())
+
+
+@app.command("codeswitch-import")
+def codeswitch_import(
+    lang: str = typer.Option(..., "--lang", help="Language code."),
+    csv_path: Path | None = typer.Option(
+        None,
+        "--csv",
+        help="Review CSV (default data/eval/codeswitch/review-<lang>.csv).",
+    ),
+    jsonl_path: Path | None = typer.Option(
+        None,
+        "--jsonl",
+        help="Code-switch JSONL (default data/eval/codeswitch/<lang>.jsonl).",
+    ),
+) -> None:
+    """Apply a native-speaker review CSV to one code-switch set (FR-2.4)."""
+    if lang not in LANGUAGES:
+        raise typer.BadParameter(
+            f"unknown language {lang!r}; expected one of {', '.join(sorted(LANGUAGES))}"
+        )
+    csv_file = (
+        csv_path if csv_path is not None else Path("data/eval/codeswitch") / f"review-{lang}.csv"
+    )
+    set_file = (
+        jsonl_path if jsonl_path is not None else Path("data/eval/codeswitch") / f"{lang}.jsonl"
+    )
+    try:
+        summary = import_review_csv(set_file, csv_file, lang=lang)
+    except (OSError, ValueError) as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(code=1) from error
+    typer.echo(
+        f"CODESWITCH IMPORT {lang} reviewed={summary.reviewed} "
+        f"remaining={summary.remaining} -> {set_file}"
+    )

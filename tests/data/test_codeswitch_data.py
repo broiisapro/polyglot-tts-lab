@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import csv
-import io
 import shutil
 from pathlib import Path
 
@@ -211,6 +210,7 @@ def test_codeswitch_import_rejects_bad_csv_rows(tmp_path: Path, case: str) -> No
     if case == "unknown_id":
         rows.append({**row, "utt_id": "cs_pa_9999"})
     elif case == "duplicate":
+        rows[0] = dict(row)
         rows.append(dict(row))
     elif case == "text_mismatch":
         rows[0] = {**row, "text": "ਗਲਤ ਟੈਕਸਟ <en>wifi</en> ਇੱਥੇ ਹੈ।"}

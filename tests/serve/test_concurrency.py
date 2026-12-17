@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Callable
 
+import pytest
 import websockets
 
 from polyglot_tts.config import LANGUAGES
@@ -53,16 +55,20 @@ def _expected(request: SynthRequest) -> bytes:
     return float32_to_pcm16le(FakeSynthesizer().synthesize(request).audio.samples)
 
 
-async def test_concurrent_streams_do_not_interleave(live_server: LiveServer) -> None:
+@pytest.mark.parametrize("batching", [1, 4])
+async def test_concurrent_streams_do_not_interleave(
+    server_factory: Callable[..., LiveServer], batching: int
+) -> None:
+    server = server_factory(batching=batching)
     concurrent = await asyncio.gather(
         *(
-            _stream_once(live_server.ws_url, request, f"r{index}")
+            _stream_once(server.ws_url, request, f"r{index}")
             for index, request in enumerate(REQUESTS)
         )
     )
 
     sequential = [
-        await _stream_once(live_server.ws_url, request, f"s{index}")
+        await _stream_once(server.ws_url, request, f"s{index}")
         for index, request in enumerate(REQUESTS)
     ]
 

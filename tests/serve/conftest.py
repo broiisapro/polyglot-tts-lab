@@ -17,6 +17,7 @@ import uvicorn
 
 from polyglot_tts.fakes import FakeSynthesizer
 from polyglot_tts.serve.app import create_app
+from polyglot_tts.serve.batch_fake import BatchingFakeSynthesizer
 from polyglot_tts.serve.engine import Engine
 
 START_TIMEOUT_S = 20.0
@@ -55,8 +56,13 @@ def start_server(
     batching: int = 1,
 ) -> LiveServer:
     """Start uvicorn on an ephemeral port and wait until it is accepting."""
-    synth = synthesizer if synthesizer is not None else FakeSynthesizer()
-    engine = Engine(synth, queue_depth=queue_depth)
+    if synthesizer is not None:
+        synth: FakeSynthesizer = synthesizer
+    elif batching > 1:
+        synth = BatchingFakeSynthesizer()
+    else:
+        synth = FakeSynthesizer()
+    engine = Engine(synth, queue_depth=queue_depth, batching=batching)
     ready_events: list[str] = []
     application = create_app(
         engine,

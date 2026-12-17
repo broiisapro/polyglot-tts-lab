@@ -1,13 +1,13 @@
 {"utt_id": "cs_ta_0001", "text": "எனக்கு காலை ஏழு மணிக்கு <en alt=\"அலாரம்\">alarm</en> வைக்கவும்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
-{"utt_id": "cs_ta_0002", "text": "தயவுசெய்து எனக்கு கொஞ்சம் <en alt=\"வைஃபை பாஸ்வேர்டு\">wifi password</en> சொல்லுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
+{"utt_id": "cs_ta_0002", "text": "இன்று எனக்கு வீட்டு <en alt=\"வைஃபை பாஸ்வேர்டு\">wifi password</en> தேவை, சொல்லுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
 {"utt_id": "cs_ta_0003", "text": "இன்றைய <en alt=\"வெதர் ஃபோர்காஸ்ட்\">weather forecast</en> சொல்லுங்கள், மழை வருமா?", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
-{"utt_id": "cs_ta_0004", "text": "என் <en alt=\"பிளேலிஸ்ட்\">playlist</en> இல் இருந்து அடுத்த <en alt=\"பாடல்\">song</en> போடுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
+{"utt_id": "cs_ta_0004", "text": "என் <en alt=\"பிளேலிஸ்ட்\">playlist</en>இல் இருந்து அடுத்த <en alt=\"பாடல்\">song</en> போடுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
 {"utt_id": "cs_ta_0005", "text": "என் அம்மாவுக்கு இப்போது <en alt=\"வீடியோ கால்\">video call</en> செய்யுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
-{"utt_id": "cs_ta_0006", "text": "நாளை காலை <en alt=\"மீட்டிங்\">meeting</en> க்கு <en alt=\"ரிமைண்டர்\">reminder</en> வையுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
-{"utt_id": "cs_ta_0007", "text": "<en alt=\"வால்யூம்\">volume</en> கொஞ்சம் குறைக்கவும், சத்தம் அதிகமாக இருக்கிறது.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
+{"utt_id": "cs_ta_0006", "text": "நாளை காலை <en alt=\"மீட்டிங்\">meeting</en>க்கு <en alt=\"ரிமைண்டர்\">reminder</en> ஒன்று வையுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
+{"utt_id": "cs_ta_0007", "text": "<en alt=\"வால்யூம்\">volume</en> குறைத்து வைக்கவும், சத்தம் அதிகமாக இருக்கிறது.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
 {"utt_id": "cs_ta_0008", "text": "போன் <en alt=\"பேட்டரி\">battery</en> குறைவாக உள்ளது, <en alt=\"சார்ஜர்\">charger</en> எங்கே இருக்கிறது?", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
 {"utt_id": "cs_ta_0009", "text": "<en alt=\"நேவிகேஷன்\">navigation</en> ஆன் செய்யுங்கள், ஸ்டேஷன் வழி சொல்லுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
-{"utt_id": "cs_ta_0010", "text": "என் <en alt=\"கேலண்டர்\">calendar</en> இல் இன்றைய <en alt=\"ஈவென்ட்ஸ்\">events</en> சொல்லுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
+{"utt_id": "cs_ta_0010", "text": "என் <en alt=\"கேலண்டர்\">calendar</en>இல் இன்று உள்ள <en alt=\"ஈவென்ட்ஸ்\">events</en> சொல்லுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
 {"utt_id": "cs_ta_0011", "text": "பத்து நிமிடத்திற்கு ஒரு சிறிய <en alt=\"டைமர்\">timer</en> வையுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
 {"utt_id": "cs_ta_0012", "text": "<en alt=\"பிரைட்னஸ்\">brightness</en> அதிகரிக்கவும், திரை மிகவும் இருட்டாக இருக்கிறது.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
 {"utt_id": "cs_ta_0013", "text": "என் புதிய <en alt=\"மெசேஜ்கள்\">messages</en> படித்து கேட்க வையுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
@@ -15,26 +15,26 @@
 {"utt_id": "cs_ta_0015", "text": "<en alt=\"புளூடூத்\">bluetooth</en> ஆன் செய்து <en alt=\"ஹெட்ஃபோன்ஸ்\">headphones</en> உடன் இணையுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
 {"utt_id": "cs_ta_0016", "text": "எனக்கு <en alt=\"ஈமெயில்\">email</en> அனுப்ப வேண்டும், <en alt=\"டிராஃப்ட்\">draft</en> தயார் செய்யுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
 {"utt_id": "cs_ta_0017", "text": "கடையில் <en alt=\"கியூ ஆர் கோட்\">qr code</en> ஸ்கேன் செய்ய வேண்டும்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
-{"utt_id": "cs_ta_0018", "text": "என் <en alt=\"பேமெண்ட்\">payment</en> முடிந்ததா இல்லையா, கொஞ்சம் சரிபார்க்கவும்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
-{"utt_id": "cs_ta_0019", "text": "<en alt=\"ஆன்லைன் ஷாப்பிங்\">online shopping</en> இல் இந்த விலை சரியா?", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
-{"utt_id": "cs_ta_0020", "text": "என் <en alt=\"போட்டோ கேலரி\">photo gallery</en> இல் கடைசி <en alt=\"போட்டோ\">photo</en> காட்டுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
-{"utt_id": "cs_ta_0021", "text": "தயவுசெய்து <en alt=\"ஸ்கிரீன்ஷாட்\">screenshot</en> எடுத்து உடனே <en alt=\"செண்ட்\">send</en> செய்யுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
+{"utt_id": "cs_ta_0018", "text": "என் <en alt=\"பேமெண்ட்\">payment</en> முடிந்ததா இல்லையா என்று சரிபார்க்கவும்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
+{"utt_id": "cs_ta_0019", "text": "<en alt=\"ஆன்லைன் ஷாப்பிங்\">online shopping</en>இல் இந்த பொருளின் விலை சரியா?", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
+{"utt_id": "cs_ta_0020", "text": "என் <en alt=\"போட்டோ கேலரி\">photo gallery</en>இல் கடைசி <en alt=\"போட்டோ\">photo</en> காட்டுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
+{"utt_id": "cs_ta_0021", "text": "<en alt=\"ஸ்கிரீன்ஷாட்\">screenshot</en> எடுத்து எனக்கு உடனே <en alt=\"செண்ட்\">send</en> செய்யுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
 {"utt_id": "cs_ta_0022", "text": "<en alt=\"ஃப்ளைட் மோட்\">flight mode</en> ஆன் செய்யுங்கள், விமானம் புறப்படுகிறது.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
-{"utt_id": "cs_ta_0023", "text": "எனக்கு கொஞ்சம் <en alt=\"ஹாட்ஸ்பாட்\">hotspot</en> இன் <en alt=\"பாஸ்வேர்டு\">password</en> சொல்லுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
+{"utt_id": "cs_ta_0023", "text": "எனக்கு இந்த <en alt=\"ஹாட்ஸ்பாட்\">hotspot</en>இன் <en alt=\"பாஸ்வேர்டு\">password</en> இப்போது சொல்லுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
 {"utt_id": "cs_ta_0024", "text": "இந்த <en alt=\"டவுன்லோட்\">download</en> முழுவதும் முடிந்துவிட்டதா என்று சொல்லுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
 {"utt_id": "cs_ta_0025", "text": "இந்த <en alt=\"ஃபைல்\">file</en> <en alt=\"அப்லோட்\">upload</en> செய்ய வேண்டும், லிங்க் அனுப்புங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
 {"utt_id": "cs_ta_0026", "text": "<en alt=\"அப்டேட்\">update</en> நிறுவிய பிறகு போனை ரீஸ்டார்ட் செய்யுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
-{"utt_id": "cs_ta_0027", "text": "தயவுசெய்து <en alt=\"செட்டிங்ஸ்\">settings</en> இல் சென்று மொழியை மாற்றுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
-{"utt_id": "cs_ta_0028", "text": "என் பழைய <en alt=\"பாஸ்வேர்டு\">password</en> எனக்கு கொஞ்சம் நினைவூட்டுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
+{"utt_id": "cs_ta_0027", "text": "என் போனில் <en alt=\"செட்டிங்ஸ்\">settings</en>இல் சென்று மொழியை மாற்றுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
+{"utt_id": "cs_ta_0028", "text": "என் பழைய <en alt=\"பாஸ்வேர்டு\">password</en> எனக்கு மீண்டும் நினைவூட்டுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
 {"utt_id": "cs_ta_0029", "text": "அந்த <en alt=\"வாய்ஸ் மெசேஜ்\">voice message</en> கேட்டு பதில் அனுப்புங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
 {"utt_id": "cs_ta_0030", "text": "நாளைய <en alt=\"ஃப்ளைட்\">flight</en> <en alt=\"ஸ்டேட்டஸ்\">status</en> என்ன என்று சொல்லுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
 {"utt_id": "cs_ta_0031", "text": "<en alt=\"டிரெயின் டிக்கெட்\">train ticket</en> பதிவு செய்ய வேண்டும், உதவுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
 {"utt_id": "cs_ta_0032", "text": "அருகில் உள்ள <en alt=\"பெட்ரோல் பம்ப்\">petrol pump</en> மற்றும் <en alt=\"பார்க்கிங்\">parking</en> கண்டுபிடிக்கவும்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
-{"utt_id": "cs_ta_0033", "text": "இன்று என் <en alt=\"பேங்க் பேலன்ஸ்\">bank balance</en> <en alt=\"நோட்டிஃபிகேஷன்\">notification</en> வந்திருக்கிறது.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
+{"utt_id": "cs_ta_0033", "text": "இன்று என் <en alt=\"பேங்க் பேலன்ஸ் நோட்டிஃபிகேஷன்\">bank balance notification</en> வந்திருக்கிறது.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
 {"utt_id": "cs_ta_0034", "text": "<en alt=\"ஆன்லைன் கிளாஸ்\">online class</en> நேரம் என்ன என்று சொல்லுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
 {"utt_id": "cs_ta_0035", "text": "இன்றைய <en alt=\"ஹோம்வொர்க்\">homework</en> மற்றும் <en alt=\"நோட்ட்ஸ்\">notes</en> எனக்கு காட்டுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
 {"utt_id": "cs_ta_0036", "text": "<en alt=\"ஸ்மார்ட் லைட்\">smart light</en> ஆஃப் செய்து <en alt=\"ஃபேன்\">fan</en> ஆன் செய்யுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
 {"utt_id": "cs_ta_0037", "text": "<en alt=\"ஏர் கண்டிஷனர்\">air conditioner</en> வெப்பநிலையை இருபது டிகிரி செய்யுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
-{"utt_id": "cs_ta_0038", "text": "என் <en alt=\"ஹெல்த் ரிப்போர்ட்\">health report</en> க்கு <en alt=\"ரிமைண்டர்\">reminder</en> வையுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
+{"utt_id": "cs_ta_0038", "text": "என் அடுத்த <en alt=\"ஹெல்த் ரிப்போர்ட்\">health report</en>க்கு <en alt=\"ரிமைண்டர்\">reminder</en> ஒன்று வையுங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
 {"utt_id": "cs_ta_0039", "text": "<en alt=\"ஃபுட் டெலிவரி\">food delivery</en> <en alt=\"ஆர்டர்\">order</en> எங்கே வந்திருக்கிறது என்று பாருங்கள்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
-{"utt_id": "cs_ta_0040", "text": "<en alt=\"ரெஸ்டாரண்ட்\">restaurant</en> இல் <en alt=\"டேபிள்\">table</en> பதிவு செய்ய வேண்டும்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
+{"utt_id": "cs_ta_0040", "text": "<en alt=\"ரெஸ்டாரண்ட்\">restaurant</en>இல் <en alt=\"டேபிள்\">table</en> ஒன்று பதிவு செய்ய வேண்டும்.", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}

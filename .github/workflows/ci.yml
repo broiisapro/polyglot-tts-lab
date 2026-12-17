@@ -44,7 +44,7 @@ jobs:
           enable-cache: true
           cache-dependency-glob: "uv.lock"
       - name: Sync dependencies
-        run: uv sync --frozen --extra mlx
+        run: uv sync --frozen --extra mlx --extra export
       - name: Unit tests
         run: uv run pytest -m "not model and not slow" -q
 

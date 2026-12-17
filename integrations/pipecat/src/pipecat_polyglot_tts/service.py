@@ -31,7 +31,11 @@ DEFAULT_VOICE = "default"
 DEFAULT_LANGUAGE = "pa"
 DEFAULT_SYSTEM = "ft"
 DEFAULT_SEED = 1337
-DEFAULT_SAMPLE_RATE = 24000
+SAMPLE_RATE = 24000
+MAX_TEXT_CHARS = 400
+NON_RETRYABLE_CODES: frozenset[str] = frozenset(
+    {"unknown_voice", "unsupported_language", "text_too_long"}
+)
 
 STREAM_PATH = "/v1/stream"
 
@@ -104,7 +108,7 @@ class _Request:
 
     request_id: str
     context_id: str
-    sample_rate: int = DEFAULT_SAMPLE_RATE
+    sample_rate: int = SAMPLE_RATE
     done: asyncio.Event = field(default_factory=asyncio.Event)
     cancelled: bool = False
     received_audio: bool = False
@@ -469,7 +473,7 @@ class PolyglotTTSService(WebsocketTTSService):
         if kind == "start":
             request = self._match_request(request_id)
             if request is not None:
-                sample_rate = payload.get("sample_rate", DEFAULT_SAMPLE_RATE)
+                sample_rate = payload.get("sample_rate", SAMPLE_RATE)
                 if isinstance(sample_rate, int) and sample_rate > 0:
                     request.sample_rate = sample_rate
         elif kind == "end":

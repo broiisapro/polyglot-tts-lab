@@ -30,7 +30,7 @@ NUM_CHANNELS = 1
 MAX_TEXT_CHARS = 400
 STREAM_PATH = "/v1/stream"
 
-_NON_RETRYABLE_CODES = frozenset({"unknown_voice", "unsupported_language", "text_too_long"})
+NON_RETRYABLE_CODES = frozenset({"unknown_voice", "unsupported_language", "text_too_long"})
 
 
 def _websocket_url(url: str) -> str:
@@ -107,7 +107,7 @@ def _api_error(message: dict[str, Any], request: dict[str, object]) -> APIError:
     code = str(message.get("code", "internal"))
     detail = str(message.get("message", "server error"))
     body = {"error": message, "request": request}
-    retryable = code not in _NON_RETRYABLE_CODES
+    retryable = code not in NON_RETRYABLE_CODES
     return APIError(
         f"polyglot_tts error ({code}): {detail}",
         body=body,

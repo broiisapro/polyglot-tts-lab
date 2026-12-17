@@ -50,9 +50,14 @@ def report(
         False, "--check", help="Exit 1 if regenerating would change the report."
     ),
     gate: bool = typer.Option(False, "--gate", help="Apply the quality gate to the report."),
+    readme: Path | None = typer.Option(
+        None,
+        "--readme",
+        help="Also write/check the results block between the markers in this README.",
+    ),
 ) -> None:
     """Render results/REPORT.md from the committed result files."""
-    eval_cli.report(check=check, gate=gate)
+    eval_cli.report(check=check, gate=gate, readme=readme)
 
 
 @app.command()

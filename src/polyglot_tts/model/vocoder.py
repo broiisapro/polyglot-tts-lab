@@ -344,7 +344,9 @@ class S3GenExportVocoder(ExportableVocoder):
         x = mel2wav.conv_post(x)
         magnitude = torch.exp(x[:, : self._bins, :])
         phase = torch.sin(x[:, self._bins :, :])
-        return self._istft(magnitude, phase)
+        waveform = self._istft(magnitude, phase)
+        limit = float(getattr(mel2wav, "audio_limit", 0.99))
+        return torch.clamp(waveform, -limit, limit)
 
     def _stft(self, signal: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         left = signal[:, 1 : self._pad + 1].flip(-1)

@@ -128,3 +128,55 @@ def test_coreml_export_of_tiny_s3gen_passes_check(tmp_path: Path) -> None:
         assert result.passed, result
     fp32 = next(result for result in results if result.precision == "fp32")
     assert fp32.spectral_distance_db <= -60.0
+
+
+def test_s3gen_export_vocoder_clamps_output_like_upstream(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    flow, mel2wav, trim_fade, ref_dict = build_tiny_s3gen(seed=5)
+    with torch.no_grad():
+        mel2wav.conv_post.bias[:8] += 5.0
+    module = S3GenExportVocoder(flow, mel2wav, trim_fade, ref_dict)
+    inputs = module.make_inputs(TOKEN_LENGTH, seed=23)
+    tokens = inputs["speech_tokens"]
+    flow_noise = inputs["flow_noise"]
+    phase = inputs["phase"]
+    sine_noise = inputs["sine_noise"]
+    samples = int(sine_noise.shape[-1])
+    queue: list[torch.Tensor] = [
+        flow_noise,
+        sine_noise,
+        torch.zeros(1, samples, 1),
+    ]
+    real_randn_like = torch.randn_like
+
+    def fake_randn_like(tensor: torch.Tensor, *args: Any, **kwargs: Any) -> torch.Tensor:
+        if queue:
+            return queue.pop(0)
+        return real_randn_like(tensor, *args, **kwargs)
+
+    def fake_sample(self: Any, sample_shape: Any = None) -> torch.Tensor:
+        del self, sample_shape
+        return phase
+
+    monkeypatch.setattr(torch, "randn_like", fake_randn_like)
+    monkeypatch.setattr(torch_uniform.Uniform, "sample", fake_sample)
+    with torch.inference_mode():
+        mels, _ = flow.inference(
+            token=tokens,
+            token_len=torch.tensor([TOKEN_LENGTH], dtype=torch.long),
+            finalize=True,
+            n_timesteps=10,
+            noised_mels=None,
+            meanflow=False,
+            **ref_dict,
+        )
+        wav, _ = mel2wav.inference(mels, torch.zeros(1, 1, 0))
+        expected = wav.clone()
+        expected[:, : trim_fade.numel()] *= trim_fade
+    args = tuple(inputs[spec.name] for spec in module.input_specs(TOKEN_LENGTH))
+    with torch.inference_mode():
+        actual = module(*args)
+    assert float(actual.abs().max()) <= 0.99 + 1e-6
+    assert torch.clamp(actual, -0.99, 0.99).abs().max() <= 0.99 + 1e-6
+    assert float((actual - expected).abs().max()) < 1e-4

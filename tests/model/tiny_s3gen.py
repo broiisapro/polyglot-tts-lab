@@ -21,9 +21,7 @@ STFT_HOP = 4
 UPSAMPLE_FACTOR = 16
 
 
-def build_tiny_s3gen(
-    *, seed: int = 0
-) -> tuple[Any, Any, torch.Tensor, dict[str, torch.Tensor]]:
+def build_tiny_s3gen(*, seed: int = 0) -> tuple[Any, Any, torch.Tensor, dict[str, torch.Tensor]]:
     """Return ``(flow, mel2wav, trim_fade, ref_dict)`` with random weights."""
     from chatterbox.models.s3gen.configs import CFM_PARAMS
     from chatterbox.models.s3gen.decoder import ConditionalDecoder
@@ -78,9 +76,7 @@ def build_tiny_s3gen(
         encoder=encoder,
         decoder=cfm,
     )
-    f0_predictor = ConvRNNF0Predictor(
-        num_class=1, in_channels=MEL_CHANNELS, cond_channels=16
-    )
+    f0_predictor = ConvRNNF0Predictor(num_class=1, in_channels=MEL_CHANNELS, cond_channels=16)
     mel2wav = HiFTGenerator(
         in_channels=MEL_CHANNELS,
         base_channels=16,

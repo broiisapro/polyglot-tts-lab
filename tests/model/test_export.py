@@ -42,9 +42,7 @@ def test_tiny_vocoder_export_passes_the_spectral_check(tmp_path: Path) -> None:
         ("fp16", 8),
     }
     assert all(result.passed for result in results)
-    assert all(
-        result.spectral_distance_db <= SPECTRAL_DISTANCE_THRESHOLD_DB for result in results
-    )
+    assert all(result.spectral_distance_db <= SPECTRAL_DISTANCE_THRESHOLD_DB for result in results)
 
     raw = json.loads((tmp_path / "coreml" / "manifest.json").read_text(encoding="utf-8"))
     assert raw["target"] == "coreml"

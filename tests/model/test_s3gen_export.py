@@ -82,7 +82,7 @@ def test_s3gen_export_vocoder_matches_upstream_with_injected_noise(
             return queue.pop(0)
         return real_randn_like(tensor, *args, **kwargs)
 
-    def fake_sample(self: Any, sample_shape: Any = torch.Size()) -> torch.Tensor:
+    def fake_sample(self: Any, sample_shape: Any = None) -> torch.Tensor:
         del self, sample_shape
         return phase
 

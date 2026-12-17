@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -60,8 +61,8 @@ def test_onnx_session_reports_actual_first_provider() -> None:
             return ["CoreMLExecutionProvider", "CPUExecutionProvider"]
 
         @staticmethod
-        def SessionOptions() -> object:
-            return object()
+        def SessionOptions() -> Any:
+            return SimpleNamespace(log_severity_level=0)
 
         @staticmethod
         def InferenceSession(

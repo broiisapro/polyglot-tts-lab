@@ -53,28 +53,34 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class InputSpec:
-    """One exported model input: name, dtype, shape and generation kind."""
+    """One exported model input: name, dtype, shape, generation kind and vocab."""
 
     name: str
     dtype: str
     kind: str
     shape: tuple[int, ...]
+    vocab: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "name": self.name,
             "dtype": self.dtype,
             "kind": self.kind,
             "shape": list(self.shape),
         }
+        if self.vocab is not None:
+            payload["vocab"] = self.vocab
+        return payload
 
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> InputSpec:
+        raw_vocab = payload.get("vocab")
         return cls(
             name=str(payload["name"]),
             dtype=str(payload["dtype"]),
             kind=str(payload["kind"]),
             shape=tuple(int(dim) for dim in payload["shape"]),
+            vocab=int(raw_vocab) if raw_vocab is not None else None,
         )
 
 
@@ -106,6 +112,7 @@ class TinyVocoder(ExportableVocoder):
         seed: int = 1337,
     ) -> None:
         super().__init__()
+        self.vocab_size = vocab_size
         self.samples_per_token = samples_per_token
         generator = torch.Generator().manual_seed(seed)
         self.embed_weight = torch.nn.Parameter(
@@ -118,7 +125,13 @@ class TinyVocoder(ExportableVocoder):
 
     def input_specs(self, token_length: int) -> tuple[InputSpec, ...]:
         return (
-            InputSpec("speech_tokens", "int32", "tokens", (1, token_length)),
+            InputSpec(
+                "speech_tokens",
+                "int32",
+                "tokens",
+                (1, token_length),
+                vocab=self.vocab_size,
+            ),
             InputSpec(
                 "noise",
                 "float32",
@@ -167,9 +180,10 @@ def generate_inputs(
     inputs: dict[str, torch.Tensor] = {}
     for spec in specs:
         if spec.kind == "tokens":
+            vocab = int(spec.vocab) if spec.vocab is not None else TINY_VOCODER_VOCAB
             inputs[spec.name] = torch.randint(
                 0,
-                TINY_VOCODER_VOCAB,
+                vocab,
                 spec.shape,
                 generator=generator,
                 dtype=torch.int32,
@@ -474,6 +488,16 @@ def _feed_arrays(
     return feed
 
 
+def _session_provider(session: Any, fallback: str) -> str:
+    """The first provider actually bound to an onnxruntime session."""
+    get_providers = getattr(session, "get_providers", None)
+    if callable(get_providers):
+        providers = list(get_providers())
+        if providers:
+            return str(providers[0])
+    return fallback
+
+
 def _onnx_session(ort: Any, model_path: Path) -> tuple[Any, str]:
     """Create an onnxruntime session, preferring Core ML with CPU fallback."""
     options = ort.SessionOptions()
@@ -489,7 +513,7 @@ def _onnx_session(ort: Any, model_path: Path) -> tuple[Any, str]:
                     "CPUExecutionProvider",
                 ],
             )
-            return session, "CoreMLExecutionProvider"
+            return session, _session_provider(session, "CoreMLExecutionProvider")
         except Exception as exc:  # noqa: BLE001 - Core ML can fail to compile a partition
             logger.warning(
                 "CoreML execution provider failed for %s (%s); falling back to CPU",
@@ -501,7 +525,7 @@ def _onnx_session(ort: Any, model_path: Path) -> tuple[Any, str]:
         sess_options=options,
         providers=["CPUExecutionProvider"],
     )
-    return session, "CPUExecutionProvider"
+    return session, _session_provider(session, "CPUExecutionProvider")
 
 
 def check_vocoder(

@@ -201,13 +201,18 @@ def test_shape_mismatch_falls_back_to_torch_with_warning(
 
     request = SynthRequest(text="hello world", language="pa", system="base", seed=11)
     torch_chunks = list(torch_synth.stream(request, first_chunk_tokens=5, chunk_tokens=5))
-    with caplog.at_level(logging.WARNING, logger="polyglot_tts.model.vocoder"):
+    with caplog.at_level(logging.DEBUG, logger="polyglot_tts.model.vocoder"):
         exported_chunks = list(synth.stream(request, first_chunk_tokens=5, chunk_tokens=5))
     assert [len(chunk) for chunk in exported_chunks] == [len(chunk) for chunk in torch_chunks]
     np.testing.assert_array_equal(np.concatenate(exported_chunks), np.concatenate(torch_chunks))
     messages = [record.getMessage() for record in caplog.records]
     assert any("no exported model for token length" in message for message in messages)
     assert any("falling back to torch" in message for message in messages)
+    assert not [
+        record
+        for record in caplog.records
+        if record.levelno >= logging.WARNING and "falling back to torch" in record.getMessage()
+    ]
 
 
 def test_serve_cli_passes_the_effective_vocoder_to_the_server(

@@ -1,0 +1,251 @@
+"""Render the Hugging Face model card for the adapters repository."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+
+from polyglot_tts.config import (
+    LanguageConfig,
+    ModelConfig,
+    load_language_configs,
+    load_model_config,
+)
+from polyglot_tts.eval.report import load_summaries, ordered_languages
+from polyglot_tts.schemas import EvalSummary
+
+DEFAULT_MODEL_CONFIG = Path("configs/model.yaml")
+DEFAULT_LANGUAGES_DIR = Path("configs/languages")
+DEFAULT_RESULTS_DIR = Path("results")
+SUSPICIOUS = "suspicious"
+
+TRAINING_SOURCES: dict[str, tuple[str, str]] = {
+    "fleurs": ("FLEURS train", "CC-BY-4.0"),
+    "cv": ("Common Voice Scripted Speech v27.0", "CC0-1.0 (not redistributed)"),
+}
+
+
+def _fmt(value: float | None, digits: int = 3) -> str:
+    if value is None:
+        return "n/a"
+    return f"{value:.{digits}f}"
+
+
+def _pair(base_value: float | None, ft_value: float | None, digits: int = 3) -> str:
+    if base_value is None and ft_value is None:
+        return "n/a"
+    return f"{_fmt(base_value, digits)} \u2192 {_fmt(ft_value, digits)}"
+
+
+def _cer_change(base: float, ft: float) -> float | None:
+    if base == 0.0:
+        return None
+    return (ft - base) / base
+
+
+def eval_table(summaries: Mapping[str, EvalSummary]) -> list[str]:
+    """The evaluation markdown table, matching ``results/REPORT.md``."""
+    lines = [
+        "| Language | Train source | GT CER | Base CER | FT CER | CER change | "
+        "SIM-WavLM | SIM-ECAPA | UTMOS | Flags |",
+        "|---|---|---|---|---|---|---|---|---|---|",
+    ]
+    gt_values: list[float] = []
+    base_values: list[float] = []
+    ft_values: list[float] = []
+    sim_wavlm: list[float] = []
+    sim_ecapa: list[float] = []
+    utmos: list[float] = []
+    for lang in ordered_languages(list(summaries)):
+        summary = summaries[lang]
+        gt = summary.systems["gt"]
+        base = summary.systems["base"]
+        ft = summary.systems["ft"]
+        change = _cer_change(base.cer, ft.cer)
+        flags: list[str] = []
+        if ft.cer < gt.cer:
+            flags.append(SUSPICIOUS)
+        for value in (base.sim_wavlm, ft.sim_wavlm):
+            if value is not None:
+                sim_wavlm.append(value)
+        for value in (base.sim_ecapa, ft.sim_ecapa):
+            if value is not None:
+                sim_ecapa.append(value)
+        for value in (base.utmos, ft.utmos):
+            if value is not None:
+                utmos.append(value)
+        gt_values.append(gt.cer)
+        base_values.append(base.cer)
+        ft_values.append(ft.cer)
+        lines.append(
+            "| {lang} | {source} | {gt} | {base} | {ft} | {change} | {wavlm} | "
+            "{ecapa} | {utmos} | {flags} |".format(
+                lang=lang,
+                source=summary.adapter.train_source,
+                gt=_fmt(gt.cer),
+                base=_fmt(base.cer),
+                ft=_fmt(ft.cer),
+                change="n/a" if change is None else f"{change * 100:+.1f}%",
+                wavlm=_pair(base.sim_wavlm, ft.sim_wavlm),
+                ecapa=_pair(base.sim_ecapa, ft.sim_ecapa),
+                utmos=_pair(base.utmos, ft.utmos, digits=2),
+                flags=", ".join(flags),
+            )
+        )
+    total = len(gt_values)
+    mean_gt = sum(gt_values) / total
+    mean_base = sum(base_values) / total
+    mean_ft = sum(ft_values) / total
+    mean_change = None if mean_base == 0.0 else (mean_ft - mean_base) / mean_base
+    lines.append(
+        "| **Average ({n})** | | {gt} | {base} | {ft} | {change} | {wavlm} | "
+        "{ecapa} | {utmos} | |".format(
+            n=total,
+            gt=_fmt(mean_gt),
+            base=_fmt(mean_base),
+            ft=_fmt(mean_ft),
+            change="n/a" if mean_change is None else f"{mean_change * 100:+.1f}%",
+            wavlm=_fmt(sum(sim_wavlm) / len(sim_wavlm), 3) if sim_wavlm else "n/a",
+            ecapa=_fmt(sum(sim_ecapa) / len(sim_ecapa), 3) if sim_ecapa else "n/a",
+            utmos=_fmt(sum(utmos) / len(utmos), 2) if utmos else "n/a",
+        )
+    )
+    return lines
+
+
+def _data_source_table(language_configs: Mapping[str, LanguageConfig]) -> list[str]:
+    lines = [
+        "| Code | Language | Script | Training source | Training licence |",
+        "|---|---|---|---|---|",
+    ]
+    for code in [lang for lang in ordered_languages(list(language_configs)) if lang]:
+        config = language_configs[code]
+        source, licence = TRAINING_SOURCES.get(
+            config.train_source, (config.train_source, "see upstream dataset")
+        )
+        lines.append(f"| `{code}` | {config.name} | {config.script} | {source} | {licence} |")
+    return lines
+
+
+def render_model_card(
+    *,
+    repo_id: str,
+    model_config: ModelConfig,
+    language_configs: Mapping[str, LanguageConfig],
+    summaries: Mapping[str, EvalSummary],
+    uploaded_languages: Sequence[str] = (),
+) -> str:
+    """Render the deterministic model card for ``repo_id``."""
+    included = (
+        ", ".join(f"`{lang}`" for lang in uploaded_languages)
+        if uploaded_languages
+        else "none in this bundle"
+    )
+    lines = [
+        "# Polyglot TTS Lab — LoRA adapters",
+        "",
+        "Per-language LoRA adapters for eight languages fine-tuned from "
+        f"`{model_config.repo}` (Chatterbox-Multilingual V3, MIT): Punjabi, Tamil, "
+        "Bengali, Urdu, Persian, Ukrainian, Vietnamese and Romanian. Each adapter "
+        "is LoRA r=32 on the T3 backbone plus the new text-embedding and text-head "
+        "rows for that language's extended-tokenizer graphemes, trained on at most "
+        "3 hours of public speech.",
+        "",
+        "## Base model",
+        "",
+        f"- Repository: `{model_config.repo}`",
+        f"- Revision: `{model_config.revision}`",
+        f"- T3 checkpoint: `{model_config.t3_model}`",
+        "- Licence: MIT",
+        "",
+        "## Included adapters",
+        "",
+        f"Adapter folders in this repository: {included}.",
+        "",
+        "## Languages and data sources",
+        "",
+        *_data_source_table(language_configs),
+        "",
+        "- FLEURS (`google/fleurs`, CC-BY-4.0): training data for `pa`, `ta`, `bn`, "
+        "`ur`, `fa`, `vi`; evaluation subsets, benchmark sentences and site "
+        "sentences for every language.",
+        "- Common Voice Scripted Speech v27.0 (CC0-1.0): training data for `uk` and "
+        "`ro`. The audio is never redistributed; speaker ids are stored only as "
+        "salted SHA-256 hashes.",
+        "- Base model weights: `ResembleAI/chatterbox` (MIT).",
+        "",
+        "## Evaluation",
+        "",
+        "Corpus-level CER/WER of a forced-language Whisper-large-v3 round trip on "
+        "the 100-utterance FLEURS test subset per language, with 95% bootstrap "
+        "confidence intervals. The ground-truth row is Whisper on the real FLEURS "
+        "recordings (the floor); a fine-tuned CER below it is flagged as suspicious. "
+        "FLEURS has no speaker ids, so each clip is treated as its own hashed "
+        "speaker and FLEURS-trained speakers may appear in both splits; Common "
+        "Voice speaker-disjointness applies only to `cv-scs-27.0` languages.",
+        "",
+        *eval_table(summaries),
+        "",
+        "SIM-WavLM and SIM-ECAPA are cosine similarities against the preset voice's "
+        "anchor clip (itself base-model output) and are not directly comparable with "
+        "Seed-TTS-eval's SIM. UTMOS (`utmos22_strong`) was trained on English "
+        "speech and is a relative base-vs-fine-tuned proxy, not an absolute MOS.",
+        "",
+        "## Repository layout",
+        "",
+        "- `<lang>/meta.json`",
+        "- `<lang>/lora/adapter_config.json`",
+        "- `<lang>/lora/adapter_model.safetensors`",
+        "- `<lang>/text_rows.safetensors`",
+        "- `tokenizer/mtl_extended.json`",
+        "- `tokenizer/added_tokens.json`",
+        "",
+        "## How to load",
+        "",
+        "Download `<lang>/**` and `tokenizer/**` from this repository with "
+        "`huggingface_hub.snapshot_download` and point the CLI at the Hub path:",
+        "",
+        "```bash",
+        f"uv run ptl eval --lang pa --adapter hf://{repo_id}/pa --out /tmp/pa.json",
+        "```",
+        "",
+        "Append `@<revision>` to the language path to pin a snapshot, for example "
+        f"`hf://{repo_id}/pa@<revision>`.",
+        "",
+        "## Voice policy and watermark",
+        "",
+        "Preset voices only. The adapters are trained against the bundled preset "
+        "voice in `voices/registry.yaml`; the project accepts no reference audio and "
+        "has no voice-cloning input. Every synthesised clip, including fine-tuned "
+        "output, carries the Perth implicit watermark.",
+        "",
+        "## Licence",
+        "",
+        "Adapters and this repository are released under the MIT Licence, derived "
+        "from the MIT-licensed Chatterbox-Multilingual V3 base model. Training data "
+        "licences: FLEURS (CC-BY-4.0, attributed to Google) and Common Voice v27.0 "
+        "(CC0-1.0, not redistributed).",
+        "",
+    ]
+    return "\n".join(lines)
+
+
+def generate_card(
+    *,
+    repo_id: str,
+    results: str | Path = DEFAULT_RESULTS_DIR,
+    uploaded_languages: Sequence[str] = (),
+    model_config_path: str | Path = DEFAULT_MODEL_CONFIG,
+    languages_dir: str | Path = DEFAULT_LANGUAGES_DIR,
+) -> str:
+    """Load configs and eval summaries, then render the model card."""
+    model_config = load_model_config(model_config_path)
+    language_configs = load_language_configs(languages_dir)
+    summaries = load_summaries(Path(results))
+    return render_model_card(
+        repo_id=repo_id,
+        model_config=model_config,
+        language_configs=language_configs,
+        summaries=summaries,
+        uploaded_languages=uploaded_languages,
+    )

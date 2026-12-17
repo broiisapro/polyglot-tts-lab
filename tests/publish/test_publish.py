@@ -70,9 +70,7 @@ class FakeHfApi:
 
 def test_upload_plan_maps_language_folders_and_tokenizer(tmp_path: Path) -> None:
     adapters, tokenizer = workspace(tmp_path)
-    plan = publish_plan.build_plan(
-        repo_id=REPO_ID, adapters_dir=adapters, tokenizer_dir=tokenizer
-    )
+    plan = publish_plan.build_plan(repo_id=REPO_ID, adapters_dir=adapters, tokenizer_dir=tokenizer)
     assert plan.repo_id == REPO_ID
     assert plan.languages == ("pa", "ta")
     paths = [item.repo_path for item in plan.items]
@@ -107,7 +105,7 @@ def test_card_eval_table_matches_fixture_results() -> None:
     assert "watermark" in card.lower()
     assert f"ptl eval --lang pa --adapter hf://{REPO_ID}/pa" in card
     assert "tokenizer/mtl_extended.json" in card
-    assert "pa/meta.json" in card
+    assert "<lang>/meta.json" in card
     assert "TODO" not in card
 
 

@@ -1,0 +1,117 @@
+"""Build the upload plan for the adapters model repository.
+
+Repository layout (shared with the Hub loader):
+
+- ``README.md``: the generated model card.
+- ``<lang>/``: every file under ``artifacts/adapters/<lang>/`` (``meta.json``,
+  ``text_rows.safetensors`` and ``lora/adapter_config.json`` plus
+  ``lora/adapter_model.safetensors``).
+- ``tokenizer/``: every file under ``assets/tokenizer/``
+  (``mtl_extended.json`` and ``added_tokens.json``).
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from polyglot_tts.config import LANGUAGES
+
+DEFAULT_REPO_NAME = "polyglot-tts-lab-adapters"
+CARD_FILENAME = "README.md"
+TOKENIZER_PREFIX = "tokenizer"
+META_FILE = "meta.json"
+
+
+class PublishError(Exception):
+    """A publish request cannot be fulfilled; the message is user-facing."""
+
+
+@dataclass(frozen=True)
+class UploadItem:
+    """One local file and its path inside the Hub model repository."""
+
+    source: Path
+    repo_path: str
+
+
+@dataclass(frozen=True)
+class UploadPlan:
+    """Every file to upload, grouped by language folder plus tokenizer."""
+
+    repo_id: str
+    languages: tuple[str, ...]
+    items: tuple[UploadItem, ...]
+
+    @property
+    def tokenizer_items(self) -> tuple[UploadItem, ...]:
+        prefix = f"{TOKENIZER_PREFIX}/"
+        return tuple(item for item in self.items if item.repo_path.startswith(prefix))
+
+    def to_json(self, *, card_source: str | None = None) -> dict[str, object]:
+        payload: dict[str, object] = {
+            "repo_id": self.repo_id,
+            "repo_type": "model",
+            "languages": list(self.languages),
+            "files": [{"source": str(item.source), "path": item.repo_path} for item in self.items],
+        }
+        if card_source is not None:
+            payload["card"] = {"source": card_source, "path": CARD_FILENAME}
+        return payload
+
+
+def resolve_repo_id(repo_id: str | None, *, require_real: bool = False) -> str:
+    """Pick the model repo id from the option, ``HF_USER`` or a placeholder."""
+    if repo_id is not None and repo_id.strip():
+        return repo_id.strip()
+    user = os.environ.get("HF_USER", "").strip()
+    if user:
+        return f"{user}/{DEFAULT_REPO_NAME}"
+    if require_real:
+        raise PublishError("no Hugging Face username: set HF_USER or pass --repo-id")
+    return f"<hf-user>/{DEFAULT_REPO_NAME}"
+
+
+def _visible_files(directory: Path) -> list[Path]:
+    return sorted(
+        path
+        for path in directory.rglob("*")
+        if path.is_file()
+        and not any(part.startswith(".") for part in path.relative_to(directory).parts)
+    )
+
+
+def discover_languages(adapters_dir: Path) -> tuple[str, ...]:
+    """Trained languages present under ``adapters_dir``, in project order."""
+    if not adapters_dir.is_dir():
+        return ()
+    languages: list[str] = []
+    for lang in LANGUAGES:
+        directory = adapters_dir / lang
+        if not directory.is_dir():
+            continue
+        if not (directory / META_FILE).is_file():
+            raise PublishError(f"adapter directory {directory} has no {META_FILE}")
+        if not _visible_files(directory):
+            raise PublishError(f"adapter directory {directory} is empty")
+        languages.append(lang)
+    return tuple(languages)
+
+
+def build_plan(*, repo_id: str, adapters_dir: Path, tokenizer_dir: Path) -> UploadPlan:
+    """Map adapter folders to ``<lang>/...`` and tokenizer files to ``tokenizer/...``."""
+    adapters_dir = Path(adapters_dir)
+    tokenizer_dir = Path(tokenizer_dir)
+    items: list[UploadItem] = []
+    languages = discover_languages(adapters_dir)
+    for lang in languages:
+        directory = adapters_dir / lang
+        for path in _visible_files(directory):
+            relative = path.relative_to(directory).as_posix()
+            items.append(UploadItem(source=path, repo_path=f"{lang}/{relative}"))
+    if tokenizer_dir.is_dir():
+        for path in _visible_files(tokenizer_dir):
+            relative = path.relative_to(tokenizer_dir).as_posix()
+            items.append(UploadItem(source=path, repo_path=f"{TOKENIZER_PREFIX}/{relative}"))
+    return UploadPlan(repo_id=repo_id, languages=languages, items=tuple(items))

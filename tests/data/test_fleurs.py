@@ -315,3 +315,52 @@ def test_cli_rejects_unknown_language(tmp_path: Path) -> None:
     runner = CliRunner()
     result = runner.invoke(data_cli.app, ["fetch-fleurs", "--lang", "xx"])
     assert result.exit_code == 2
+
+
+def test_fetch_full_writes_every_test_utterance_without_duration_filter(
+    tmp_path: Path, pa_test_parquet: Path, en_test_parquet: Path
+) -> None:
+    lang_config = load_language_config(PA_CONFIG_PATH)
+    out_dir = tmp_path / "fleurs_full"
+    result = fleurs.fetch_fleurs_full(
+        lang_config,
+        out_dir=out_dir,
+        test_parquet=pa_test_parquet,
+        en_parquet=en_test_parquet,
+    )
+    rows = _jsonl(result.jsonl_path)
+    items = [EvalItem.model_validate(row) for row in rows]
+    assert len(items) == 26
+    assert result.jsonl_path == out_dir / "pa.jsonl"
+    assert len(result.items) == 26
+    stems = {Path(item.gt_audio_path).stem for item in items}
+    assert "fleurs_pa_in_short" in stems
+    assert "fleurs_pa_in_long" in stems
+    assert len({item.utt_id for item in items}) == 26
+    assert {item.fleurs_id for item in items} <= {1000, 1001, 1002, 1003, 1004, 1005, 2000, 2001}
+    assert len(list((out_dir / "pa").glob("*.wav"))) == 26
+    for item in items:
+        assert item.lang == "pa"
+        assert item.text_norm == normalize_for_eval(item.text, "pa")
+        assert 0 < sf.info(item.gt_audio_path).duration
+    assert result.sha256 == fleurs._sha256_file(result.jsonl_path)
+
+
+def test_cli_fetch_fleurs_full_defaults_to_fleurs_full_dir(
+    tmp_path: Path,
+    pa_test_parquet: Path,
+    en_test_parquet: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_download(config: str, split: str, **_: object) -> Path:
+        return pa_test_parquet if config == "pa_in" else en_test_parquet
+
+    monkeypatch.setattr(fleurs, "download_fleurs_parquet", fake_download)
+    monkeypatch.chdir(tmp_path)
+    result = CliRunner().invoke(data_cli.app, ["fetch-fleurs", "--lang", "pa", "--full"])
+    assert result.exit_code == 0, result.output
+    assert "FLEURS full pa: 26 items" in result.output
+    assert "sha256=" in result.output
+    full_jsonl = tmp_path / "data" / "eval" / "fleurs_full" / "pa.jsonl"
+    assert full_jsonl.is_file()
+    assert len(_jsonl(full_jsonl)) == 26

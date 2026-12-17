@@ -113,3 +113,41 @@ def test_fixtures_ignore_the_working_directory(
     result = runner.invoke(data_cli.app, ["leakage-check", "--fixtures"])
     assert result.exit_code == 0, result.output
     assert "LEAKAGE 0" in result.output
+
+
+def test_full_eval_sentence_in_train_is_detected(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_dataset(tmp_path, train_text="ਪਹਿਲਾ ਵਾਕ", eval_text="ਦੂਜਾ ਵਾਕ")
+    full_dir = tmp_path / "data" / "eval" / "fleurs_full"
+    full_dir.mkdir(parents=True)
+    (full_dir / "pa.jsonl").write_text(
+        json.dumps(_eval_item("fleurs_pa_in_full_1", text="ਪਹਿਲਾ ਵਾਕ", fleurs_id=9)) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(data_cli.app, ["leakage-check"])
+    assert result.exit_code == 1, result.output
+    assert "fleurs_full" in result.output
+    assert "fleurs_pa_in_full_1" in result.output
+    assert "fleurs_pa_in_train_1" in result.output
+    assert "LEAKAGE 1" in result.output
+
+
+def test_full_eval_clean_and_subset_ids_do_not_conflict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _write_dataset(tmp_path, train_text="ਪਹਿਲਾ ਵਾਕ", eval_text="ਦੂਜਾ ਵਾਕ")
+    full_dir = tmp_path / "data" / "eval" / "fleurs_full"
+    full_dir.mkdir(parents=True)
+    (full_dir / "pa.jsonl").write_text(
+        json.dumps(_eval_item("fleurs_pa_in_eval_1", text="ਤੀਜਾ ਵਾਕ", fleurs_id=9))
+        + "\n"
+        + json.dumps(_eval_item("fleurs_pa_in_full_2", text="ਚੌਥਾ ਵਾਕ", fleurs_id=10))
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(data_cli.app, ["leakage-check"])
+    assert result.exit_code == 0, result.output
+    assert "LEAKAGE 0" in result.output

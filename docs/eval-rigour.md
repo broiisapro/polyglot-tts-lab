@@ -13,7 +13,7 @@ sentence per line:
 | Field | Meaning |
 | --- | --- |
 | `utt_id` | Unique utterance id within the language |
-| `text` | Sentence text with every English span wrapped in `<en>...</en>` |
+| `text` | Sentence text with every English span wrapped in `<en>...</en>` or `<en alt="...">...</en>` (native-script variant) |
 | `status` | `reviewed` or `needs_review` |
 | `reviewer` | Name or id of the native speaker who checked the row (`null` while pending) |
 | `licence` | Always `CC-BY-4.0` |
@@ -26,7 +26,7 @@ Example row:
 
 Markup rules enforced when the set is loaded:
 
-- `<en>` and `</en>` must be balanced, not nested, and spans must be non-empty.
+- `<en>` / `<en alt="...">` and `</en>` must be balanced, not nested, and spans and alt values must be non-empty; unknown `<en ...>` attributes are rejected.
 - Every row must contain at least one English span.
 - `utt_id` values must be unique.
 - `licence` must be `CC-BY-4.0`; unknown fields are rejected.
@@ -52,7 +52,10 @@ records `false` and `0`.
 2. **Full-sentence CER.** Character edits over the whole normalised sentence,
    pooled across utterances as total edits divided by total reference
    characters.
-3. **English-span CER.** Each English span is normalised on its own and located
+3. **English-span CER.** Each English span has a primary text and may carry a
+   native-script variant (`<en alt="ਅਲਾਰਮ">alarm</en>`), because a forced-language
+   Whisper transcription often writes English words in the target script rather
+   than Latin letters. Each primary span is normalised on its own and located
    in order inside the normalised full sentence; overlapping or unfindable
    spans are a hard error. The hypothesis is aligned to the reference at the
    character level with a unit-cost Levenshtein dynamic program (substitution,
@@ -65,9 +68,15 @@ records `false` and `0`.
    there, and hypothesis insertions strictly inside the region are included
    while insertions before the first or after the last span character are not.
    A column counts as an edit when it is a substitution, a reference deletion
-   or a hypothesis insertion. Span CER is total span edits divided by total
-   span reference characters across all spans of all utterances, reported as
-   `english_cer` with `english_chars` and `spans` counts.
+   or a hypothesis insertion. The hypothesis characters aligned to the span
+   region are then compared with the normalised primary text and with each
+   normalised alternative; the variant with the fewest edits wins (ties keep
+   the primary) and its character length is the span reference denominator.
+   The matched variant text is recorded per utterance (`matched_variants` in
+   the per-utterance rows) and counted per system in `variant_matches` in
+   `results/codeswitch/<code>.json`. Span CER is total span edits divided by
+   total matched span reference characters across all spans of all utterances,
+   reported as `english_cer` with `english_chars` and `spans` counts.
 
 This means a hypothesis that inserts or shifts words *around* a span does not
 penalise the span, while any change inside the span words does; scoring the

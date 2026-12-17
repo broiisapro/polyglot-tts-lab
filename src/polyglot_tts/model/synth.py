@@ -38,7 +38,7 @@ from polyglot_tts.config import (
     load_model_config,
 )
 from polyglot_tts.errors import TextTooLongError, UnsupportedLanguageError
-from polyglot_tts.model import generate, lora, rows, tokenizer_ext, warmstart
+from polyglot_tts.model import attention, generate, lora, rows, tokenizer_ext, warmstart
 from polyglot_tts.model.loader import ChatterboxV3, load_chatterbox
 from polyglot_tts.model.voices import ANCHOR_LANGUAGE, get_voice
 from polyglot_tts.types import Audio, FloatArray, SynthRequest, SynthResult
@@ -126,6 +126,17 @@ class ChatterboxStream(Iterator[FloatArray]):
         self._decoder.close()
 
     def __next__(self) -> FloatArray:
+        try:
+            return self._next_chunk()
+        except StopIteration:
+            raise
+        except BaseException:
+            # An error while vocoding leaves the decode generator suspended;
+            # closing it restores the backbone attention state immediately.
+            self.close()
+            raise
+
+    def _next_chunk(self) -> FloatArray:
         while True:
             if self._closed:
                 raise StopIteration
@@ -514,7 +525,15 @@ class ChatterboxSynth:
         The upstream method only returns the full token sequence; streaming
         needs one token at a time, so the loop is reproduced here with the same
         CFG, repetition, temperature, min-p/top-p and alignment-analyzer steps.
+        The analyzer's hooks and attention config are restored however the
+        generator exits: completion, `close()`, or an exception.
         """
+        with attention.restore_attention_state(self.t3.tfmr):
+            yield from self._decode_tokens_with_alignment(text_tokens, cond, req)
+
+    def _decode_tokens_with_alignment(
+        self, text_tokens: torch.Tensor, cond: Any, req: SynthRequest
+    ) -> Iterator[torch.Tensor]:
         from chatterbox.models.t3.inference.alignment_stream_analyzer import (
             AlignmentStreamAnalyzer,
         )

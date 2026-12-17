@@ -24,6 +24,7 @@ from typer.testing import CliRunner
 from polyglot_tts.cli import app
 from polyglot_tts.cli_common import not_implemented
 from polyglot_tts.eval import cli as eval_cli
+from polyglot_tts.model import cli as model_cli
 from polyglot_tts.serve import cli as serve_cli
 
 runner = CliRunner()
@@ -331,3 +332,49 @@ def test_cloud_group_is_mounted_with_plan_and_run() -> None:
     output = _plain(result.output)
     assert "plan" in output
     assert "run" in output
+
+
+def test_dialogue_passes_options_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: dict[str, Any] = {}
+
+    def fake_dialogue(**kwargs: Any) -> None:
+        calls.update(kwargs)
+
+    monkeypatch.setattr(model_cli, "dialogue", fake_dialogue)
+    result = runner.invoke(app, ["dialogue", "--script", "s.yaml", "--out", "/tmp/dialogue"])
+    assert result.exit_code == 0, result.output
+    assert calls == {
+        "script": Path("s.yaml"),
+        "out": Path("/tmp/dialogue"),
+        "engine": "chatterbox",
+        "voices_registry": None,
+        "gap_ms": 300,
+    }
+    result = runner.invoke(
+        app,
+        [
+            "dialogue",
+            "--script",
+            "s.yaml",
+            "--out",
+            "/tmp/dialogue",
+            "--engine",
+            "fake",
+            "--voices-registry",
+            "voices.yaml",
+            "--gap-ms",
+            "150",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert calls == {
+        "script": Path("s.yaml"),
+        "out": Path("/tmp/dialogue"),
+        "engine": "fake",
+        "voices_registry": Path("voices.yaml"),
+        "gap_ms": 150,
+    }
+    help_result = runner.invoke(app, ["dialogue", "--help"])
+    assert help_result.exit_code == 0
+    for option in ("--script", "--out", "--engine", "--voices-registry", "--gap-ms"):
+        assert option in _plain(help_result.output)

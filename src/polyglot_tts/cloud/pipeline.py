@@ -7,6 +7,8 @@ write `results/scaling/<lang>-<hours>h.json` and keep the adapter directory.
 
 from __future__ import annotations
 
+import base64
+import json
 from pathlib import Path
 from typing import Any
 
@@ -150,3 +152,73 @@ def build_job_payload(
         "upload": upload,
         "download": download,
     }
+
+
+def _collect_adapter_files(adapter_dir: str | Path) -> dict[str, str]:
+    root = Path(adapter_dir)
+    files: dict[str, str] = {}
+    if not root.is_dir():
+        return files
+    for path in sorted(candidate for candidate in root.rglob("*") if candidate.is_file()):
+        relative = path.relative_to(root).as_posix()
+        files[relative] = base64.b64encode(path.read_bytes()).decode("ascii")
+    return files
+
+
+def collect_remote_outcome(job: dict[str, Any]) -> dict[str, Any]:
+    """Collect the adapter files and eval summary produced in the cloud container."""
+    summary_path = Path(job["eval_summary_path"])
+    if not summary_path.is_file():
+        raise FileNotFoundError(f"cloud run produced no evaluation summary at {summary_path}")
+    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    return {
+        "lang": job["lang"],
+        "hours": job["hours"],
+        "steps": job["steps"],
+        "provider": job["provider"],
+        "gpu": job["gpu"],
+        "cost_usd": job["cost_usd"],
+        "eval_summary": summary,
+        "adapter_files": _collect_adapter_files(job["adapter_dir"]),
+        "adapter_dir": job["adapter_dir"],
+        "result_path": job["result_path"],
+    }
+
+
+def materialize_remote_outcome(outcome: dict[str, Any], job: dict[str, Any]) -> list[Path]:
+    """Write the returned adapter files and scaling point to the local download paths."""
+    from polyglot_tts.cloud.results import build_scaling_point
+
+    adapter_root = Path(job["adapter_dir"])
+    adapter_root.mkdir(parents=True, exist_ok=True)
+    files = outcome.get("adapter_files")
+    if not isinstance(files, dict):
+        raise ValueError("cloud outcome has no adapter_files mapping")
+    for relative, encoded in files.items():
+        rel_path = Path(str(relative))
+        if rel_path.is_absolute() or ".." in rel_path.parts:
+            raise ValueError(f"unsafe adapter file path in cloud outcome: {relative!r}")
+        target = adapter_root / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(base64.b64decode(str(encoded)))
+
+    point = build_scaling_point(
+        str(job["lang"]),
+        float(job["hours"]),
+        steps=int(outcome.get("steps", job["steps"])),
+        provider=str(outcome.get("provider", job["provider"])),
+        gpu=str(outcome.get("gpu", job["gpu"])),
+        cost_usd=float(outcome.get("cost_usd", job["cost_usd"])),
+        eval_summary=outcome["eval_summary"],
+    )
+    result_path = Path(job["result_path"])
+    result_path.parent.mkdir(parents=True, exist_ok=True)
+    result_path.write_text(point.model_dump_json(indent=2) + "\n", encoding="utf-8")
+
+    written: list[Path] = []
+    for download in job["download"]:
+        path = Path(download)
+        if not path.exists():
+            raise RuntimeError(f"download path was not written: {path}")
+        written.append(path)
+    return written

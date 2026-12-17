@@ -121,17 +121,20 @@ budget approval; local training defaults remain MPS/CPU.
 planning and step budgets:
 
 ```json
-{"schema_version": 1, "provider": "modal", "gpu": "A100 40GB", "steps_per_s": 0.55, "tokens_per_step": 34500}
+{"schema_version": 1, "provider": "modal", "gpu": "A100 40GB", "steps_per_s": 0.55, "tokens_per_step": 34500, "precompute_hours": 0.25, "eval_hours": 0.25}
 ```
 
 `steps_per_s` is the measured cloud-GPU training speed (update it from the
-calibration run) and `tokens_per_step` is the mean token count of one
-optimizer step. `ptl cloud plan --langs <codes> --hours 10,20 --gpu-usd-per-hour X`
+calibration run), `tokens_per_step` is the mean token count of one optimizer
+step, and `precompute_hours` / `eval_hours` are the per-budget non-training
+GPU overheads for precompute and evaluation. `--gpu-usd-per-hour` must be
+strictly positive. `ptl cloud plan --langs <codes> --hours 10,20 --gpu-usd-per-hour X`
 prints, per language and budget:
 
 - `steps` from the scale config formula: baseline `max_steps × hours ÷
   configured train_hours`, rounded to the nearest 250 steps (minimum 250);
-- `gpu_hours = steps ÷ steps_per_s ÷ 3600`;
+- `training_gpu_hours = steps ÷ steps_per_s ÷ 3600`;
+- `gpu_hours = training_gpu_hours + precompute_hours + eval_hours`;
 - `cost_usd = gpu_hours × gpu-usd-per-hour`;
 - `tokens = steps × tokens_per_step`;
 
@@ -167,13 +170,20 @@ valid in the device policy through the cloud model config
 spend money unless **both** conditions hold:
 
 1. `--confirm-spend` is passed;
-2. the approvals file (default `.orchestration/lanes/APPROVALS.md`, override
-   with `--approvals`) contains a line `APPROVED cloud-spend <max USD>` whose
-   amount is at least the estimated cost for that language and budget.
+2. the approvals file (pass `--approvals`) contains a line
+   `APPROVED cloud-spend <max USD>` whose amount covers **cumulative** spend:
+   already-spent USD from the gitignored JSON spend ledger
+   (`--spend-ledger`, default `artifacts/cloud/spend_ledger.json`) plus the
+   estimated cost for this run must not exceed the approved maximum.
 
 The guard runs before any Modal import or cloud call; refusals exit with code 1
-and write nothing. `--dry-run` runs the plan and guard, generates the scale
-config and prints the upload/download lists without contacting Modal.
+and write nothing. Every real (non-dry-run) run appends its estimated cost to
+the ledger after the downloads are materialised; the Modal function timeout is
+bounded by the remaining budget (`min(12 h, (approved - spent) ÷
+gpu-usd-per-hour)` seconds) and passed via `run_scaling_job.with_options`.
+`--dry-run` runs the plan and guard, generates the scale config and prints the
+upload/download lists, timeout and cost without contacting Modal or touching
+the ledger.
 
 ### Run flow
 

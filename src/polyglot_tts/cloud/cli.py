@@ -12,7 +12,11 @@ import typer
 
 from polyglot_tts.cloud.guard import (
     DEFAULT_APPROVALS_PATH,
+    DEFAULT_SPEND_LEDGER,
     SpendGuardError,
+    compute_timeout_seconds,
+    ledger_spent,
+    record_spend,
     require_spend_approval,
 )
 from polyglot_tts.cloud.pipeline import (
@@ -125,6 +129,11 @@ def run_command(
     scale_dir: Path = typer.Option(
         DEFAULT_SCALE_DIR, "--scale-dir", help="Directory for generated scale configs."
     ),
+    spend_ledger: Path = typer.Option(
+        DEFAULT_SPEND_LEDGER,
+        "--spend-ledger",
+        help="Gitignored JSON ledger of cumulative cloud spend.",
+    ),
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Validate and print the plan without calling Modal."
     ),
@@ -150,10 +159,18 @@ def run_command(
     row = plan.rows[0]
     approvals_file = approvals if approvals is not None else DEFAULT_APPROVALS_PATH
     try:
+        spent = ledger_spent(spend_ledger)
         budget = require_spend_approval(
-            row.cost_usd, confirm_spend=confirm_spend, approvals_path=approvals_file
+            row.cost_usd,
+            confirm_spend=confirm_spend,
+            approvals_path=approvals_file,
+            spent_usd=spent,
         )
-    except SpendGuardError as error:
+        timeout_s = compute_timeout_seconds(
+            remaining_budget_usd=budget - spent,
+            gpu_usd_per_hour=plan.gpu_usd_per_hour,
+        )
+    except (SpendGuardError, ValueError) as error:
         typer.echo(f"error: {error}", err=True)
         raise typer.Exit(code=RUNTIME_EXIT) from error
 
@@ -168,13 +185,17 @@ def run_command(
         cost_usd=row.cost_usd,
         scale_config=scale_config,
         cloud_model_config=model_config,
+        timeout_s=timeout_s,
     )
     approval_line = (
         f"lang={lang} hours={format_hours(row.hours)} steps={row.steps} "
-        f"cost_usd={row.cost_usd:.2f} approved_budget_usd={budget:.2f}"
+        f"cost_usd={row.cost_usd:.2f} approved_budget_usd={budget:.2f} "
+        f"spent_usd={spent:.2f}"
     )
     if dry_run:
-        typer.echo(f"CLOUD RUN DRY-RUN {approval_line} scale_config={scale_config}")
+        typer.echo(
+            f"CLOUD RUN DRY-RUN {approval_line} timeout_s={timeout_s} scale_config={scale_config}"
+        )
         typer.echo("upload=" + ",".join(job["upload"]))
         typer.echo("download=" + ",".join(job["download"]))
         typer.echo(f"result={job['result_path']}")
@@ -188,9 +209,20 @@ def run_command(
     job_path = scale_dir / f"job-{lang}-{format_hours(row.hours)}h.json"
     job_path.write_text(json.dumps(job, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     try:
+        call = modal_app.run_scaling_job
+        if hasattr(call, "with_options"):
+            call = call.with_options(timeout=timeout_s)
         with modal_app.app.run():
-            outcome: dict[str, Any] = modal_app.run_scaling_job.remote(job)
+            outcome: dict[str, Any] = call.remote(job)
         written_paths = materialize_remote_outcome(outcome, job)
+        record_spend(
+            spend_ledger,
+            lang=lang,
+            hours=row.hours,
+            cost_usd=row.cost_usd,
+            provider=plan.provider,
+            gpu=plan.gpu,
+        )
     except (KeyError, OSError, ValueError, RuntimeError) as error:
         typer.echo(f"error: cloud run failed: {error}", err=True)
         raise typer.Exit(code=RUNTIME_EXIT) from error

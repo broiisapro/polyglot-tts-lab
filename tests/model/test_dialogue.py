@@ -243,3 +243,31 @@ def test_dialogue_cli_reports_unknown_voice(tmp_path: Path) -> None:
     )
     assert result.exit_code == 1
     assert "unknown_voice" in result.output
+
+
+def test_dialogue_cli_rejects_voices_registry_option(tmp_path: Path) -> None:
+    registry = write_registry(tmp_path)
+    script = write_script(
+        tmp_path,
+        [{"voice": "default", "language": "pa", "text": "hello"}],
+    )
+    for argv in (
+        ["model", "dialogue"],
+        ["dialogue"],
+    ):
+        result = runner.invoke(
+            app,
+            [
+                *argv,
+                "--script",
+                str(script),
+                "--out",
+                str(tmp_path / "out"),
+                "--engine",
+                "fake",
+                "--voices-registry",
+                str(registry),
+            ],
+        )
+        assert result.exit_code == 2, result.output
+        assert "No such option" in result.output

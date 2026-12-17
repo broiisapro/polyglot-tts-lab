@@ -228,9 +228,6 @@ def dialogue(
     engine: str = typer.Option(
         "chatterbox", "--engine", help="Inference engine: chatterbox or fake."
     ),
-    voices_registry: Path | None = typer.Option(
-        None, "--voices-registry", help="Optional preset voice registry YAML."
-    ),
     gap_ms: int = typer.Option(
         DEFAULT_GAP_MS, "--gap-ms", help="Silence between turns, in milliseconds."
     ),
@@ -248,12 +245,11 @@ def dialogue(
         else:
             from polyglot_tts.model.synth import ChatterboxSynth
 
-            synthesizer = ChatterboxSynth.from_config(voices_path=voices_registry)
+            synthesizer = ChatterboxSynth.from_config()
         manifest = render_dialogue(
             script,
             out,
             synthesizer=synthesizer,
-            voices_path=voices_registry,
             gap_ms=gap_ms,
         )
     except UnknownVoiceError as exc:

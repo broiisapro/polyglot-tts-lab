@@ -57,8 +57,9 @@ Options:
 
 - `--engine chatterbox|fake` (default `chatterbox`): `fake` renders the
   deterministic tones without model weights, useful for checking a script.
-- `--voices-registry PATH`: optional alternative registry YAML (defaults to
-  `voices/registry.yaml`).
+Voices are always resolved from the repository `voices/registry.yaml`; there is
+no CLI option to point at a different registry YAML. Register a consenting
+recording in that file (see `OS-S5` owner steps) to make it available.
 - `--gap-ms N`: silence between turns in milliseconds (default `300`).
 
 On success the command prints:

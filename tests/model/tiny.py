@@ -36,6 +36,19 @@ TINY_LLAMA_CONFIG = dict(
 
 TINY_HIDDEN_SIZE: int = 64
 DEFAULT_TEXT_VOCAB = 300
+# `T3Config.is_multilingual` is true only for the V3 multilingual text vocab.
+MULTILINGUAL_TEXT_VOCAB = 2454
+# Upstream `AlignmentStreamAnalyzer` hooks layers 9, 12 and 13 at heads 2, 15
+# and 11, so a multilingual tiny backbone needs at least 14 layers and 16 heads.
+MULTILINGUAL_NUM_LAYERS = 14
+MULTILINGUAL_NUM_HEADS = 16
+TINY_MULTILINGUAL_LLAMA_CONFIG = dict(
+    TINY_LLAMA_CONFIG,
+    num_hidden_layers=MULTILINGUAL_NUM_LAYERS,
+    num_attention_heads=MULTILINGUAL_NUM_HEADS,
+    num_key_value_heads=MULTILINGUAL_NUM_HEADS,
+    head_dim=TINY_HIDDEN_SIZE // MULTILINGUAL_NUM_HEADS,
+)
 
 
 def tiny_config(text_vocab_size: int = DEFAULT_TEXT_VOCAB) -> T3Config:
@@ -52,6 +65,24 @@ def build_tiny_t3(text_vocab_size: int = DEFAULT_TEXT_VOCAB, seed: int = 1337) -
 
     torch.manual_seed(seed)
     t3 = T3(tiny_config(text_vocab_size))
+    t3.cond_enc.perceiver = Perceiver(
+        pre_attention_query_token=8,
+        pre_attention_query_size=TINY_HIDDEN_SIZE,
+        embedding_dim=TINY_HIDDEN_SIZE,
+        num_attn_heads=2,
+    )
+    return t3
+
+
+def build_tiny_multilingual_t3(seed: int = 1337) -> T3:
+    """A tiny multilingual T3 large enough for `AlignmentStreamAnalyzer`."""
+    from chatterbox.models.t3.modules.perceiver import Perceiver
+
+    llama_configs.LLAMA_CONFIGS["TinyMultilingualTest"] = TINY_MULTILINGUAL_LLAMA_CONFIG
+    config = T3Config(text_tokens_dict_size=MULTILINGUAL_TEXT_VOCAB)
+    config.llama_config_name = "TinyMultilingualTest"
+    torch.manual_seed(seed)
+    t3 = T3(config)
     t3.cond_enc.perceiver = Perceiver(
         pre_attention_query_token=8,
         pre_attention_query_size=TINY_HIDDEN_SIZE,

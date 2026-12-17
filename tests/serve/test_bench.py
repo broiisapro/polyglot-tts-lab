@@ -193,17 +193,17 @@ def test_bench_cli_starts_a_local_server_when_no_url_is_given(
     assert payload["healthz"]["batching"] == 1
 
 
-def test_bench_cli_local_server_rejects_unbuilt_vocoder_and_batching(
+def test_bench_cli_local_server_rejects_unknown_vocoder_and_bad_batching(
     tmp_path: Path,
 ) -> None:
-    with pytest.raises(typer.BadParameter, match="not built"):
+    with pytest.raises(typer.BadParameter, match="unknown engine"):
         serve_cli.bench(
             concurrency="1",
             requests=1,
-            out=tmp_path / "coreml.json",
+            out=tmp_path / "bogus.json",
             url=None,
             texts=FIXTURE_TEXTS,
-            engine="coreml",
+            engine="bogus",
         )
     with pytest.raises(typer.BadParameter, match="at most 4"):
         serve_cli.bench(
@@ -294,10 +294,10 @@ def test_bench_cli_compare_prints_ratios_and_verdict(
     assert "FAIL" in captured
 
 
-def test_serve_cli_rejects_unbuilt_vocoder_and_batching() -> None:
+def test_serve_cli_rejects_unknown_vocoder_and_bad_batching() -> None:
+    for vocoder in ("torch", "coreml", "onnx"):
+        serve_cli.validate_vocoder(vocoder)
     for args, phrase in (
-        (["--vocoder", "coreml"], "not built"),
-        (["--vocoder", "onnx"], "not built"),
         (["--vocoder", "bogus"], "unknown vocoder"),
         (["--batching", "5"], "at most 4"),
         (["--batching", "0"], "at least 1"),

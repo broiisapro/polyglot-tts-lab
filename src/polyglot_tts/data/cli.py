@@ -10,7 +10,11 @@ import typer
 from polyglot_tts.config import EvalConfig, LanguageConfig, load_eval_config, load_language_configs
 from polyglot_tts.data.build import build_fleurs_manifests
 from polyglot_tts.data.cv import prepare_cv
-from polyglot_tts.data.fleurs import build_bench_texts, fetch_fleurs_subset
+from polyglot_tts.data.fleurs import (
+    build_bench_texts,
+    fetch_fleurs_full,
+    fetch_fleurs_subset,
+)
 from polyglot_tts.data.leakage import check_sources, load_fixture_sources, load_sources
 from polyglot_tts.data.stats import collect_stats
 from polyglot_tts.types import Audio
@@ -47,14 +51,31 @@ def fetch_fleurs(
     keep_raw: bool = typer.Option(
         False, "--keep-raw", help="Keep the downloaded Parquet file after subsetting."
     ),
-    out_dir: Path = typer.Option(
-        Path("data/eval/fleurs100"), "--out-dir", help="Directory for the JSONL and WAVs."
+    full: bool = typer.Option(
+        False,
+        "--full",
+        help="Write every test utterance (no duration filter) to data/eval/fleurs_full.",
+    ),
+    out_dir: Path | None = typer.Option(
+        None,
+        "--out-dir",
+        help="Directory for the JSONL and WAVs (default data/eval/fleurs100, "
+        "or data/eval/fleurs_full with --full).",
     ),
 ) -> None:
-    """Fetch and subset the FLEURS test split for one language (FR-1.1)."""
+    """Fetch and subset the FLEURS test split for one language (FR-1.1, FR-3.2)."""
+    if full:
+        full_out = out_dir if out_dir is not None else Path("data/eval/fleurs_full")
+        full_result = fetch_fleurs_full(_language_config(lang), out_dir=full_out, keep_raw=keep_raw)
+        typer.echo(
+            f"FLEURS full {lang}: {len(full_result.items)} items -> "
+            f"{full_result.jsonl_path} sha256={full_result.sha256}"
+        )
+        return
+    subset_out = out_dir if out_dir is not None else Path("data/eval/fleurs100")
     result = fetch_fleurs_subset(
         _language_config(lang),
-        out_dir=out_dir,
+        out_dir=subset_out,
         eval_config=_eval_config(),
         keep_raw=keep_raw,
     )

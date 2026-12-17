@@ -4,8 +4,9 @@ Two independent checks:
 1. no evaluation `text_norm` appears in that language's train or val manifest;
 2. no `utt_id` appears in more than one split (train, val, eval).
 
-The default mode reads `data/processed/<code>/{train,val}.jsonl` and
-`data/eval/fleurs100/<code>.jsonl` for every language present; the fixture mode
+The default mode reads `data/processed/<code>/{train,val}.jsonl`,
+`data/eval/fleurs100/<code>.jsonl` and `data/eval/fleurs_full/<code>.jsonl` for
+every language present; the fixture mode
 reads `tests/fixtures/fleurs_mini/**` from the repository root, so it works
 from any working directory.
 """
@@ -23,6 +24,7 @@ EVAL_SPLIT = "eval"
 DEFAULT_ROOT = Path("data")
 MANIFEST_DIRNAME = "processed"
 EVAL_DIRNAME = Path("eval") / "fleurs100"
+FULL_EVAL_DIRNAME = Path("eval") / "fleurs_full"
 FIXTURES_DIRNAME = Path("tests") / "fixtures" / "fleurs_mini"
 REPO_ROOT = Path(__file__).resolve().parents[3]
 
@@ -86,10 +88,11 @@ def load_sources(root: str | Path = DEFAULT_ROOT) -> list[LeakSource]:
                 path = lang_dir / f"{split}.jsonl"
                 if path.is_file():
                     sources.append(load_manifest_source(path))
-    eval_dir = root / EVAL_DIRNAME
-    if eval_dir.is_dir():
-        for path in sorted(eval_dir.glob("*.jsonl")):
-            sources.append(load_eval_source(path))
+    for eval_subdir in (EVAL_DIRNAME, FULL_EVAL_DIRNAME):
+        eval_dir = root / eval_subdir
+        if eval_dir.is_dir():
+            for path in sorted(eval_dir.glob("*.jsonl")):
+                sources.append(load_eval_source(path))
     return sources
 
 

@@ -61,6 +61,8 @@ DEFAULT_EVAL_CONFIG = Path("configs/eval.yaml")
 DEFAULT_MODEL_CONFIG = Path("configs/model.yaml")
 DEFAULT_LANGUAGES_DIR = Path("configs/languages")
 DEFAULT_ITEMS_TEMPLATE = "data/eval/fleurs100/{lang}.jsonl"
+DEFAULT_FULL_ITEMS_TEMPLATE = "data/eval/fleurs_full/{lang}.jsonl"
+VALID_EVAL_SETS = ("fleurs", "full")
 DEFAULT_RESULTS_DIR = Path("results")
 DEFAULT_ADAPTERS_DIR = Path("artifacts/adapters")
 DEFAULT_RECORDED_ASR = Path("tests/fixtures/recorded_asr")
@@ -232,10 +234,16 @@ def evaluate_language(
     audio_root: Path = DEFAULT_AUDIO_ROOT,
     results_dir: Path = DEFAULT_RESULTS_DIR,
     seeds: int = 1,
+    eval_set: str = "fleurs",
 ) -> int:
     """Run one language end to end; returns the process exit code."""
     if engine not in ("chatterbox", "fake"):
         return _fail(f"unknown engine {engine!r}; expected chatterbox or fake", USAGE_EXIT)
+    if eval_set not in VALID_EVAL_SETS:
+        return _fail(
+            f"unknown eval set {eval_set!r}; expected one of {', '.join(VALID_EVAL_SETS)}",
+            USAGE_EXIT,
+        )
     if seeds < 1:
         return _fail(f"--seeds must be at least 1, got {seeds}", USAGE_EXIT)
     try:
@@ -252,10 +260,16 @@ def evaluate_language(
     except ValueError as error:
         return _fail(str(error), USAGE_EXIT)
 
-    items_file = items if items is not None else Path(DEFAULT_ITEMS_TEMPLATE.format(lang=lang))
+    if eval_set == "full":
+        default_items = Path(DEFAULT_FULL_ITEMS_TEMPLATE.format(lang=lang))
+        fetch_hint = f"ptl data fetch-fleurs --lang {lang} --full"
+    else:
+        default_items = Path(DEFAULT_ITEMS_TEMPLATE.format(lang=lang))
+        fetch_hint = f"ptl data fetch-fleurs --lang {lang}"
+    items_file = items if items is not None else default_items
     if not items_file.is_file():
         return _fail(
-            f"no eval items at {items_file}; run `ptl data fetch-fleurs --lang {lang}` first",
+            f"no eval items at {items_file}; run `{fetch_hint}` first",
             USAGE_EXIT,
         )
     eval_items = load_eval_items(items_file)
@@ -323,7 +337,8 @@ def evaluate_language(
     except (KeyError, OSError, PolyglotTTSError, ValueError) as error:
         return _fail(str(error), RUNTIME_EXIT)
 
-    out_path = out if out is not None else results_dir / "eval" / f"{lang}.json"
+    out_subdir = "eval_full" if eval_set == "full" else "eval"
+    out_path = out if out is not None else results_dir / out_subdir / f"{lang}.json"
     utts_path = out_path.with_suffix(".utts.jsonl")
     write_results(summary, rows, out_path, utts_path)
 
@@ -469,7 +484,9 @@ def evaluate(
     seeds: int = typer.Option(
         1, "--seeds", help="Number of synthesis seeds per system (base and ft share each)."
     ),
-    eval_set: str = typer.Option("fleurs", "--set", help="Evaluation set: fleurs or codeswitch."),
+    eval_set: str = typer.Option(
+        "fleurs", "--set", help="Evaluation set: fleurs, codeswitch or full."
+    ),
     allow_unreviewed: bool = typer.Option(
         False,
         "--allow-unreviewed",
@@ -499,9 +516,9 @@ def evaluate(
             allow_unreviewed=allow_unreviewed,
         )
         raise typer.Exit(code=cs_code)
-    if eval_set != "fleurs":
+    if eval_set not in VALID_EVAL_SETS:
         typer.echo(
-            f"error: unknown eval set {eval_set!r}; expected fleurs or codeswitch",
+            f"error: unknown eval set {eval_set!r}; expected fleurs, codeswitch or full",
             err=True,
         )
         raise typer.Exit(code=USAGE_EXIT)
@@ -519,6 +536,7 @@ def evaluate(
         audio_root=audio_root,
         results_dir=results_dir,
         seeds=seeds,
+        eval_set=eval_set,
     )
     raise typer.Exit(code=code)
 

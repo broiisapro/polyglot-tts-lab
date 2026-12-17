@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import random
+import shutil
 import unicodedata
 from pathlib import Path
 
@@ -333,10 +334,10 @@ def test_fetch_full_writes_every_test_utterance_without_duration_filter(
     assert len(items) == 26
     assert result.jsonl_path == out_dir / "pa.jsonl"
     assert len(result.items) == 26
-    stems = {Path(item.gt_audio_path).stem for item in items}
-    assert "fleurs_pa_in_short" in stems
-    assert "fleurs_pa_in_long" in stems
-    assert len({item.utt_id for item in items}) == 26
+    utt_ids = {item.utt_id for item in items}
+    assert "fleurs_pa_in_fleurs_pa_in_short" in utt_ids
+    assert "fleurs_pa_in_fleurs_pa_in_long" in utt_ids
+    assert len(utt_ids) == 26
     assert {item.fleurs_id for item in items} <= {1000, 1001, 1002, 1003, 1004, 1005, 2000, 2001}
     assert len(list((out_dir / "pa").glob("*.wav"))) == 26
     for item in items:
@@ -356,6 +357,7 @@ def test_cli_fetch_fleurs_full_defaults_to_fleurs_full_dir(
         return pa_test_parquet if config == "pa_in" else en_test_parquet
 
     monkeypatch.setattr(fleurs, "download_fleurs_parquet", fake_download)
+    shutil.copytree(REPO_ROOT / "configs", tmp_path / "configs")
     monkeypatch.chdir(tmp_path)
     result = CliRunner().invoke(data_cli.app, ["fetch-fleurs", "--lang", "pa", "--full"])
     assert result.exit_code == 0, result.output

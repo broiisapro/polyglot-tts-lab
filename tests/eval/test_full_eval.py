@@ -61,6 +61,7 @@ def test_eval_set_full_writes_results_eval_full_and_uses_full_items(
         "".join(json.dumps(item, ensure_ascii=False) + "\n" for item in items),
         encoding="utf-8",
     )
+    shutil.copytree(Path("configs"), tmp_path / "configs")
     monkeypatch.chdir(tmp_path)
     result = CliRunner().invoke(
         eval_app,

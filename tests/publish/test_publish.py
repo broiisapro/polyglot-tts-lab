@@ -64,8 +64,8 @@ class FakeHfApi:
     def create_repo(self, **kwargs: Any) -> None:
         self.calls.append(("create_repo", kwargs))
 
-    def upload_file(self, **kwargs: Any) -> None:
-        self.calls.append(("upload_file", kwargs))
+    def create_commit(self, **kwargs: Any) -> None:
+        self.calls.append(("create_commit", kwargs))
 
 
 def test_upload_plan_maps_language_folders_and_tokenizer(tmp_path: Path) -> None:
@@ -103,10 +103,22 @@ def test_card_eval_table_matches_fixture_results() -> None:
     assert "preset voic" in card.lower()
     assert "Perth" in card
     assert "watermark" in card.lower()
-    assert f"ptl eval --lang pa --adapter hf://{REPO_ID}/pa" in card
+    assert f"ptl serve --adapter hf://{REPO_ID}/pa" in card
+    assert "ptl eval --adapter" not in card
     assert "tokenizer/mtl_extended.json" in card
     assert "<lang>/meta.json" in card
     assert "TODO" not in card
+    assert card.startswith("---\n")
+    front_matter = card.split("---\n", 2)[1]
+    for line in (
+        "license: mit",
+        "base_model: ResembleAI/chatterbox",
+        "library_name: peft",
+        "language:",
+    ):
+        assert line in front_matter
+    for code in ("pa", "ta", "bn", "ur", "fa", "uk", "vi", "ro"):
+        assert f"- {code}" in front_matter
 
 
 def test_publish_uses_hf_api_for_plan_and_card(
@@ -133,13 +145,17 @@ def test_publish_uses_hf_api_for_plan_and_card(
         "create_repo",
         {"repo_id": REPO_ID, "repo_type": "model", "exist_ok": True},
     )
-    uploaded = {
-        call[1]["path_in_repo"]: call[1]["path_or_fileobj"]
-        for call in api.calls
-        if call[0] == "upload_file"
-    }
+    commits = [call[1] for call in api.calls if call[0] == "create_commit"]
+    assert len(commits) == 1
+    commit = commits[0]
+    assert commit["repo_id"] == REPO_ID
+    assert commit["repo_type"] == "model"
+    assert commit["commit_message"]
+    operations = list(commit["operations"])
+    assert len(operations) == len(result.plan.items) + 1
+    uploaded = {operation.path_in_repo: operation.path_or_fileobj for operation in operations}
     for item in result.plan.items:
-        assert uploaded[item.repo_path] == str(item.source)
+        assert str(uploaded[item.repo_path]) == str(item.source)
     assert "README.md" in uploaded
     card_text = uploaded["README.md"]
     if isinstance(card_text, bytes):
@@ -216,7 +232,7 @@ def test_cli_dry_run_writes_card_and_plan_without_network(
     assert result.exit_code == 0, result.output
     assert "DRY RUN" in result.output
     card = (out / "README.md").read_text(encoding="utf-8")
-    assert f"ptl eval --lang pa --adapter hf://{REPO_ID}/pa" in card
+    assert f"ptl serve --adapter hf://{REPO_ID}/pa" in card
     plan = json.loads((out / "upload-plan.json").read_text(encoding="utf-8"))
     assert plan["repo_id"] == REPO_ID
     paths = [entry["path"] for entry in plan["files"]]

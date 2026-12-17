@@ -111,10 +111,12 @@ class AudioSealWatermarker:
 
     def _ensure(self) -> tuple[Any, Any]:
         if self._generator is None or self._detector is None:
-            from audioseal.loader import AudioSeal
+            import importlib
 
-            self._generator = AudioSeal.load_generator(self.generator_id).to(self.device).eval()
-            self._detector = AudioSeal.load_detector(self.detector_id).to(self.device).eval()
+            loader = cast(Any, importlib.import_module("audioseal.loader"))
+            audio_seal = loader.AudioSeal
+            self._generator = audio_seal.load_generator(self.generator_id).to(self.device).eval()
+            self._detector = audio_seal.load_detector(self.detector_id).to(self.device).eval()
         return self._generator, self._detector
 
     def apply(self, audio: Audio) -> Audio:

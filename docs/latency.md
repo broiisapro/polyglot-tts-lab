@@ -338,3 +338,36 @@ golden tests (exact token sequences, chunk lengths and float32 audio SHA-256
 for base, ft and multilingual tiny streams) live in
 `tests/model/test_ttfa_audit.py`, alongside tests that tokenisation,
 conditioning, adapter-row loading and registry loading each happen once.
+
+### Quantified expected gain from the first-chunk profile
+
+The streaming first-chunk profile above (warm tiny-model CPU request, 25-token
+first chunk, real Perth watermarker, including the server-side first-frame
+send) gives an upper bound on what moving T3 decoding to an exported model can
+save before any export overhead:
+
+| Stage | ms | Share of first-chunk latency (~26.1 ms) |
+|---|---:|---:|
+| T3 prefill (one-time per request) | 0.546 | 2.1% |
+| First 25 tokens (decode/sampling/analyzer) | 20.843 | 79.9% |
+| Conditioning/request prep | 0.163 | 0.6% |
+| Vocoder (test tiny vocoder) | 0.092 | 0.4% |
+| Watermark (Perth) | 2.920 | 11.2% |
+| WebSocket send (first frame) | 1.291 | 4.9% |
+
+T3 decoding (prefill + first 25 tokens) is 21.39 ms of the ~26.1 ms total
+(82.0%), with the four token-loop stages before the first chunk averaging
+about 0.834 ms per token on this tiny 2-layer model. If an exported T3 decoder
+ran with zero host overhead, the maximum possible first-chunk TTFA saving
+would therefore be about 82% (21.4 ms on this profile); exporting only the
+prefill forward could save at most 2.1% and is not worthwhile. For a relative
+exported-step cost `r = t_exported_step / t_torch_step`, the ideal TTFA
+reduction is `82% x (1 - r)`: `r = 0.5` gives ~41%, `r = 0.75` gives ~20%, and
+`r = 0.9` gives only ~8%; breaking even on a 5% overall TTFA target requires
+`r <= 0.94` before counting KV-cache marshalling, Python loop/CFG/sampling
+overhead, and alignment analysis, which the T3 feasibility notes above show
+remain on the host path. The real-weight 0.5B model has a larger T3 share than
+this 2-layer tiny model, so its ceiling is higher than 82%, but the same host
+overheads lower `r`. Real-weight TTFA is measured by the GPU benchmark task
+(G14); this tiny-profile bound plus the S4d conversion findings are why T3
+decoder export remains deferred.

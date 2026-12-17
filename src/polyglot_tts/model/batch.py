@@ -167,9 +167,9 @@ class BatchedDecoder:
     def _init_single(self) -> None:
         req = self.requests[0]
         torch.manual_seed(req.seed)
-        text_tokens, cond, gen_ref = self.synth._prepare(req)
+        text_tokens, cond_emb, gen_ref = self.synth._prepare_stream(req)
         self._gen_refs.append(gen_ref)
-        self._single_decoder = self.synth._decode_tokens(text_tokens, cond, req)
+        self._single_decoder = self.synth._decode_tokens(text_tokens, cond_emb, req)
 
     def _init_batched(self) -> None:
         from transformers.generation.logits_process import (
@@ -189,15 +189,12 @@ class BatchedDecoder:
             )
         with torch.inference_mode():
             for index, req in enumerate(self.requests):
-                text_tokens, cond, gen_ref = self.synth._prepare(req)
+                text_tokens, cond_emb, gen_ref = self.synth._prepare_stream(req)
                 self._gen_refs.append(gen_ref)
                 text_tokens = text_tokens.to(t3.device)
                 initial = t3.hp.start_speech_token * torch.ones_like(text_tokens[:, :1])
-                embeds, len_cond = t3.prepare_input_embeds(
-                    t3_cond=cond,
-                    text_tokens=text_tokens,
-                    speech_tokens=initial,
-                    cfg_weight=req.cfg_weight,
+                embeds, len_cond = self.synth._prefill_embeds(
+                    cond_emb, text_tokens, initial, req.cfg_weight
                 )
                 bos_token = torch.tensor(
                     [[t3.hp.start_speech_token]], dtype=torch.long, device=embeds.device

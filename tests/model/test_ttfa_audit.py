@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import numpy as np
 import pytest
@@ -34,7 +34,7 @@ def test_streaming_outputs_are_bit_identical_to_baseline(
     tmp_path: Path,
 ) -> None:
     synth, _, _ = make_synth(tmp_path / "mono")
-    cases = [
+    cases: list[tuple[Literal["base", "ft"], int, list[int]]] = [
         (
             "ft",
             7,
@@ -67,9 +67,7 @@ def test_multilingual_streaming_output_is_bit_identical_to_baseline(
     assert hashlib.sha256(samples.tobytes()).hexdigest() == AUDIO_SHA256
 
 
-def test_repeated_text_is_tokenized_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_repeated_text_is_tokenized_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     synth, _, _ = make_synth(tmp_path)
     calls: list[str] = []
     original = generate.text_tokens_for_inference

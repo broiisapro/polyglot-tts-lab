@@ -1,0 +1,280 @@
+"""Mocked-Modal runtime tests for the cloud scaling app (E16 review fix)."""
+
+from __future__ import annotations
+
+import importlib
+import json
+import shutil
+import sys
+import types
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+from typer.testing import CliRunner
+
+from polyglot_tts.cloud import cli as cloud_cli
+from polyglot_tts.cloud.pipeline import (
+    build_job_payload,
+    collect_remote_outcome,
+    materialize_remote_outcome,
+)
+from polyglot_tts.eval.scaling import ScalingPoint
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+
+
+class FakeImage:
+    instances: list[FakeImage] = []
+
+    def __init__(self) -> None:
+        self.local_dirs: list[tuple[str, str]] = []
+        self.commands: list[str] = []
+        self.pip: list[object] = []
+        FakeImage.instances.append(self)
+
+    @classmethod
+    def debian_slim(cls, **kwargs: object) -> FakeImage:
+        return cls()
+
+    def pip_install(self, *args: object, **kwargs: object) -> FakeImage:
+        self.pip.append(args)
+        return self
+
+    def add_local_dir(self, local_path: str, remote_path: str, **kwargs: object) -> FakeImage:
+        self.local_dirs.append((str(local_path), str(remote_path)))
+        return self
+
+    def run_commands(self, *commands: object, **kwargs: object) -> FakeImage:
+        self.commands.extend(str(command) for command in commands)
+        return self
+
+
+class FakeVolume:
+    instances: list[FakeVolume] = []
+
+    def __init__(self, name: str) -> None:
+        self.name = name
+        FakeVolume.instances.append(self)
+
+    @classmethod
+    def from_name(cls, name: str, **kwargs: object) -> FakeVolume:
+        return cls(name)
+
+
+class FakeApp:
+    def __init__(self, name: str) -> None:
+        self.name = name
+        self.functions: dict[str, dict[str, Any]] = {}
+        self.entrypoints: list[str] = []
+
+    def function(self, **kwargs: Any) -> Any:
+        def decorate(fn: Any) -> Any:
+            self.functions[fn.__name__] = kwargs
+            return fn
+
+        return decorate
+
+    def local_entrypoint(self, **kwargs: Any) -> Any:
+        def decorate(fn: Any) -> Any:
+            self.entrypoints.append(fn.__name__)
+            return fn
+
+        return decorate
+
+
+def install_fake_modal(monkeypatch: pytest.MonkeyPatch) -> types.ModuleType:
+    FakeImage.instances = []
+    FakeVolume.instances = []
+    fake_modal = types.ModuleType("modal")
+    fake_modal.App = FakeApp  # type: ignore[attr-defined]
+    fake_modal.Image = FakeImage  # type: ignore[attr-defined]
+    fake_modal.Volume = FakeVolume  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "modal", fake_modal)
+    monkeypatch.delitem(sys.modules, "polyglot_tts.cloud.modal_app", raising=False)
+    return fake_modal
+
+
+def test_modal_app_mounts_project_data_and_output_volume(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_fake_modal(monkeypatch)
+    module = importlib.import_module("polyglot_tts.cloud.modal_app")
+    assert module.app.name == "polyglot-tts-scale"
+    assert FakeImage.instances, "an image must be built"
+    image = FakeImage.instances[0]
+    assert image.local_dirs, "add_local_dir must be called"
+    assert any("uv sync --frozen" in command for command in image.commands)
+    assert FakeVolume.instances, "a modal.Volume must be created"
+    function_kwargs = module.app.functions["run_scaling_job"]
+    volumes = function_kwargs.get("volumes")
+    assert isinstance(volumes, dict) and len(volumes) == 1
+    assert any(isinstance(volume, FakeVolume) for volume in volumes.values())
+    assert function_kwargs["gpu"] == "A100-40GB"
+
+    job = build_job_payload(
+        "uk",
+        10.0,
+        steps=10000,
+        provider="modal",
+        gpu="A100 40GB",
+        cost_usd=11.11,
+    )
+    mounted_roots = [Path(local).resolve() for local, _remote in image.local_dirs]
+    for upload in job["upload"]:
+        resolved = Path(upload).resolve()
+        assert any(resolved == root or root in resolved.parents for root in mounted_roots), upload
+
+
+def test_remote_outcome_returns_adapter_and_materializes_every_download(
+    tmp_path: Path,
+) -> None:
+    artifacts = tmp_path / "artifacts"
+    results = tmp_path / "results"
+    job = build_job_payload(
+        "uk",
+        10.0,
+        steps=10000,
+        provider="modal",
+        gpu="A100 40GB",
+        cost_usd=11.11,
+        data_root=tmp_path / "data",
+        artifacts_root=artifacts,
+        results_root=results,
+        scale_config=tmp_path / "configs" / "scale" / "uk-10h.yaml",
+        cloud_model_config=tmp_path / "configs" / "scale" / "model_cuda.json",
+        tokenizer_dir=tmp_path / "assets" / "tokenizer",
+        eval_items_dir=tmp_path / "data" / "eval" / "fleurs100",
+    )
+    adapter = Path(job["adapter_dir"])
+    (adapter / "lora").mkdir(parents=True)
+    (adapter / "meta.json").write_text('{"lang": "uk"}\n', encoding="utf-8")
+    (adapter / "lora" / "adapter_config.json").write_text("{}\n", encoding="utf-8")
+    (adapter / "lora" / "adapter_model.safetensors").write_bytes(b"\x00\x01binary")
+    (adapter / "text_rows.safetensors").write_bytes(b"rows")
+    eval_out = Path(job["eval_summary_path"])
+    eval_out.parent.mkdir(parents=True)
+    payload = json.loads(
+        (REPO_ROOT / "tests" / "fixtures" / "results" / "eval" / "pa.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    payload["lang"] = "uk"
+    eval_out.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+
+    outcome = collect_remote_outcome(job)
+    assert outcome["lang"] == "uk"
+    assert outcome["eval_summary"]["lang"] == "uk"
+    assert set(outcome["adapter_files"]) == {
+        "meta.json",
+        "lora/adapter_config.json",
+        "lora/adapter_model.safetensors",
+        "text_rows.safetensors",
+    }
+    assert outcome["adapter_files"]["meta.json"] != ""
+
+    shutil.rmtree(adapter)
+    shutil.rmtree(results)
+    written = materialize_remote_outcome(outcome, job)
+    downloads = [Path(path) for path in job["download"]]
+    assert downloads == [adapter, Path(job["result_path"])]
+    for path in downloads:
+        assert path.exists(), path
+    assert (adapter / "lora" / "adapter_model.safetensors").read_bytes() == b"\x00\x01binary"
+    point = ScalingPoint.model_validate_json(Path(job["result_path"]).read_text(encoding="utf-8"))
+    assert point.language == "uk"
+    assert point.train_hours == 10.0
+    assert point.eval_summary.adapter.train_hours == 10.0
+    assert point.cost_usd == pytest.approx(11.11)
+    assert set(written) == set(downloads)
+
+
+def test_cloud_run_uses_modal_and_writes_downloads_locally(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configs = tmp_path / "configs"
+    shutil.copytree(REPO_ROOT / "configs", configs)
+    approvals = tmp_path / "APPROVALS.md"
+    approvals.write_text("APPROVED cloud-spend 50\n", encoding="utf-8")
+    throughput = tmp_path / "throughput.json"
+    throughput.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "provider": "modal",
+                "gpu": "A100 40GB",
+                "steps_per_s": 0.5,
+                "tokens_per_step": 1000,
+            }
+        ),
+        encoding="utf-8",
+    )
+    payload = json.loads(
+        (REPO_ROOT / "tests" / "fixtures" / "results" / "eval" / "pa.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    payload["lang"] = "uk"
+
+    fake_module = types.ModuleType("polyglot_tts.cloud.modal_app")
+
+    class FakeContext:
+        def __enter__(self) -> FakeContext:
+            return self
+
+        def __exit__(self, *args: object) -> None:
+            return None
+
+    class FakeRemote:
+        def __init__(self) -> None:
+            self.jobs: list[dict[str, Any]] = []
+
+        def remote(self, job: dict[str, Any]) -> dict[str, Any]:
+            self.jobs.append(job)
+            adapter = Path(job["adapter_dir"])
+            (adapter / "lora").mkdir(parents=True, exist_ok=True)
+            (adapter / "lora" / "adapter_model.safetensors").write_bytes(b"lora")
+            (adapter / "meta.json").write_text('{"lang": "uk"}\n', encoding="utf-8")
+            eval_out = Path(job["eval_summary_path"])
+            eval_out.parent.mkdir(parents=True, exist_ok=True)
+            eval_out.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+            return collect_remote_outcome(job)
+
+    remote = FakeRemote()
+    fake_module.app = types.SimpleNamespace(run=lambda: FakeContext())  # type: ignore[attr-defined]
+    fake_module.run_scaling_job = remote  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "polyglot_tts.cloud.modal_app", fake_module)
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(
+        cloud_cli.app,
+        [
+            "run",
+            "--lang",
+            "uk",
+            "--hours",
+            "10",
+            "--gpu-usd-per-hour",
+            "2.0",
+            "--confirm-spend",
+            "--approvals",
+            str(approvals),
+            "--throughput-config",
+            str(throughput),
+            "--scale-dir",
+            str(configs / "generated"),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "CLOUD RUN lang=uk" in result.output
+    assert len(remote.jobs) == 1
+    job = remote.jobs[0]
+    for download in job["download"]:
+        assert Path(download).exists(), download
+    point = ScalingPoint.model_validate_json(
+        Path("results/scaling/uk-10h.json").read_text(encoding="utf-8")
+    )
+    assert point.language == "uk"
+    assert point.train_hours == 10.0
+    assert (Path("artifacts/adapters/uk/lora/adapter_model.safetensors")).read_bytes() == b"lora"

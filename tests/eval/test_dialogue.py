@@ -7,10 +7,13 @@ import shutil
 from pathlib import Path
 
 import numpy as np
+import numpy.typing as npt
 import pytest
 import yaml
 from typer.testing import CliRunner
 
+from polyglot_tts.audio import save_wav
+from polyglot_tts.config import LANGUAGES
 from polyglot_tts.eval import cli as eval_cli
 from polyglot_tts.eval.cli import app as eval_app
 from polyglot_tts.eval.dialogue import (
@@ -23,8 +26,6 @@ from polyglot_tts.eval.report import check_report, render_report, write_report
 from polyglot_tts.eval.speaker import cosine_similarity
 from polyglot_tts.fakes import FakeSynthesizer
 from polyglot_tts.model.dialogue import render_dialogue
-from polyglot_tts.audio import save_wav
-from polyglot_tts.config import LANGUAGES
 from polyglot_tts.types import Audio, SynthRequest, SynthResult
 from tests.fixtures.synth import sine
 
@@ -34,8 +35,8 @@ FIXTURE_RESULTS = Path("tests/fixtures/results")
 class DurationEmbeddings:
     """Stub embedding model: a clip embeds to (duration_s, 1)."""
 
-    def embed(self, audio: Audio) -> np.ndarray:
-        return np.array([audio.duration_s, 1.0], dtype=np.float64)
+    def embed(self, audio: Audio) -> npt.NDArray[np.float32]:
+        return np.array([audio.duration_s, 1.0], dtype=np.float32)
 
     def similarity(self, first: Audio, second: Audio) -> float:
         return cosine_similarity(self.embed(first), self.embed(second))
@@ -375,6 +376,6 @@ def test_report_renders_dialogue_table_and_check(tmp_path: Path) -> None:
     write_report(results)
     assert check_report(results) is True
     data = json.loads((results / "dialogue.json").read_text(encoding="utf-8"))
-    data["min_ratio"] = 0.11
+    data["voices"][0]["same_voice_sim"] = 0.11
     (results / "dialogue.json").write_text(json.dumps(data) + "\n", encoding="utf-8")
     assert check_report(results) is False

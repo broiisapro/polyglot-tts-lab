@@ -30,6 +30,12 @@ from polyglot_tts.eval.codeswitch import (
     load_codeswitch_set,
     run_codeswitch,
 )
+from polyglot_tts.eval.dialogue import (
+    DEFAULT_DIALOGUE_OUT,
+    build_dialogue_similarity,
+    run_dialogue_evaluation,
+    write_dialogue_result,
+)
 from polyglot_tts.eval.report import (
     check_readme,
     check_report,
@@ -42,6 +48,7 @@ from polyglot_tts.eval.runner import (
     ALL_SYSTEMS,
     DEFAULT_AUDIO_ROOT,
     DEFAULT_VOICE,
+    DEFAULT_VOICES_DIR,
     EvaluationContext,
     ScorerSet,
     UtteranceScore,
@@ -548,6 +555,67 @@ def evaluate(
         eval_set=eval_set,
     )
     raise typer.Exit(code=code)
+
+
+def run_dialogue_check(
+    *,
+    manifest: Path,
+    out: Path = DEFAULT_DIALOGUE_OUT,
+    engine: str = "chatterbox",
+    voices_dir: Path = DEFAULT_VOICES_DIR,
+    config: Path = DEFAULT_EVAL_CONFIG,
+    model_config: Path = DEFAULT_MODEL_CONFIG,
+) -> int:
+    """Run the dialogue consistency check; returns the process exit code."""
+    if engine not in ("chatterbox", "fake"):
+        return _fail(f"unknown engine {engine!r}; expected chatterbox or fake", USAGE_EXIT)
+    try:
+        factory = build_synthesizer_factory(engine, model_config_path=model_config)
+        scorer = build_dialogue_similarity(config)
+        result = run_dialogue_evaluation(
+            manifest,
+            similarity=scorer.similarity,
+            synthesizer_factory=factory,
+            anchors_dir=voices_dir,
+            git_sha=git_sha(),
+        )
+        write_dialogue_result(result, out)
+    except (OSError, ValueError, KeyError, PolyglotTTSError) as error:
+        return _fail(str(error), RUNTIME_EXIT)
+    if result.passed:
+        typer.echo(f"DIALOGUE OK ratio={result.min_ratio:.3f}")
+        return 0
+    failing = [voice.voice for voice in result.voices if not voice.passed]
+    typer.echo(f"DIALOGUE FAIL ratio={result.min_ratio:.3f} voice={','.join(failing)}")
+    return 1
+
+
+@app.command(name="dialogue")
+def dialogue_command(
+    manifest: Path = typer.Option(..., "--manifest", help="Dialogue manifest.json path."),
+    out: Path = typer.Option(DEFAULT_DIALOGUE_OUT, "--out", help="Dialogue result JSON path."),
+    engine: str = typer.Option(
+        "chatterbox", "--engine", help="Anchor synthesizer engine: chatterbox or fake."
+    ),
+    voices_dir: Path = typer.Option(
+        DEFAULT_VOICES_DIR, "--voices-dir", help="Anchor clips directory."
+    ),
+    config: Path = typer.Option(DEFAULT_EVAL_CONFIG, "--config", help="Eval config YAML."),
+    model_config: Path = typer.Option(
+        DEFAULT_MODEL_CONFIG, "--model-config", help="Model config YAML."
+    ),
+) -> None:
+    """Check same-voice turn similarity against anchor self-similarity (FR-2.5)."""
+    raise typer.Exit(
+        code=run_dialogue_check(
+            manifest=manifest,
+            out=out,
+            engine=engine,
+            voices_dir=voices_dir,
+            config=config,
+            model_config=model_config,
+        )
+    )
 
 
 def parse_langs(raw: str) -> list[str]:

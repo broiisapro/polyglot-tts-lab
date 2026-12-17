@@ -16,6 +16,7 @@ from conformance_suite import (  # noqa: E402
     test_cancel_stops_stream_and_connection_stays_usable,
     test_chunk_order_and_sample_rate,
     test_connection_reuse_sequential_requests,
+    test_connection_usable_after_error,
     test_error_codes_and_shapes,
     test_start_and_end_message_shapes,
 )
@@ -27,6 +28,7 @@ __all__ = [
     "test_cancel_stops_stream_and_connection_stays_usable",
     "test_chunk_order_and_sample_rate",
     "test_connection_reuse_sequential_requests",
+    "test_connection_usable_after_error",
     "test_error_codes_and_shapes",
     "test_start_and_end_message_shapes",
 ]

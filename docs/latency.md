@@ -72,5 +72,52 @@ last request, or an exception during a forward.
   cache mid-flight.
 - Unit tests run on the tiny CPU model; real-weight MPS TTFA/RTF measurements
   belong to the GPU benchmark tasks and are recorded in `results/bench/`.
-- `docs/latency.md` will gain the Core ML / ONNX vocoder export notes and the
-  streaming first-chunk profile table as those tasks land.
+- `docs/latency.md` will gain the ONNX export notes and the streaming
+  first-chunk profile table as those tasks land.
+
+## Vocoder export (FR-2.6)
+
+### Export boundary and artifacts
+
+`ptl model export --target coreml --out artifacts/export/` exports the S3Gen
+vocoder as one Core ML model per precision and token length under
+`artifacts/export/coreml/<precision>/tokens-<N>.mlpackage`, with
+`artifacts/export/coreml/manifest.json` listing each model's input names,
+dtypes, kinds and shapes plus its output shape. Default token lengths are 25
+(the first streaming chunk) and 75 (later chunks with 25 tokens of left
+context); both `fp32` and `fp16` are exported. Requests whose token length has
+no exported model fall back to the torch vocoder in serving.
+
+`S3GenExportVocoder` wraps the upstream S3Gen flow and HiFiGAN modules for one
+preset voice's conditioning. Upstream inference is stochastic and its HiFiGAN
+STFT/ISTFT uses complex ops that the Core ML frontend cannot convert, so the
+export adapter:
+
+- takes the random draws as explicit inputs: `flow_noise` (CFM noise),
+  `phase` (SineGen harmonic phases; harmonic 0 is forced to zero inside the
+  graph as upstream does) and `sine_noise` (SineGen noise);
+- stores the fixed conditioning tensors (prompt tokens/features and speaker
+  embedding) as model buffers, leaving inputs `speech_tokens`, `flow_noise`,
+  `phase` and `sine_noise`;
+- implements STFT/ISTFT with real convolution, matmul and overlap-add ops
+  (real/imaginary DFT matrices and a transposed convolution for overlap-add)
+  instead of complex `torch.stft`/`torch.istft`;
+- shims `Tensor.view_as` to `view` while tracing, because the relative-position
+  attention `rel_shift` uses it and coremltools has no `view_as` converter.
+
+The tiny upstream S3Gen-shaped vocoder used in tests (small channels, 16-point
+STFT) reproduces the upstream flow + HiFiGAN waveform with injected noise to
+less than 1e-4 max absolute difference, and its Core ML fp32/fp16 exports pass
+the spectral check.
+
+### Spectral check
+
+`ptl model export --check` compares PyTorch and each exported model on
+identical deterministic inputs. The printed `spectral_distance_db` is
+`20 log10(|| |STFT(ref)| - |STFT(approx)| || / || |STFT(ref)| ||)`, and the pass
+threshold is `<= -40 dB` (FR-2.6). The CLI prints one line per model and
+`CHECK OK` or `CHECK FAIL`, exiting 1 on failure. Export tests skip when
+`coremltools` is not installed.
+
+Artifact sizes, hashes and the real-weight Core ML vs MPS `ptl bench`
+comparison are recorded by the real-weight benchmark work in `results/bench/`.

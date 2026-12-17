@@ -83,6 +83,18 @@ Properties: `sample_rate == 24000`, `num_channels == 1`,
 `capabilities.streaming is True`, `capabilities.aligned_transcript is False`,
 `model == "polyglot-tts-lab"`, `provider == "polyglot"`.
 
+### Streaming
+
+`stream()` runs a sentence tokenizer (`tokenize.blingfire.SentenceTokenizer`,
+which also handles danda terminators) over the pushed tokens. Each finished
+sentence is sent to the server as soon as its boundary is detected, in order on
+one WebSocket connection, while later text is still arriving; the remaining
+text is flushed on the flush sentinel/`end_input()`. This matters because
+LiveKit Agents 1.8's default TTS node only calls `end_input()` after the reply
+has finished, and a `streaming=True` service bypasses LiveKit's sentence
+`StreamAdapter`. The emitted audio stays a single stream segment with
+`is_final=True` on the last frame.
+
 ### Audio format
 
 The server streams 24 kHz mono signed 16-bit little-endian PCM. The plugin

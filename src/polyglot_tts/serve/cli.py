@@ -85,6 +85,11 @@ def serve(
     token_delay_ms: int = typer.Option(
         0, "--token-delay-ms", help="Per-token delay for the fake engine, in milliseconds."
     ),
+    adapter: str | None = typer.Option(
+        None,
+        "--adapter",
+        help="Adapter source path or hf://<user>/<repo>/<lang>[@<revision>].",
+    ),
 ) -> None:
     """Start the streaming TTS API server."""
     if engine not in ("chatterbox", "fake"):
@@ -93,7 +98,7 @@ def serve(
     validate_batching(batching)
     if token_delay_ms < 0:
         raise typer.BadParameter("--token-delay-ms must not be negative")
-    synthesizer, device = _build_synthesizer(engine, token_delay_ms)
+    synthesizer, device = _build_synthesizer(engine, token_delay_ms, adapter=adapter)
     synthesizer = _ensure_batching(synthesizer, batching, token_delay_ms / 1000.0)
     effective_vocoder = _attach_vocoder(synthesizer, vocoder, export_dir)
     run_server(
@@ -137,14 +142,16 @@ def run_server(
     uvicorn.run(application, host=host, port=port)
 
 
-def _build_synthesizer(engine_name: str, token_delay_ms: int) -> tuple[StreamingSynthesizer, str]:
+def _build_synthesizer(
+    engine_name: str, token_delay_ms: int, adapter: str | None = None
+) -> tuple[StreamingSynthesizer, str]:
     """Construct the selected engine; the real model is imported lazily."""
     if engine_name == "fake":
         return FakeSynthesizer(token_delay_s=token_delay_ms / 1000.0), "cpu"
-    return _load_chatterbox_synth()
+    return _load_chatterbox_synth(adapter)
 
 
-def _load_chatterbox_synth() -> tuple[StreamingSynthesizer, str]:
+def _load_chatterbox_synth(adapter: str | None = None) -> tuple[StreamingSynthesizer, str]:
     """Build the real synthesizer from the pinned model config.
 
     The import is inside the function so the fake engine never touches model
@@ -163,7 +170,9 @@ def _load_chatterbox_synth() -> tuple[StreamingSynthesizer, str]:
 
     model_config = load_model_config(_model_config_path())
     device = _select_device(model_config.devices)
-    return ChatterboxSynth(model_config, device=device), device
+    if adapter is None:
+        return ChatterboxSynth(model_config, device=device), device
+    return ChatterboxSynth(model_config, device=device, adapter_dir=adapter), device
 
 
 def _model_config_path() -> Path:

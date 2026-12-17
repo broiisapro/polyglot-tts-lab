@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+
 import pytest
 from livekit.agents import tts as lk_tts
 from livekit.agents._exceptions import APIError
@@ -109,6 +111,35 @@ async def test_stream_pushes_audio_and_marks_final_frame(server_factory) -> None
     assert total_samples == expected_samples(synth.requests[-1].text)
     assert len(synth.requests) == 1
     assert {event.segment_id for event in events}
+
+
+async def test_stream_emits_first_sentence_before_end_input(server_factory) -> None:
+    synth = FakeSynthesizer(record=True)
+    server: FakeServer = server_factory(synthesizer=synth)
+    service = make_tts(server)
+    first_sentence = "ਸਤ ਸ੍ਰੀ ਅਕਾਲ, ਤੁਸੀਂ ਕਿਵੇਂ ਹੋ? "
+    second_sentence = "ਠੀਕ ਹਾਂ, ਧੰਨਵਾਦ।"
+
+    async with service.stream(conn_options=no_retry_options()) as stream:
+        stream.push_text(first_sentence)
+        first = await asyncio.wait_for(stream.__anext__(), timeout=5.0)
+        assert first.frame.sample_rate == 24000
+        assert len(synth.requests) == 1
+        assert synth.requests[0].text.strip() == first_sentence.strip()
+
+        stream.push_text(second_sentence)
+        stream.end_input()
+        events = [first]
+        async for event in stream:
+            events.append(event)
+
+    assert [request.text.strip() for request in synth.requests] == [
+        first_sentence.strip(),
+        second_sentence.strip(),
+    ]
+    assert events[-1].is_final is True
+    total_samples = sum(event.frame.samples_per_channel for event in events)
+    assert total_samples == sum(expected_samples(request.text) for request in synth.requests)
 
 
 async def test_stream_splits_text_over_400_characters(server_factory) -> None:

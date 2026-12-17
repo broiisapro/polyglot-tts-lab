@@ -59,6 +59,7 @@ jobs:
           cache-dependency-glob: |
             uv.lock
             integrations/pipecat/uv.lock
+            integrations/livekit/uv.lock
       - name: Sync dependencies with the integrations extra
         run: uv sync --frozen --extra integrations
       - name: LiveKit integration tests
@@ -67,3 +68,21 @@ jobs:
         run: uv sync --project integrations/pipecat --frozen
       - name: Pipecat integration tests
         run: uv run --project integrations/pipecat pytest integrations/pipecat -q
+      - name: Pipecat foundational example
+        run: |
+          uv run ptl serve --engine fake --host 127.0.0.1 --port 8000 > /tmp/ptl-serve.log 2>&1 &
+          server_pid=$!
+          trap 'kill "$server_pid" 2>/dev/null || true' EXIT
+          ready=0
+          for _ in $(seq 1 60); do
+            if curl -sf http://127.0.0.1:8000/healthz > /dev/null; then
+              ready=1
+              break
+            fi
+            sleep 1
+          done
+          if [ "$ready" != "1" ]; then
+            cat /tmp/ptl-serve.log
+            exit 1
+          fi
+          uv run --project integrations/pipecat python integrations/pipecat/examples/foundational.py --text-only-check

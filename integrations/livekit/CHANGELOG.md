@@ -9,6 +9,9 @@
   24 kHz mono `rtc.AudioFrame`s through `AudioEmitter`, 400-character request
   splitting, cancellation with a `cancel` message, and `APIError` mapping with
   retryable flags.
+- `stream()` segments pushed tokens into sentences with the blingfire sentence
+  tokenizer and sends each finished sentence in order on one connection before
+  `end_input()`, so audio starts while a reply is still being generated.
 - Minimal example agent (`examples/agent.py`): text-only mode without a
   LiveKit server and documented live mode with an STT/LLM provider plugin of
   the user's choice.

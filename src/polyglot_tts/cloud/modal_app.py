@@ -1,63 +1,96 @@
 """Modal app for the Phase 3 cloud-GPU scaling run.
 
-`ptl cloud run` (after the spend guard passes) calls `run_scaling_job.remote`
-with the job payload from `polyglot_tts.cloud.pipeline`. The function runs the
-three submitted commands inside the GPU container (precompute, CUDA training
-with the generated scale config, evaluation with the CUDA-permitting model
-config) and returns the evaluation summary for the local scaling result file.
+The image bakes in the project directory (source, configs, manifests, cache,
+eval items and assets, i.e. every path in a job's upload list) via
+`add_local_dir` and installs the project with `uv sync --frozen`; data/outputs
+are mounted on a `modal.Volume`. The remote function runs precompute, CUDA
+training with the generated scale config and evaluation, returns the adapter
+files plus the evaluation summary, and the local CLI materialises every
+download path.
 """
 
 from __future__ import annotations
 
-import json
+import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
 import modal  # type: ignore[import-not-found]
 
+from polyglot_tts.cloud.pipeline import collect_remote_outcome
+
 APP_NAME = "polyglot-tts-scale"
 GPU = "A100-40GB"
 TIMEOUT_S = 12 * 60 * 60
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+APP_DIR = "/app"
+VOLUME_NAME = "polyglot-tts-lab-runs"
+VOLUME_MOUNT = "/app/vol"
 
 app = modal.App(APP_NAME)
 image = (
-    modal.Image.debian_slim(python_version="3.12").pip_install("uv").run_commands("uv --version")
+    modal.Image.debian_slim(python_version="3.12")
+    .pip_install("uv")
+    .add_local_dir(str(PROJECT_ROOT), remote_path=APP_DIR)
+    .run_commands(
+        f"cd {APP_DIR} && uv sync --frozen",
+        f"ln -sf {APP_DIR}/.venv/bin/ptl /usr/local/bin/ptl",
+    )
 )
+volume = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)
 
 
-@app.function(image=image, gpu=GPU, timeout=TIMEOUT_S)  # type: ignore[untyped-decorator]
+def _persist_outputs_to_volume(job: dict[str, Any]) -> None:
+    """Copy the adapter and evaluation outputs onto the mounted volume."""
+    volume_root = Path(VOLUME_MOUNT)
+    volume_root.mkdir(parents=True, exist_ok=True)
+    adapter = Path(job["adapter_dir"])
+    adapter_target = volume_root / "artifacts" / "adapters" / str(job["lang"])
+    if adapter.is_dir():
+        adapter_target.parent.mkdir(parents=True, exist_ok=True)
+        if adapter_target.exists():
+            shutil.rmtree(adapter_target)
+        shutil.copytree(adapter, adapter_target)
+    summary = Path(job["eval_summary_path"])
+    if summary.is_file():
+        summary_target = volume_root / "results" / "eval" / f"{job['lang']}.json"
+        summary_target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(summary, summary_target)
+
+
+@app.function(
+    image=image,
+    gpu=GPU,
+    timeout=TIMEOUT_S,
+    volumes={VOLUME_MOUNT: volume},
+)  # type: ignore[untyped-decorator]
 def run_scaling_job(job: dict[str, Any]) -> dict[str, Any]:
     """Run precompute -> train -> eval in the cloud GPU container."""
     for command in job["commands"]:
-        completed = subprocess.run(command, capture_output=True, text=True, check=False)
+        completed = subprocess.run(
+            command,
+            cwd=APP_DIR if Path(APP_DIR).is_dir() else None,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
         if completed.returncode != 0:
             raise RuntimeError(
                 f"cloud command failed ({completed.returncode}): {' '.join(command)}: "
                 f"{completed.stderr[-1000:]}"
             )
-    summary_path = Path(job["eval_summary_path"])
-    summary = json.loads(summary_path.read_text(encoding="utf-8"))
-    return {
-        "lang": job["lang"],
-        "hours": job["hours"],
-        "steps": job["steps"],
-        "provider": job["provider"],
-        "gpu": job["gpu"],
-        "cost_usd": job["cost_usd"],
-        "eval_summary": summary,
-        "adapter_dir": job["adapter_dir"],
-        "result_path": job["result_path"],
-    }
+    _persist_outputs_to_volume(job)
+    return collect_remote_outcome(job)
 
 
 @app.local_entrypoint()  # type: ignore[untyped-decorator]
 def main(job_path: str) -> None:
-    """Run one job from a local JSON payload and write its result file."""
+    """Run one job from a local JSON payload and materialise its downloads."""
+    import json
+
+    from polyglot_tts.cloud.pipeline import materialize_remote_outcome
+
     job = json.loads(Path(job_path).read_text(encoding="utf-8"))
-    result = run_scaling_job.remote(job)
-    result_path = Path(job["result_path"])
-    result_path.parent.mkdir(parents=True, exist_ok=True)
-    result_path.write_text(
-        json.dumps(result, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
-    )
+    outcome = run_scaling_job.remote(job)
+    materialize_remote_outcome(outcome, job)

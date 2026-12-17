@@ -15,7 +15,10 @@ from polyglot_tts.cloud.guard import (
     SpendGuardError,
     require_spend_approval,
 )
-from polyglot_tts.cloud.pipeline import build_job_payload
+from polyglot_tts.cloud.pipeline import (
+    build_job_payload,
+    materialize_remote_outcome,
+)
 from polyglot_tts.cloud.plan import (
     DEFAULT_THROUGHPUT_CONFIG,
     estimate_plan,
@@ -23,7 +26,6 @@ from polyglot_tts.cloud.plan import (
     known_available_hours,
     load_throughput_config,
 )
-from polyglot_tts.cloud.results import build_scaling_point, write_scaling_point
 from polyglot_tts.cloud.scale import (
     DEFAULT_SCALE_DIR,
     format_hours,
@@ -188,17 +190,12 @@ def run_command(
     try:
         with modal_app.app.run():
             outcome: dict[str, Any] = modal_app.run_scaling_job.remote(job)
-        point = build_scaling_point(
-            lang,
-            row.hours,
-            steps=row.steps,
-            provider=plan.provider,
-            gpu=plan.gpu,
-            cost_usd=row.cost_usd,
-            eval_summary=outcome["eval_summary"],
-        )
-        written = write_scaling_point(point)
+        written_paths = materialize_remote_outcome(outcome, job)
     except (KeyError, OSError, ValueError, RuntimeError) as error:
         typer.echo(f"error: cloud run failed: {error}", err=True)
         raise typer.Exit(code=RUNTIME_EXIT) from error
+    written = next(
+        (path for path in written_paths if str(path).startswith(str(Path("results")))),
+        written_paths[-1],
+    )
     typer.echo(f"CLOUD RUN {approval_line} -> {written} adapter={job['adapter_dir']}")

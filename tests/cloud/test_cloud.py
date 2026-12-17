@@ -312,6 +312,9 @@ def test_modal_app_importable_with_mocked_modal(monkeypatch: pytest.MonkeyPatch)
         def pip_install(self, *args: Any, **kwargs: Any) -> FakeImage:
             return self
 
+        def add_local_dir(self, *args: Any, **kwargs: Any) -> FakeImage:
+            return self
+
         def run_commands(self, *args: Any, **kwargs: Any) -> FakeImage:
             return self
 

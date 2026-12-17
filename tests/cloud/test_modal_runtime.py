@@ -11,7 +11,6 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-import yaml
 from typer.testing import CliRunner
 
 from polyglot_tts.cloud import cli as cloud_cli
@@ -175,7 +174,8 @@ def test_remote_outcome_returns_adapter_and_materializes_every_download(
     assert outcome["adapter_files"]["meta.json"] != ""
 
     shutil.rmtree(adapter)
-    shutil.rmtree(results)
+    if results.exists():
+        shutil.rmtree(results)
     written = materialize_remote_outcome(outcome, job)
     downloads = [Path(path) for path in job["download"]]
     assert downloads == [adapter, Path(job["result_path"])]

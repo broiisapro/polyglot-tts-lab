@@ -101,6 +101,7 @@ class StreamEmitter:
         gen_ref: dict[str, Any],
         first_chunk_tokens: int,
         chunk_tokens: int,
+        seed: int = 0,
     ) -> None:
         if first_chunk_tokens <= 0 or chunk_tokens <= 0:
             raise ValueError("chunk token counts must be positive")
@@ -108,6 +109,8 @@ class StreamEmitter:
         self.gen_ref = gen_ref
         self.first_chunk_tokens = first_chunk_tokens
         self.chunk_tokens = chunk_tokens
+        self._rng = torch.Generator()
+        self._rng.manual_seed(int(seed))
         self.tokens: list[int] = []
         self.emitted_tokens = 0
         self.next_emit_at = first_chunk_tokens
@@ -147,10 +150,12 @@ class StreamEmitter:
         return np.concatenate([self.pending, wav])
 
     def _emit(self, tokens_until: int, *, final: bool) -> FloatArray:
-        # Vocoding draws from the global RNG (the S3Gen flow samples noise);
-        # snapshotting around it keeps the decoding stream identical to the
-        # offline path, where all tokens are decoded before any vocoding.
-        rng_state = torch.get_rng_state()
+        # Vocoding draws noise from the global CPU RNG. Each emitter owns a
+        # generator seeded from its request seed, so batch mates and prior
+        # global RNG history cannot change a request's audio, and the caller's
+        # global RNG state (used by single-request decoding) is restored after.
+        previous_rng = torch.get_rng_state()
+        torch.set_rng_state(self._rng.get_state())
         try:
             start = self.emitted_tokens
             context_start = max(0, start - LEFT_CONTEXT_TOKENS)
@@ -173,9 +178,10 @@ class StreamEmitter:
                     combined[-self.fade_samples :],
                 )
             self.emitted_tokens = tokens_until
+            self._rng.set_state(torch.get_rng_state())
             return self.synth._watermark(chunk)
         finally:
-            torch.set_rng_state(rng_state)
+            torch.set_rng_state(previous_rng)
 
 
 class ChatterboxStream(Iterator[FloatArray]):
@@ -201,7 +207,9 @@ class ChatterboxStream(Iterator[FloatArray]):
         self.chunk_tokens = chunk_tokens
         self._text_tokens, self._cond, self._gen_ref = synth._prepare_stream(req)
         self._decoder: Any = synth._decode_tokens(self._text_tokens, self._cond, req)
-        self._emitter = StreamEmitter(synth, self._gen_ref, first_chunk_tokens, chunk_tokens)
+        self._emitter = StreamEmitter(
+            synth, self._gen_ref, first_chunk_tokens, chunk_tokens, seed=req.seed
+        )
         self._decoder_done = False
         self._closed = False
         self._finished = False

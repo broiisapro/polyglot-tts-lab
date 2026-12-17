@@ -551,6 +551,7 @@ class ChatterboxBatchStream:
                 self._decoder.gen_ref_for(index),
                 first_chunk_tokens,
                 chunk_tokens,
+                seed=self._decoder.requests[index].seed,
             )
             for index in range(len(self._decoder.requests))
         ]

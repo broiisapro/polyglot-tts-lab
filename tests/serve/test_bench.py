@@ -3,16 +3,47 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+import typer
+from typer.testing import CliRunner
 
-from polyglot_tts.schemas import BenchReport
+from polyglot_tts.cli import app
+from polyglot_tts.fakes import FakeSynthesizer
+from polyglot_tts.schemas import BenchLevel, BenchReport, Percentiles
 from polyglot_tts.serve import bench, sysinfo
 from polyglot_tts.serve import cli as serve_cli
 from tests.serve.conftest import LiveServer
 
 FIXTURE_TEXTS = Path(__file__).resolve().parent / "fixtures" / "texts.jsonl"
+runner = CliRunner()
+
+
+def make_report(levels: dict[int, float], engine: str = "fake") -> BenchReport:
+    return BenchReport(
+        chip="Apple M5",
+        memory_gb=32,
+        os="macOS",
+        torch="2.6.0",
+        device="cpu",
+        engine=engine,
+        system="ft",
+        levels=[
+            BenchLevel(
+                concurrency=concurrency,
+                requests=4,
+                errors=0,
+                ttfa_ms=Percentiles(p50=10.0, p95=20.0),
+                rtf=Percentiles(p50=0.5, p95=0.6),
+                audio_s_per_s=throughput,
+            )
+            for concurrency, throughput in levels.items()
+        ],
+        watermark_detect_rate_stream=0.0,
+        git_sha="test",
+    )
 
 
 async def test_run_bench_writes_a_valid_error_free_report(live_server: LiveServer) -> None:
@@ -35,9 +66,57 @@ async def test_run_bench_writes_a_valid_error_free_report(live_server: LiveServe
     assert payload.torch
     assert payload.device == "cpu"
     assert payload.engine == "fake"
+    assert payload.vocoder == "torch"
+    assert payload.batching == 1
+    assert payload.healthz["status"] == "ok"
+    assert payload.healthz["engine"] == "fake"
+    assert payload.healthz["device"] == "cpu"
+    assert payload.healthz["vocoder"] == "torch"
+    assert payload.healthz["batching"] == 1
     assert payload.system == "ft"
     assert payload.git_sha != ""
     assert payload.watermark_detect_rate_stream == 0.0
+
+
+async def test_run_bench_records_server_healthz_vocoder_and_batching(
+    server_factory: Callable[..., LiveServer],
+) -> None:
+    server = server_factory(vocoder="coreml", batching=4)
+    report = await bench.run_bench(
+        url=server.ws_url,
+        concurrency=(1,),
+        requests=1,
+        texts=bench.load_texts(FIXTURE_TEXTS),
+        expected_vocoder="coreml",
+        expected_batching=4,
+    )
+    assert report.engine == "fake"
+    assert report.vocoder == "coreml"
+    assert report.batching == 4
+    assert report.healthz["vocoder"] == "coreml"
+    assert report.healthz["batching"] == 4
+
+
+async def test_run_bench_refuses_a_mismatched_server(live_server: LiveServer) -> None:
+    texts = bench.load_texts(FIXTURE_TEXTS)
+    with pytest.raises(ValueError, match="does not match"):
+        await bench.run_bench(
+            url=live_server.ws_url,
+            concurrency=(1,),
+            requests=1,
+            texts=texts,
+            expected_vocoder="coreml",
+            expected_batching=1,
+        )
+    with pytest.raises(ValueError, match="does not match"):
+        await bench.run_bench(
+            url=live_server.ws_url,
+            concurrency=(1,),
+            requests=1,
+            texts=texts,
+            expected_vocoder="torch",
+            expected_batching=4,
+        )
 
 
 async def test_run_bench_rejects_bad_arguments(live_server: LiveServer) -> None:
@@ -68,6 +147,162 @@ def test_bench_cli_writes_the_report_and_prints_ok(
     assert sum(level.errors for level in payload.levels) == 0
     assert "gpu_cores" in raw
     assert payload.gpu_cores == sysinfo.gpu_cores()
+    assert payload.engine == "fake"
+    assert payload.vocoder == "torch"
+    assert payload.batching == 1
+    assert raw["healthz"]["engine"] == "fake"
+    assert raw["healthz"]["vocoder"] == "torch"
+
+
+def test_bench_cli_refuses_a_mismatched_running_server(
+    live_server: LiveServer, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = tmp_path / "bench.json"
+    with pytest.raises(typer.Exit) as exit_info:
+        serve_cli.bench(
+            concurrency="1",
+            requests=1,
+            out=out,
+            url=live_server.ws_url,
+            texts=FIXTURE_TEXTS,
+            engine="coreml",
+        )
+    assert exit_info.value.exit_code == 1
+    assert "does not match" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_bench_cli_starts_a_local_server_when_no_url_is_given(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(
+        serve_cli, "_build_synthesizer", lambda engine_name, token_delay_ms: (FakeSynthesizer(), "cpu")
+    )
+    out = tmp_path / "local.json"
+    serve_cli.bench(concurrency="1", requests=1, out=out, url=None, texts=FIXTURE_TEXTS)
+    captured = capsys.readouterr()
+    assert "BENCH OK errors=0" in captured.out
+    payload = json.loads(out.read_text(encoding="utf-8"))
+    assert payload["engine"] == "chatterbox"
+    assert payload["vocoder"] == "torch"
+    assert payload["batching"] == 1
+    assert payload["healthz"]["status"] == "ok"
+    assert payload["healthz"]["vocoder"] == "torch"
+    assert payload["healthz"]["batching"] == 1
+
+
+def test_bench_cli_local_server_rejects_unbuilt_vocoder_and_batching(
+    tmp_path: Path,
+) -> None:
+    with pytest.raises(typer.BadParameter, match="not built"):
+        serve_cli.bench(
+            concurrency="1",
+            requests=1,
+            out=tmp_path / "coreml.json",
+            url=None,
+            texts=FIXTURE_TEXTS,
+            engine="coreml",
+        )
+    with pytest.raises(typer.BadParameter, match="not built"):
+        serve_cli.bench(
+            concurrency="1",
+            requests=1,
+            out=tmp_path / "batch.json",
+            url=None,
+            texts=FIXTURE_TEXTS,
+            batching=2,
+        )
+
+
+def test_compare_reports_prints_per_level_ratios_and_speedup_verdicts() -> None:
+    baseline = make_report({1: 4.0, 4: 5.0, 16: 5.0})
+    faster = make_report({1: 5.0, 4: 5.0, 16: 7.5})
+
+    result = bench.compare_reports(faster, baseline)
+    assert [(row.concurrency, row.ratio) for row in result.levels] == [
+        (1, pytest.approx(1.25)),
+        (4, pytest.approx(1.0)),
+        (16, pytest.approx(1.5)),
+    ]
+    assert result.speedup == pytest.approx(1.5)
+    assert result.passed is True
+    text = bench.format_comparison(result)
+    assert "concurrency 1: ratio 1.25x" in text
+    assert "SPEEDUP 1.50 PASS" in text
+
+    slower = make_report({1: 4.0, 4: 5.0, 16: 7.4})
+    result = bench.compare_reports(slower, baseline)
+    assert result.speedup == pytest.approx(1.48)
+    assert result.passed is False
+    assert "SPEEDUP 1.48 FAIL" in bench.format_comparison(result)
+
+
+def test_compare_reports_requires_a_concurrency_16_level() -> None:
+    with pytest.raises(ValueError, match="concurrency=16"):
+        bench.compare_reports(make_report({1: 4.0}), make_report({1: 4.0, 16: 5.0}))
+    with pytest.raises(ValueError, match="concurrency=16"):
+        bench.compare_reports(make_report({1: 4.0, 16: 5.0}), make_report({1: 4.0}))
+
+
+def test_bench_cli_compare_prints_ratios_and_verdict(
+    live_server: LiveServer, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    baseline_out = tmp_path / "baseline.json"
+    serve_cli.bench(
+        concurrency="1,16",
+        requests=16,
+        out=baseline_out,
+        url=live_server.ws_url,
+        texts=FIXTURE_TEXTS,
+    )
+    payload = json.loads(baseline_out.read_text(encoding="utf-8"))
+    for level in payload["levels"]:
+        if level["concurrency"] == 16:
+            level["audio_s_per_s"] = max(level["audio_s_per_s"] / 100.0, 1e-6)
+    baseline_path = tmp_path / "baseline-scaled.json"
+    baseline_path.write_text(json.dumps(payload), encoding="utf-8")
+    capsys.readouterr()
+
+    serve_cli.bench(
+        concurrency="1,16",
+        requests=16,
+        out=tmp_path / "current.json",
+        url=live_server.ws_url,
+        texts=FIXTURE_TEXTS,
+        compare=baseline_path,
+    )
+    captured = capsys.readouterr().out
+    assert "concurrency 16: ratio" in captured
+    assert "PASS" in captured
+
+    for level in payload["levels"]:
+        if level["concurrency"] == 16:
+            level["audio_s_per_s"] = 1e9
+    baseline_path.write_text(json.dumps(payload), encoding="utf-8")
+    serve_cli.bench(
+        concurrency="16",
+        requests=16,
+        out=tmp_path / "slower.json",
+        url=live_server.ws_url,
+        texts=FIXTURE_TEXTS,
+        compare=baseline_path,
+    )
+    captured = capsys.readouterr().out
+    assert "SPEEDUP " in captured
+    assert "FAIL" in captured
+
+
+def test_serve_cli_rejects_unbuilt_vocoder_and_batching() -> None:
+    for args, phrase in (
+        (["--vocoder", "coreml"], "not built"),
+        (["--vocoder", "onnx"], "not built"),
+        (["--vocoder", "bogus"], "unknown vocoder"),
+        (["--batching", "2"], "not built"),
+        (["--batching", "0"], "at least 1"),
+    ):
+        result = runner.invoke(app, ["serve", "--engine", "fake", *args])
+        assert result.exit_code == 2, result.output
+        assert phrase in result.output
 
 
 def test_load_texts_rejects_rows_without_text(tmp_path: Path) -> None:

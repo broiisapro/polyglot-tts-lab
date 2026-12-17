@@ -5,11 +5,11 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
-from collections.abc import Callable
-from contextlib import suppress
+from collections.abc import AsyncIterator, Callable
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from typing import Any, Literal, cast
 
-from livekit.agents import tts, utils
+from livekit.agents import tokenize, tts, utils
 from livekit.agents._exceptions import APIConnectionError, APIError, APITimeoutError
 from livekit.agents.log import logger
 from livekit.agents.types import DEFAULT_API_CONNECT_OPTIONS, APIConnectOptions
@@ -125,10 +125,14 @@ class TTS(tts.TTS):
     advertised ``sample_rate`` and ``num_channels``.
 
     Both :meth:`synthesize` and :meth:`stream` are implemented; streaming is
-    advertised through ``capabilities.streaming = True``. Input longer than
-    the server's 400-character limit is split into sequential requests.
-    Cancellation (closing the chunked or synthesize stream) cancels the active
-    server request and closes its connection.
+    advertised through ``capabilities.streaming = True``. Because LiveKit's
+    default TTS node only calls ``end_input()`` after a reply, the streaming
+    stream segments incoming tokens into sentences with a sentence tokenizer
+    and sends each finished sentence in order on one connection while the
+    reply is still being generated. Input longer than the server's
+    400-character limit is split into sequential requests. Cancellation
+    (closing the chunked or synthesize stream) cancels the active server
+    request and closes its connection.
 
     The server uses preset voices only, has no audio input, and returns no word
     timestamps (``capabilities.aligned_transcript`` is ``False``).
@@ -194,6 +198,7 @@ class TTS(tts.TTS):
         self._voice_id = voice_id.strip()
         self._system = system
         self._seed = seed
+        self._sentence_tokenizer = tokenize.blingfire.SentenceTokenizer(retain_format=True)
 
     @property
     def model(self) -> str:
@@ -217,29 +222,39 @@ class TTS(tts.TTS):
             "seed": self._seed,
         }
 
-    async def _stream_text(
+    @asynccontextmanager
+    async def _open_websocket(
+        self, conn_options: APIConnectOptions
+    ) -> AsyncIterator[ClientConnection]:
+        """Open a connection for one stream and close it on exit."""
+        try:
+            websocket = await asyncio.wait_for(
+                websocket_connect(self._ws_url, close_timeout=0.5),
+                timeout=conn_options.timeout,
+            )
+        except TimeoutError as exc:
+            raise APITimeoutError(f"timed out connecting to {self._ws_url}") from exc
+        except Exception as exc:
+            raise APIConnectionError(f"failed to connect to {self._ws_url}: {exc}") from exc
+        try:
+            yield websocket
+        finally:
+            with suppress(Exception, asyncio.CancelledError):
+                await websocket.close()
+
+    async def _request_on_websocket(
         self,
+        websocket: ClientConnection,
         text: str,
         *,
         conn_options: APIConnectOptions,
         on_audio: Callable[[bytes], None],
     ) -> None:
-        """Send one request and feed binary audio chunks to ``on_audio``."""
+        """Send one request on an open connection and feed audio to ``on_audio``."""
         request_id = uuid.uuid4().hex
         request_payload = self._payload(request_id, text)
-        websocket: ClientConnection | None = None
         active = False
         try:
-            try:
-                websocket = await asyncio.wait_for(
-                    websocket_connect(self._ws_url, close_timeout=0.5),
-                    timeout=conn_options.timeout,
-                )
-            except TimeoutError as exc:
-                raise APITimeoutError(f"timed out connecting to {self._ws_url}") from exc
-            except Exception as exc:
-                raise APIConnectionError(f"failed to connect to {self._ws_url}: {exc}") from exc
-
             try:
                 await websocket.send(json.dumps(request_payload))
                 active = True
@@ -300,17 +315,25 @@ class TTS(tts.TTS):
                 else:
                     logger.warning("polyglot: unknown server message type %r", kind)
         finally:
-            if websocket is not None:
-                if active:
-                    with suppress(Exception, asyncio.CancelledError):
-                        await asyncio.wait_for(
-                            websocket.send(
-                                json.dumps({"type": "cancel", "request_id": request_id})
-                            ),
-                            timeout=0.5,
-                        )
+            if active:
                 with suppress(Exception, asyncio.CancelledError):
-                    await websocket.close()
+                    await asyncio.wait_for(
+                        websocket.send(json.dumps({"type": "cancel", "request_id": request_id})),
+                        timeout=0.5,
+                    )
+
+    async def _stream_text(
+        self,
+        text: str,
+        *,
+        conn_options: APIConnectOptions,
+        on_audio: Callable[[bytes], None],
+    ) -> None:
+        """Send one request on its own connection and feed chunks to ``on_audio``."""
+        async with self._open_websocket(conn_options) as websocket:
+            await self._request_on_websocket(
+                websocket, text, conn_options=conn_options, on_audio=on_audio
+            )
 
     def synthesize(
         self,
@@ -336,7 +359,8 @@ class TTS(tts.TTS):
     ) -> tts.SynthesizeStream:
         """Return a streaming synthesis stream.
 
-        Push text with ``push_text`` and call ``end_input`` when done.
+        Push text with ``push_text`` and call ``end_input`` when done. Each
+        finished sentence is synthesised as soon as it is detected.
 
         Args:
             conn_options: Connection, timeout and retry options.
@@ -348,7 +372,7 @@ class TTS(tts.TTS):
 
 
 class _PolyglotChunkedStream(tts.ChunkedStream):
-    """Non-streamed synthesis: one or more sequential requests."""
+    """Non-streamed synthesis: one or more sequential requests on one connection."""
 
     async def _run(self, output_emitter: tts.AudioEmitter) -> None:
         polyglot = cast(TTS, self._tts)
@@ -359,16 +383,35 @@ class _PolyglotChunkedStream(tts.ChunkedStream):
             mime_type="audio/pcm",
             stream=False,
         )
-        for piece in split_text(self._input_text):
-            await polyglot._stream_text(
-                piece,
-                conn_options=self._conn_options,
-                on_audio=output_emitter.push,
-            )
+        pieces = split_text(self._input_text)
+        if not pieces:
+            return
+        async with polyglot._open_websocket(self._conn_options) as websocket:
+            for piece in pieces:
+                await polyglot._request_on_websocket(
+                    websocket,
+                    piece,
+                    conn_options=self._conn_options,
+                    on_audio=output_emitter.push,
+                )
 
 
 class _PolyglotSynthesizeStream(tts.SynthesizeStream):
-    """Streaming synthesis: collects one segment of text and streams its audio."""
+    """Streaming synthesis: sentence segmentation with in-order streaming."""
+
+    async def _pump_input(self, sent_stream: tokenize.SentenceStream) -> None:
+        """Forward input tokens into the sentence stream until the channel closes."""
+        try:
+            async for item in self._input_ch:
+                if isinstance(item, str):
+                    sent_stream.push_text(item)
+                else:
+                    sent_stream.flush()
+            sent_stream.end_input()
+        except BaseException:
+            with suppress(Exception):
+                sent_stream.end_input()
+            raise
 
     async def _run(self, output_emitter: tts.AudioEmitter) -> None:
         polyglot = cast(TTS, self._tts)
@@ -381,19 +424,33 @@ class _PolyglotSynthesizeStream(tts.SynthesizeStream):
         )
         output_emitter.start_segment(segment_id=utils.shortuuid())
 
-        tokens: list[str] = []
-        async for item in self._input_ch:
-            if isinstance(item, str):
-                tokens.append(item)
-            else:
-                break
-        pieces = split_text("".join(tokens))
-        if not pieces:
-            return
-        self._mark_started()
-        for piece in pieces:
-            await polyglot._stream_text(
-                piece,
-                conn_options=self._conn_options,
-                on_audio=output_emitter.push,
-            )
+        sent_stream = polyglot._sentence_tokenizer.stream()
+        pump_task = asyncio.create_task(self._pump_input(sent_stream))
+        try:
+            async with AsyncExitStack() as stack:
+                websocket: ClientConnection | None = None
+                started = False
+                async for token_data in sent_stream:
+                    pieces = split_text(token_data.token)
+                    if not pieces:
+                        continue
+                    if not started:
+                        self._mark_started()
+                        started = True
+                    if websocket is None:
+                        websocket = await stack.enter_async_context(
+                            polyglot._open_websocket(self._conn_options)
+                        )
+                    for piece in pieces:
+                        await polyglot._request_on_websocket(
+                            websocket,
+                            piece,
+                            conn_options=self._conn_options,
+                            on_audio=output_emitter.push,
+                        )
+        finally:
+            if not pump_task.done():
+                pump_task.cancel()
+            await asyncio.gather(pump_task, return_exceptions=True)
+            with suppress(Exception, asyncio.CancelledError):
+                await sent_stream.aclose()

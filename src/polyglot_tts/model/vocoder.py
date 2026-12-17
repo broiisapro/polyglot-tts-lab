@@ -531,13 +531,31 @@ class ExportedVocoderBackend:
         feed = self._build_feed(specs, tokens)
         model = self._get_model(entry)
         if self.target == "coreml":
-            prediction = model.predict(feed)
-            if "waveform" not in prediction:
+            try:
+                prediction = model.predict(feed)
+            except Exception as exc:  # noqa: BLE001 - any runtime failure falls back
+                raise _ArtifactUseError(f"exported Core ML model failed: {exc}") from exc
+            if not isinstance(prediction, dict) or "waveform" not in prediction:
                 raise _ArtifactUseError("exported Core ML model returned no waveform")
             output = np.asarray(prediction["waveform"], dtype=np.float32)
         else:
-            outputs = model.run(["waveform"], feed)
+            try:
+                outputs = model.run(["waveform"], feed)
+            except Exception as exc:  # noqa: BLE001 - any runtime failure falls back
+                raise _ArtifactUseError(f"exported ONNX model failed: {exc}") from exc
+            if not outputs:
+                raise _ArtifactUseError("exported ONNX model returned no waveform")
             output = np.asarray(outputs[0], dtype=np.float32)
+        expected_shape = entry.get("output_shape")
+        if isinstance(expected_shape, (list, tuple)) and expected_shape:
+            expected_count = 1
+            for dim in expected_shape:
+                expected_count *= int(dim)
+            if int(output.size) != expected_count:
+                raise _ArtifactUseError(
+                    f"exported {self.target} model returned length {int(output.size)}, "
+                    f"expected {expected_count} from shape {list(expected_shape)}"
+                )
         result = torch.from_numpy(output.reshape(1, -1).copy())
         if not bool(torch.isfinite(result).all()):
             raise _ArtifactUseError("exported model returned non-finite samples")

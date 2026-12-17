@@ -21,7 +21,7 @@ EXPECTED_SAMPLES = TOKEN_LENGTH * 16
 def _backend(tmp_path: Path, target: str, model: Any) -> ExportedVocoderBackend:
     module = DeterministicVocoderModule(seed=5)
     synth = make_synth(tmp_path / "synth", module)
-    entry = {
+    entry: dict[str, Any] = {
         "precision": "fp32",
         "token_length": TOKEN_LENGTH,
         "path": f"fp32/tokens-{TOKEN_LENGTH}.onnx"

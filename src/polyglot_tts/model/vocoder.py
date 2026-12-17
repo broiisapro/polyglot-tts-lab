@@ -206,8 +206,9 @@ class S3GenExportVocoder(ExportableVocoder):
         upsample = int(self.mel2wav.f0_upsamp.scale_factor)
         samples = mel_frames * upsample
         harmonics = int(self._harmonic_scales.shape[1])
+        vocab = int(getattr(self.flow, "vocab_size", 6561))
         return (
-            InputSpec("speech_tokens", "int32", "tokens", (1, token_length)),
+            InputSpec("speech_tokens", "int32", "tokens", (1, token_length), vocab=vocab),
             InputSpec("flow_noise", "float32", "normal", (1, mel_channels, h_len)),
             InputSpec("phase", "float32", "uniform", (1, harmonics, 1)),
             InputSpec("sine_noise", "float32", "normal", (1, harmonics, samples)),
@@ -396,6 +397,10 @@ class _ArtifactUseError(Exception):
     """Internal: this exported artifact cannot serve the current call."""
 
 
+class _MissingExportedModelError(_ArtifactUseError):
+    """Internal: the manifest has no model for this token length."""
+
+
 class ExportedVocoderBackend:
     """Route vocoder inference through an exported artifact with torch fallback."""
 
@@ -434,7 +439,7 @@ class ExportedVocoderBackend:
             if entry is not None:
                 return entry
         available = sorted({length for _, length in self.entries})
-        raise _ArtifactUseError(
+        raise _MissingExportedModelError(
             f"no exported model for token length {token_length} (available: {available})"
         )
 
@@ -578,11 +583,18 @@ class ExportedVocoderBackend:
         try:
             return self._run_exported(speech_tokens, ref_dict), None
         except _ArtifactUseError as exc:
-            logger.warning(
-                "exported %s vocoder cannot serve this request (%s); falling back to torch",
-                self.target,
-                exc,
-            )
+            if isinstance(exc, _MissingExportedModelError):
+                logger.debug(
+                    "exported %s vocoder cannot serve this request (%s); falling back to torch",
+                    self.target,
+                    exc,
+                )
+            else:
+                logger.warning(
+                    "exported %s vocoder cannot serve this request (%s); falling back to torch",
+                    self.target,
+                    exc,
+                )
             return cast(
                 tuple[torch.Tensor, Any],
                 self.original.inference(speech_tokens, ref_dict=ref_dict),

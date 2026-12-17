@@ -128,7 +128,9 @@ vocoder as one Core ML model per precision and token length under
 dtypes, kinds and shapes plus its output shape. Default token lengths are 25
 (the first streaming chunk) and 75 (later chunks with 25 tokens of left
 context); both `fp32` and `fp16` are exported. Requests whose token length has
-no exported model fall back to the torch vocoder in serving.
+no exported model (including offline `synthesize()` with a full utterance and
+short final streaming tails) fall back to the torch vocoder in serving and log
+that expected fallback at debug level.
 
 `S3GenExportVocoder` wraps the upstream S3Gen flow and HiFiGAN modules for one
 preset voice's conditioning. Upstream inference is stochastic and its HiFiGAN
@@ -191,7 +193,7 @@ replaces `synth.s3gen` and is used by both streaming chunk vocoding and offline
 
 Tests use a deterministic tiny exported vocoder: streamed and offline output
 stay within the -40 dB spectral tolerance of the torch path for both Core ML
-and ONNX, missing artifacts and shape mismatches fall back with warnings, and
+and ONNX, missing artifacts and shape mismatches fall back with warnings (unsupported token lengths at debug), and
 the CLI passes the effective vocoder to the server.
 
 ### ONNX export and the Core ML execution provider

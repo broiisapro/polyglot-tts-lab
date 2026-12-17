@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
+import torch
 from typer.testing import CliRunner
 
 pytest.importorskip("onnxruntime")
@@ -23,6 +26,22 @@ from polyglot_tts.model.vocoder import S3GenExportVocoder
 from tests.model.tiny_s3gen import build_tiny_s3gen
 
 runner = CliRunner()
+
+
+def _perturbed(module: Any, scale: float, seed: int = 17) -> Any:
+    clone = copy.deepcopy(module)
+    generator = torch.Generator().manual_seed(seed)
+    with torch.no_grad():
+        for parameter in clone.parameters():
+            if parameter.numel() <= 1:
+                continue
+            std = float(parameter.detach().float().std())
+            parameter.add_(
+                torch.randn(parameter.shape, generator=generator, dtype=parameter.dtype)
+                * std
+                * scale
+            )
+    return clone
 
 
 def test_tiny_vocoder_onnx_export_passes_check(tmp_path: Path) -> None:
@@ -72,13 +91,17 @@ def test_fp16_only_onnx_export_works(tmp_path: Path) -> None:
     assert results[0].passed
 
 
-def test_perturbed_onnx_export_fails_check(tmp_path: Path) -> None:
+def test_perturbed_onnx_export_fails_and_tiny_perturbation_passes(tmp_path: Path) -> None:
     original = TinyVocoder(seed=1)
     export_vocoder(original, tmp_path, target="onnx", token_lengths=(4,), precisions=("fp32",))
-    results = check_vocoder(TinyVocoder(seed=2), tmp_path, target="onnx")
-    assert results
-    assert all(not result.passed for result in results)
-    assert all(result.spectral_distance_db > SPECTRAL_DISTANCE_THRESHOLD_DB for result in results)
+    large = check_vocoder(_perturbed(original, 0.1), tmp_path, target="onnx")
+    assert large
+    assert all(not result.passed for result in large)
+    assert all(result.spectral_distance_db > SPECTRAL_DISTANCE_THRESHOLD_DB for result in large)
+    tiny = check_vocoder(_perturbed(original, 1e-4), tmp_path, target="onnx")
+    assert tiny
+    assert all(result.passed for result in tiny)
+    assert all(result.spectral_distance_db <= SPECTRAL_DISTANCE_THRESHOLD_DB for result in tiny)
 
 
 def test_onnx_check_falls_back_to_cpu_when_coreml_ep_is_unavailable(

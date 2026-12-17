@@ -37,6 +37,7 @@ def test_s3gen_export_input_specs_and_forward_shape() -> None:
     mel_frames = h_len - PROMPT_FRAMES
     samples = mel_frames * UPSAMPLE_FACTOR
     assert specs[0].shape == (1, TOKEN_LENGTH)
+    assert specs[0].vocab == 6561
     assert specs[1].shape == (1, MEL_CHANNELS, h_len)
     assert specs[2].shape == (1, HARMONIC_NUM + 1, 1)
     assert specs[3].shape == (1, HARMONIC_NUM + 1, samples)

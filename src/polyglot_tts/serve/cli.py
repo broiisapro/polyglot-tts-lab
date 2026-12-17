@@ -19,7 +19,7 @@ from polyglot_tts.fakes import FakeSynthesizer
 from polyglot_tts.schemas import BenchReport
 from polyglot_tts.serve import bench as bench_mod
 from polyglot_tts.serve import client
-from polyglot_tts.serve.app import create_app
+from polyglot_tts.serve.app import DEFAULT_WS_IDLE_TIMEOUT_S, create_app
 from polyglot_tts.serve.engine import MAX_BATCHING, Engine
 from polyglot_tts.types import StreamingSynthesizer
 
@@ -90,6 +90,11 @@ def serve(
         "--adapter",
         help="Adapter source path or hf://<user>/<repo>/<lang>[@<revision>].",
     ),
+    ws_idle_timeout_s: float = typer.Option(
+        DEFAULT_WS_IDLE_TIMEOUT_S,
+        "--ws-idle-timeout-s",
+        help="Close idle WebSocket connections after this many seconds (0 disables).",
+    ),
 ) -> None:
     """Start the streaming TTS API server."""
     if engine not in ("chatterbox", "fake"):
@@ -98,6 +103,8 @@ def serve(
     validate_batching(batching)
     if token_delay_ms < 0:
         raise typer.BadParameter("--token-delay-ms must not be negative")
+    if ws_idle_timeout_s < 0:
+        raise typer.BadParameter("--ws-idle-timeout-s must not be negative")
     synthesizer, device = _build_synthesizer(engine, token_delay_ms, adapter=adapter)
     synthesizer = _ensure_batching(synthesizer, batching, token_delay_ms / 1000.0)
     effective_vocoder = _attach_vocoder(synthesizer, vocoder, export_dir)
@@ -109,6 +116,7 @@ def serve(
         port=port,
         vocoder=effective_vocoder,
         batching=batching,
+        ws_idle_timeout_s=(ws_idle_timeout_s or None),
     )
 
 
@@ -121,6 +129,7 @@ def run_server(
     port: int = 8000,
     vocoder: str = "torch",
     batching: int = 1,
+    ws_idle_timeout_s: float | None = DEFAULT_WS_IDLE_TIMEOUT_S,
 ) -> None:
     """Serve one synthesizer until interrupted; logs READY once loaded."""
     import uvicorn
@@ -138,6 +147,7 @@ def run_server(
         on_ready=on_ready,
         vocoder=vocoder,
         batching=batching,
+        ws_idle_timeout_s=ws_idle_timeout_s,
     )
     uvicorn.run(application, host=host, port=port)
 

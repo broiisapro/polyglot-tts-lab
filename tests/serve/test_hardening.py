@@ -174,11 +174,7 @@ async def test_traversal_voice_id_is_rejected_without_echo(live_server: LiveServ
 def test_voice_registry_rejects_traversal_ids(tmp_path: Path) -> None:
     registry = tmp_path / "registry.yaml"
     registry.write_text(
-        "voices:\n"
-        "  default:\n"
-        "    source: bundled\n"
-        "  '../escape':\n"
-        "    source: bundled\n",
+        "voices:\n  default:\n    source: bundled\n  '../escape':\n    source: bundled\n",
         encoding="utf-8",
     )
     with pytest.raises((ValueError, ValidationError)):
@@ -193,9 +189,10 @@ def test_registry_voice_ids_cannot_escape_anchor_dir(tmp_path: Path) -> None:
         "voices:\n  default:\n    source: bundled\n",
         encoding="utf-8",
     )
+    del registry
     anchors = tmp_path / "anchors"
     with pytest.raises(UnknownVoiceError):
-        model_voices.ensure_anchor("../escape", anchor_dir=anchors, path=registry)
+        model_voices.ensure_anchor("../escape", anchor_dir=anchors)
     assert not (tmp_path / "escape").exists()
 
 
@@ -212,9 +209,7 @@ async def test_idle_websocket_is_closed_by_timeout(
 async def test_active_stream_is_not_killed_by_idle_timeout(
     server_factory: Callable[..., LiveServer],
 ) -> None:
-    server = server_factory(
-        synthesizer=FakeSynthesizer(token_delay_s=0.01), ws_idle_timeout_s=0.05
-    )
+    server = server_factory(synthesizer=FakeSynthesizer(token_delay_s=0.01), ws_idle_timeout_s=0.05)
     async with websockets.connect(server.ws_url) as websocket:
         await websocket.send(_synthesize_message("r1", "x" * 200))
         start = await recv_json(websocket)

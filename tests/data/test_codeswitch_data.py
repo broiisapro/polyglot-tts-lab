@@ -84,7 +84,7 @@ def test_review_csvs_match_draft_sets() -> None:
         for row in rows:
             for field in ("natural", "spelling_ok", "spans_ok", "reviewer", "notes"):
                 assert row[field] == ""
-            assert "<en>" in row["text"]
+            assert "<en" in row["text"]
 
 
 def test_codeswitch_import_applies_csv_and_is_idempotent(tmp_path: Path) -> None:

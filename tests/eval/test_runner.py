@@ -494,7 +494,8 @@ class LevelAsr:
         assert key is not None
         self.calls += 1
         level = round(float(audio.samples[100]) * 10)
-        utt_id = key.split("/", 1)[1]
+        key_part = key.split("/", 1)[1]
+        utt_id = key_part.rsplit(".seed", 1)[0] if ".seed" in key_part else key_part
         return self.transcripts[utt_id][level]
 
 
@@ -557,7 +558,11 @@ def test_multi_seed_scoring_adds_seed_stats_and_pools_bootstrap(tmp_path: Path) 
     for k in range(3):
         for item in items:
             pooled_hyps.append(item.text_norm if k < 2 else "")
-    expected = bootstrap_corpus(pooled_refs, pooled_hyps)
+    expected = bootstrap_corpus(
+        pooled_refs,
+        pooled_hyps,
+        cluster_ids=[item.utt_id for _ in range(3) for item in items],
+    )
     assert base.cer_ci95 == pytest.approx(expected.cer_ci95)
 
 
@@ -583,9 +588,25 @@ def test_single_seed_result_is_unchanged_and_has_no_seed_stats(tmp_path: Path) -
         assert metrics.utmos_seed_mean is None
 
 
+def _seeded_asr(tmp_path: Path, seeds: int) -> RecordedAsrBackend:
+    payload = json.loads((FIXTURE_ASR / "fake.json").read_text(encoding="utf-8"))
+    entries = dict(payload["entries"])
+    for k in range(1, seeds):
+        for key, entry in payload["entries"].items():
+            entries[f"{key}.seed{k}"] = entry
+    path = tmp_path / "recorded_seeded.json"
+    path.write_text(
+        json.dumps({**payload, "entries": entries}, ensure_ascii=False), encoding="utf-8"
+    )
+    return RecordedAsrBackend([path, FIXTURE_ASR / "fleurs_mini_pa.json"])
+
+
 def test_multi_seed_run_caches_audio_by_seed_and_keeps_gt_single_pass(tmp_path: Path) -> None:
     items = load_fixture_items()[:3]
-    scorers, wavlm, ecapa, utmos = make_scorers()
+    wavlm = FakeSpeakerSimilarity(0.81)
+    ecapa = FakeSpeakerSimilarity(0.42)
+    utmos = FakeUtmos(2.75)
+    scorers = ScorerSet(asr=_seeded_asr(tmp_path, 2), sim_wavlm=wavlm, sim_ecapa=ecapa, utmos=utmos)
     anchor = sine(220.0, 1.0, sample_rate=16000)
 
     single_summary, single_rows = run_evaluation(
@@ -620,8 +641,10 @@ def test_multi_seed_run_caches_audio_by_seed_and_keeps_gt_single_pass(tmp_path: 
     gt_single = single_summary.systems["gt"]
     assert gt_multi.cer == pytest.approx(gt_single.cer)
     assert gt_multi.cer_ci95 == pytest.approx(gt_single.cer_ci95)
-    assert gt_multi.cer_seed_mean == pytest.approx(gt_multi.cer)
-    assert gt_multi.cer_seed_std == pytest.approx(0.0)
+    assert gt_multi.cer_seed_mean is None
+    assert gt_multi.cer_seed_std is None
+    assert gt_multi.wer_seed_mean is None
+    assert gt_multi.wer_seed_std is None
     assert gt_multi.sim_wavlm_seed_mean is None
     assert gt_multi.utmos_seed_std is None
 

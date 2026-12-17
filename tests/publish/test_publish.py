@@ -1,0 +1,255 @@
+"""Tests for `ptl publish-adapters`: upload plan, model card and Hub calls."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+from typer.testing import CliRunner
+
+from polyglot_tts.cli import app
+from polyglot_tts.publish import card as publish_card
+from polyglot_tts.publish import plan as publish_plan
+from polyglot_tts.publish import publisher
+
+FIXTURE_RESULTS = Path("tests/fixtures/results")
+REPO_ID = "test-user/polyglot-tts-lab-adapters"
+runner = CliRunner()
+
+
+def write_adapter(root: Path, lang: str) -> Path:
+    directory = root / lang
+    (directory / "lora").mkdir(parents=True)
+    (directory / "meta.json").write_text(
+        json.dumps({"lang": lang, "steps": 3000}) + "\n", encoding="utf-8"
+    )
+    (directory / "text_rows.safetensors").write_bytes(b"rows")
+    (directory / "lora" / "adapter_config.json").write_text("{}\n", encoding="utf-8")
+    (directory / "lora" / "adapter_model.safetensors").write_bytes(b"lora")
+    return directory
+
+
+def write_tokenizer(root: Path) -> Path:
+    root.mkdir(parents=True, exist_ok=True)
+    (root / "mtl_extended.json").write_text("{}\n", encoding="utf-8")
+    (root / "added_tokens.json").write_text("{}\n", encoding="utf-8")
+    return root
+
+
+def workspace(tmp_path: Path) -> tuple[Path, Path]:
+    adapters = tmp_path / "adapters"
+    write_adapter(adapters, "pa")
+    write_adapter(adapters, "ta")
+    tokenizer = write_tokenizer(tmp_path / "tokenizer")
+    return adapters, tokenizer
+
+
+def fixture_eval_table_lines() -> list[str]:
+    report = (FIXTURE_RESULTS / "REPORT.md").read_text(encoding="utf-8")
+    section = report.split("## Evaluation\n", 1)[1].split("\n\n", 1)[0]
+    return [line for line in section.splitlines() if line.strip()]
+
+
+class FakeHfApi:
+    instances: list[FakeHfApi] = []
+
+    def __init__(self, token: str | None = None, **kwargs: Any) -> None:
+        self.token = token
+        self.kwargs = kwargs
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        FakeHfApi.instances.append(self)
+
+    def create_repo(self, **kwargs: Any) -> None:
+        self.calls.append(("create_repo", kwargs))
+
+    def upload_file(self, **kwargs: Any) -> None:
+        self.calls.append(("upload_file", kwargs))
+
+
+def test_upload_plan_maps_language_folders_and_tokenizer(tmp_path: Path) -> None:
+    adapters, tokenizer = workspace(tmp_path)
+    plan = publish_plan.build_plan(
+        repo_id=REPO_ID, adapters_dir=adapters, tokenizer_dir=tokenizer
+    )
+    assert plan.repo_id == REPO_ID
+    assert plan.languages == ("pa", "ta")
+    paths = [item.repo_path for item in plan.items]
+    for lang in ("pa", "ta"):
+        for rel in (
+            "meta.json",
+            "text_rows.safetensors",
+            "lora/adapter_config.json",
+            "lora/adapter_model.safetensors",
+        ):
+            assert f"{lang}/{rel}" in paths
+    assert "tokenizer/mtl_extended.json" in paths
+    assert "tokenizer/added_tokens.json" in paths
+    mapping = {item.repo_path: item.source for item in plan.items}
+    assert mapping["pa/meta.json"] == adapters / "pa" / "meta.json"
+    assert mapping["tokenizer/added_tokens.json"] == tokenizer / "added_tokens.json"
+
+
+def test_card_eval_table_matches_fixture_results() -> None:
+    card = publish_card.generate_card(
+        repo_id=REPO_ID, results=FIXTURE_RESULTS, uploaded_languages=("pa", "ta")
+    )
+    lines = card.splitlines()
+    for row in fixture_eval_table_lines():
+        assert row in lines
+    assert "ResembleAI/chatterbox" in card
+    assert "5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18" in card
+    for token in ("CC-BY-4.0", "CC0-1.0", "Common Voice", "FLEURS", "Punjabi", "Romanian"):
+        assert token in card
+    assert "preset voic" in card.lower()
+    assert "Perth" in card
+    assert "watermark" in card.lower()
+    assert f"ptl eval --lang pa --adapter hf://{REPO_ID}/pa" in card
+    assert "tokenizer/mtl_extended.json" in card
+    assert "pa/meta.json" in card
+    assert "TODO" not in card
+
+
+def test_publish_uses_hf_api_for_plan_and_card(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapters, tokenizer = workspace(tmp_path)
+    FakeHfApi.instances = []
+    monkeypatch.setenv("HF_TOKEN", "hf_test_token")
+    monkeypatch.setattr(publisher, "HfApi", FakeHfApi)
+
+    result = publisher.publish_adapters(
+        repo_id=REPO_ID,
+        adapters_dir=adapters,
+        tokenizer_dir=tokenizer,
+        results=FIXTURE_RESULTS,
+        dry_run=False,
+        out=None,
+    )
+
+    assert len(FakeHfApi.instances) == 1
+    api = FakeHfApi.instances[0]
+    assert api.token == "hf_test_token"
+    assert api.calls[0] == (
+        "create_repo",
+        {"repo_id": REPO_ID, "repo_type": "model", "exist_ok": True},
+    )
+    uploaded = {
+        call[1]["path_in_repo"]: call[1]["path_or_fileobj"]
+        for call in api.calls
+        if call[0] == "upload_file"
+    }
+    for item in result.plan.items:
+        assert uploaded[item.repo_path] == str(item.source)
+    assert "README.md" in uploaded
+    card_text = uploaded["README.md"]
+    if isinstance(card_text, bytes):
+        card_text = card_text.decode("utf-8")
+    for row in fixture_eval_table_lines():
+        assert row in str(card_text)
+
+
+def test_publish_without_token_fails_before_network(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapters, tokenizer = workspace(tmp_path)
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+
+    def fail_api(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("HfApi must not be constructed without a token")
+
+    monkeypatch.setattr(publisher, "HfApi", fail_api)
+    with pytest.raises(publish_plan.PublishError, match="HF_TOKEN"):
+        publisher.publish_adapters(
+            repo_id=REPO_ID,
+            adapters_dir=adapters,
+            tokenizer_dir=tokenizer,
+            results=FIXTURE_RESULTS,
+            dry_run=False,
+            out=None,
+        )
+    result = runner.invoke(
+        app,
+        [
+            "publish-adapters",
+            "--repo-id",
+            REPO_ID,
+            "--adapters-dir",
+            str(adapters),
+            "--tokenizer-dir",
+            str(tokenizer),
+            "--results",
+            str(FIXTURE_RESULTS),
+        ],
+    )
+    assert result.exit_code == 1
+    combined = result.output + result.stderr
+    assert "HF_TOKEN" in combined
+
+
+def test_cli_dry_run_writes_card_and_plan_without_network(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    adapters, tokenizer = workspace(tmp_path)
+
+    def fail_api(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("dry-run must not touch the network")
+
+    monkeypatch.setattr(publisher, "HfApi", fail_api)
+    out = tmp_path / "bundle"
+    result = runner.invoke(
+        app,
+        [
+            "publish-adapters",
+            "--dry-run",
+            "--out",
+            str(out),
+            "--repo-id",
+            REPO_ID,
+            "--adapters-dir",
+            str(adapters),
+            "--tokenizer-dir",
+            str(tokenizer),
+            "--results",
+            str(FIXTURE_RESULTS),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert "DRY RUN" in result.output
+    card = (out / "README.md").read_text(encoding="utf-8")
+    assert f"ptl eval --lang pa --adapter hf://{REPO_ID}/pa" in card
+    plan = json.loads((out / "upload-plan.json").read_text(encoding="utf-8"))
+    assert plan["repo_id"] == REPO_ID
+    paths = [entry["path"] for entry in plan["files"]]
+    assert "pa/lora/adapter_model.safetensors" in paths
+    assert "tokenizer/added_tokens.json" in paths
+    assert plan["card"]["path"] == "README.md"
+    assert plan["languages"] == ["pa", "ta"]
+
+
+def test_cli_dry_run_works_on_fixture_results_without_artifacts(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    result = runner.invoke(
+        app,
+        [
+            "publish-adapters",
+            "--dry-run",
+            "--out",
+            str(out),
+            "--repo-id",
+            REPO_ID,
+            "--adapters-dir",
+            str(tmp_path / "missing-adapters"),
+            "--tokenizer-dir",
+            str(tmp_path / "missing-tokenizer"),
+            "--results",
+            str(FIXTURE_RESULTS),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    card = (out / "README.md").read_text(encoding="utf-8")
+    assert f"hf://{REPO_ID}/pa" in card
+    plan = json.loads((out / "upload-plan.json").read_text(encoding="utf-8"))
+    assert plan["files"] == []
+    assert plan["languages"] == []

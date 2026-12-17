@@ -45,9 +45,7 @@ def test_invalid_constructor_arguments_are_rejected() -> None:
         TTS(seed=True)  # type: ignore[arg-type]
 
 
-async def test_synthesize_yields_audio_frames_with_expected_format(
-    server_factory, tmp_path
-) -> None:
+async def test_synthesize_yields_audio_frames_with_expected_format(server_factory) -> None:
     synth = FakeSynthesizer(record=True)
     server: FakeServer = server_factory(synthesizer=synth)
     service = make_tts(server)
@@ -62,7 +60,10 @@ async def test_synthesize_yields_audio_frames_with_expected_format(
     assert all(not event.is_final for event in events[:-1])
     assert all(event.frame.sample_rate == 24000 for event in events)
     assert all(event.frame.num_channels == 1 for event in events)
-    assert all(len(event.frame.data) == event.frame.samples_per_channel * 2 for event in events)
+    assert all(
+        memoryview(event.frame.data).nbytes == event.frame.samples_per_channel * 2
+        for event in events
+    )
     total_samples = sum(event.frame.samples_per_channel for event in events)
     assert total_samples == expected_samples(synth.requests[-1].text)
     assert {event.request_id for event in events}

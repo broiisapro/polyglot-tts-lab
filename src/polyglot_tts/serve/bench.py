@@ -34,6 +34,7 @@ WATERMARK_THRESHOLD = 0.5
 PERCENTILES = (50.0, 95.0)
 SPEEDUP_CONCURRENCY = 16
 SPEEDUP_THRESHOLD = 1.5
+TTFA_CONCURRENCY = 4
 
 
 @dataclass(frozen=True)
@@ -70,10 +71,14 @@ class LevelRatio:
 
 @dataclass(frozen=True)
 class Comparison:
-    """The ``--compare`` result: per-level ratios and the c=16 speedup verdict."""
+    """The ``--compare`` result: per-level ratios and FR-2.7 verdicts."""
 
     levels: tuple[LevelRatio, ...]
     speedup: float
+    speedup_passed: bool
+    ttfa_p95_baseline_ms: float
+    ttfa_p95_current_ms: float
+    ttfa_passed: bool
     passed: bool
 
 
@@ -368,7 +373,7 @@ def load_report(path: str | Path) -> BenchReport:
 
 
 def compare_reports(current: BenchReport, baseline: BenchReport) -> Comparison:
-    """Per-level throughput ratios and the c=16 speedup verdict (FR-2.7)."""
+    """Per-level ratios, c=16 speedup and c=4 p95 TTFA verdicts (FR-2.7)."""
     baseline_levels = {level.concurrency: level for level in baseline.levels}
     current_levels = {level.concurrency: level for level in current.levels}
     for label, levels in (("baseline", baseline_levels), ("current", current_levels)):
@@ -378,6 +383,9 @@ def compare_reports(current: BenchReport, baseline: BenchReport) -> Comparison:
             raise ValueError(
                 f"{label} report has non-positive throughput at concurrency={SPEEDUP_CONCURRENCY}"
             )
+    for label, levels in (("baseline", baseline_levels), ("current", current_levels)):
+        if TTFA_CONCURRENCY not in levels:
+            raise ValueError(f"{label} report needs a concurrency={TTFA_CONCURRENCY} level")
     rows: list[LevelRatio] = []
     for concurrency in sorted(set(baseline_levels) & set(current_levels)):
         base = baseline_levels[concurrency].audio_s_per_s
@@ -398,19 +406,36 @@ def compare_reports(current: BenchReport, baseline: BenchReport) -> Comparison:
         current_levels[SPEEDUP_CONCURRENCY].audio_s_per_s
         / baseline_levels[SPEEDUP_CONCURRENCY].audio_s_per_s
     )
-    return Comparison(levels=tuple(rows), speedup=speedup, passed=speedup >= SPEEDUP_THRESHOLD)
+    speedup_passed = speedup >= SPEEDUP_THRESHOLD
+    baseline_p95 = baseline_levels[TTFA_CONCURRENCY].ttfa_ms.p95
+    current_p95 = current_levels[TTFA_CONCURRENCY].ttfa_ms.p95
+    ttfa_passed = current_p95 <= baseline_p95
+    return Comparison(
+        levels=tuple(rows),
+        speedup=speedup,
+        speedup_passed=speedup_passed,
+        ttfa_p95_baseline_ms=baseline_p95,
+        ttfa_p95_current_ms=current_p95,
+        ttfa_passed=ttfa_passed,
+        passed=speedup_passed and ttfa_passed,
+    )
 
 
 def format_comparison(comparison: Comparison) -> str:
-    """The ``--compare`` lines: one ratio per level and ``SPEEDUP x.xx PASS|FAIL``."""
+    """The ``--compare`` lines: ratios and ``SPEEDUP x.xxx PASS|FAIL`` plus p95 gate."""
     lines = [
         f"concurrency {row.concurrency}: ratio {row.ratio:.2f}x "
         f"(baseline {row.baseline_audio_s_per_s:.2f} -> "
         f"{row.current_audio_s_per_s:.2f} audio_s_per_s)"
         for row in comparison.levels
     ]
-    verdict = "PASS" if comparison.passed else "FAIL"
-    lines.append(f"SPEEDUP {comparison.speedup:.2f} {verdict}")
+    speedup_verdict = "PASS" if comparison.speedup_passed else "FAIL"
+    ttfa_verdict = "PASS" if comparison.ttfa_passed else "FAIL"
+    lines.append(f"SPEEDUP {comparison.speedup:.3f} {speedup_verdict}")
+    lines.append(
+        f"P95 TTFA c=4: {comparison.ttfa_p95_current_ms:.1f} ms vs baseline "
+        f"{comparison.ttfa_p95_baseline_ms:.1f} ms {ttfa_verdict}"
+    )
     return "\n".join(lines)
 
 

@@ -397,6 +397,9 @@ def bench(
     if errors:
         typer.echo(f"BENCH FAIL errors={errors}", err=True)
         raise typer.Exit(code=1)
+    if comparison is not None and not comparison.passed:
+        typer.echo("BENCH FAIL compare=FAIL", err=True)
+        raise typer.Exit(code=1)
     typer.echo("BENCH OK errors=0")
 
 

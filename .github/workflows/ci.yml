@@ -47,6 +47,8 @@ jobs:
         run: uv sync --frozen --extra mlx --extra export
       - name: Unit tests
         run: uv run pytest -m "not model and not slow" -q
+      - name: Core ML export tests
+        run: uv run pytest tests/model/test_export.py -q
 
   integrations:
     runs-on: ubuntu-latest

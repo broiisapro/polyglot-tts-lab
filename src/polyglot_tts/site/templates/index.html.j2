@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="ptl-grid" content="{{ n_languages }}x{{ n_systems }}x{{ n_sentences }}">
   {% if empty %}<meta name="ptl-empty" content="true">{% endif %}
+  {% if empty_audio %}<meta name="ptl-no-audio" content="true">{% endif %}
   <title>Polyglot TTS Lab &mdash; base vs fine-tuned samples</title>
   <link rel="stylesheet" href="site.css">
 </head>
@@ -33,6 +34,16 @@
   </section>
 
   <main>
+  {% if empty_audio %}
+    <section class="notice" id="empty-audio">
+      <h2>Audio samples not rendered yet</h2>
+      <p>
+        The evaluation results are available, but the rendered sample clips have not
+        been committed yet. Run <code>ptl site render-audio</code> and rebuild this page
+        to add the base vs fine-tuned grid.
+      </p>
+    </section>
+  {% endif %}
   {% if empty %}
     <section class="notice" id="no-results">
       <h2>No results yet</h2>

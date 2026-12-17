@@ -126,6 +126,18 @@ Pinned revisions live in [configs/model.yaml](configs/model.yaml) and [configs/e
 
 `ptl serve` starts the FastAPI server with `/healthz`, `/v1/voices`, `/v1/languages`, `POST /v1/tts` and `WS /v1/stream`. The server exposes preset voices only, accepts no audio input, and returns watermarked audio. `ptl say` streams one sentence over the WebSocket and prints `ttfa_ms`, `rtf` and `seconds`; `ptl bench` drives concurrent clients at the requested concurrency levels and writes `results/bench/<chip-slug>.json` with TTFA/TTFB/RTF percentiles, errors, throughput and the streamed watermark detection rate.
 
+### Voice-agent integrations
+
+The Pipecat and LiveKit Agents plugins live under `integrations/` and speak the same `/v1/stream` protocol. Each has its own project environment (`integrations/pipecat` needs a different `soundfile` pin from the root project); the root `integrations` extra installs `livekit-plugins-polyglot`.
+
+```bash
+uv sync --frozen --extra mlx --extra integrations
+uv run ptl serve --engine fake --port 8000 &
+uv run pytest integrations/livekit -q
+uv run --project integrations/pipecat python integrations/pipecat/examples/foundational.py --text-only-check
+uv run --project integrations/pipecat pytest integrations/pipecat -q
+```
+
 ## Why no voice cloning
 
 The demo and API accept no reference audio anywhere: there is no upload box, no voice-cloning input and no endpoint that takes audio. Outputs use the bundled preset voice from [voices/registry.yaml](voices/registry.yaml) and carry the Perth implicit watermark. This keeps the project usable with public data and without impersonating real people.

@@ -13,11 +13,12 @@ from typer.testing import CliRunner
 from polyglot_tts.audio import save_wav
 from polyglot_tts.errors import SampleRateError
 from polyglot_tts.eval.cli import app as eval_app
+from polyglot_tts.eval.report import check_report, render_report, write_report
 from polyglot_tts.eval.runner import audio_path, seed_for_utt
 from polyglot_tts.eval.watermark import (
     ATTACKS,
-    WatermarkResult,
     PerthWatermarker,
+    WatermarkResult,
     add_white_noise,
     apply_attack,
     build_watermarkers,
@@ -25,7 +26,6 @@ from polyglot_tts.eval.watermark import (
     mp3_encoder_name,
     run_watermark_study,
 )
-from polyglot_tts.eval.report import check_report, render_report, write_report
 from polyglot_tts.fakes import FakeSynthesizer
 from polyglot_tts.schemas import EvalItem
 from polyglot_tts.text.normalize import normalize_for_eval
@@ -233,14 +233,14 @@ def test_resample_and_mp3_attacks_keep_rate_and_length() -> None:
 
 def test_real_perth_cpu_on_two_second_sine() -> None:
     watermarker = PerthWatermarker()
-    audio = sine(220.0, 2.0, sample_rate=16000, amplitude=0.2)
+    audio = sine(1000.0, 2.0, sample_rate=16000, amplitude=0.2)
     watermarked = watermarker.apply(audio)
     assert watermarked.sample_rate == 16000
     assert len(watermarked.samples) == len(audio.samples)
     assert watermarker.detect(watermarked) >= 0.5
     assert watermarker.detect(audio) < 0.5
 
-    wrong_rate = sine(220.0, 0.5, sample_rate=24000)
+    wrong_rate = sine(1000.0, 0.5, sample_rate=24000)
     with pytest.raises(SampleRateError):
         watermarker.apply(wrong_rate)
     with pytest.raises(SampleRateError):

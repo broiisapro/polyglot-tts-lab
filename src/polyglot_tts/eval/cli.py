@@ -16,6 +16,7 @@ from typing import Any, cast
 import typer
 
 from polyglot_tts.config import (
+    LANGUAGES,
     EvalConfig,
     LanguageConfig,
     load_eval_config,
@@ -51,6 +52,12 @@ from polyglot_tts.eval.runner import (
 )
 from polyglot_tts.eval.speaker import EcapaSimilarity, WavLMSimilarity
 from polyglot_tts.eval.utmos import UtmosScorer
+from polyglot_tts.eval.watermark import (
+    build_watermarkers,
+)
+from polyglot_tts.eval.watermark import (
+    run_watermark_study as run_watermark_engine,
+)
 from polyglot_tts.fakes import FakeSynthesizer
 from polyglot_tts.schemas import AdapterInfo, AsrInfo, BaseModelInfo, EvalSummary
 from polyglot_tts.types import Synthesizer, System
@@ -65,6 +72,8 @@ DEFAULT_FULL_ITEMS_TEMPLATE = "data/eval/fleurs_full/{lang}.jsonl"
 VALID_EVAL_SETS = ("fleurs", "full")
 DEFAULT_RESULTS_DIR = Path("results")
 DEFAULT_ADAPTERS_DIR = Path("artifacts/adapters")
+DEFAULT_WATERMARK_ITEMS_DIR = Path("data/eval/fleurs100")
+DEFAULT_WATERMARK_OUT = Path("results/watermark.json")
 DEFAULT_RECORDED_ASR = Path("tests/fixtures/recorded_asr")
 TRAIN_SOURCE_NAMES = {"fleurs": "fleurs-train", "cv": "cv-scs-27.0"}
 USAGE_EXIT = 2
@@ -539,6 +548,118 @@ def evaluate(
         eval_set=eval_set,
     )
     raise typer.Exit(code=code)
+
+
+def parse_langs(raw: str) -> list[str]:
+    """Parse a comma-separated language list for the watermark study."""
+    langs = [part.strip() for part in raw.split(",") if part.strip()]
+    if not langs:
+        raise ValueError("--langs must list at least one language")
+    for lang in langs:
+        if lang not in LANGUAGES:
+            raise ValueError(f"unknown language {lang!r}")
+    if len(set(langs)) != len(langs):
+        raise ValueError("duplicate language in --langs")
+    return langs
+
+
+def run_watermark_study(
+    *,
+    langs: str = "pa,ur,vi",
+    n: int = 100,
+    audio_root: Path = DEFAULT_AUDIO_ROOT,
+    out: Path = DEFAULT_WATERMARK_OUT,
+    engine: str = "chatterbox",
+    watermarkers: str = "perth,audioseal",
+    items_dir: Path = DEFAULT_WATERMARK_ITEMS_DIR,
+    model_config: Path = DEFAULT_MODEL_CONFIG,
+) -> int:
+    """Run the watermark robustness study; returns the process exit code."""
+    if engine not in ("chatterbox", "fake"):
+        return _fail(f"unknown engine {engine!r}; expected chatterbox or fake", USAGE_EXIT)
+    try:
+        parsed_langs = parse_langs(langs)
+    except ValueError as error:
+        return _fail(str(error), USAGE_EXIT)
+    if n < 1:
+        return _fail(f"--n must be at least 1, got {n}", USAGE_EXIT)
+    try:
+        built = build_watermarkers(watermarkers)
+    except ValueError as error:
+        return _fail(str(error), USAGE_EXIT)
+    try:
+        factory = build_synthesizer_factory(engine, model_config_path=model_config)
+    except (AttributeError, ImportError) as error:
+        return _fail(f"the chatterbox engine is unavailable: {error}", RUNTIME_EXIT)
+    try:
+        result = run_watermark_engine(
+            langs=parsed_langs,
+            n=n,
+            audio_root=audio_root,
+            items_dir=items_dir,
+            watermarkers=built,
+            synthesizer_factory=factory,
+            git_sha=git_sha(),
+        )
+    except (KeyError, OSError, PolyglotTTSError, ValueError) as error:
+        return _fail(str(error), RUNTIME_EXIT)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(result.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    typer.echo(
+        f"WATERMARK STUDY langs={','.join(result.langs)} n={result.n_per_language} "
+        f"watermarkers={','.join(result.watermarkers)} results={len(result.results)} "
+        f"mp3_encoder={result.mp3_encoder!r} -> {out}"
+    )
+    return 0
+
+
+def watermark_study(
+    *,
+    langs: str = "pa,ur,vi",
+    n: int = 100,
+    audio_root: Path = DEFAULT_AUDIO_ROOT,
+    out: Path = DEFAULT_WATERMARK_OUT,
+) -> None:
+    """Run the Perth vs AudioSeal robustness study; delegated from root CLI."""
+    raise typer.Exit(code=run_watermark_study(langs=langs, n=n, audio_root=audio_root, out=out))
+
+
+@app.command(name="watermark-study")
+def watermark_study_command(
+    langs: str = typer.Option("pa,ur,vi", "--langs", help="Comma-separated language codes."),
+    n: int = typer.Option(100, "--n", help="Clips per language."),
+    audio_root: Path = typer.Option(
+        DEFAULT_AUDIO_ROOT, "--audio-root", help="Synthesised eval audio root."
+    ),
+    out: Path = typer.Option(DEFAULT_WATERMARK_OUT, "--out", help="Output JSON path."),
+    items_dir: Path = typer.Option(
+        DEFAULT_WATERMARK_ITEMS_DIR,
+        "--items-dir",
+        help="Eval subset items directory (data/eval/fleurs100).",
+    ),
+    engine: str = typer.Option(
+        "chatterbox", "--engine", help="Synthesizer engine for missing clips: chatterbox or fake."
+    ),
+    watermarkers: str = typer.Option(
+        "perth,audioseal",
+        "--watermarkers",
+        help="Comma-separated watermarkers: perth, audioseal (fake for offline tests).",
+    ),
+    config: Path = typer.Option(DEFAULT_MODEL_CONFIG, "--model-config", help="Model config YAML."),
+) -> None:
+    """Run the Perth vs AudioSeal robustness study (FR-2.8)."""
+    raise typer.Exit(
+        code=run_watermark_study(
+            langs=langs,
+            n=n,
+            audio_root=audio_root,
+            out=out,
+            engine=engine,
+            watermarkers=watermarkers,
+            items_dir=items_dir,
+            model_config=config,
+        )
+    )
 
 
 def run_report(*, check: bool, gate: bool, results: Path, readme: Path | None = None) -> int:

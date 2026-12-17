@@ -253,3 +253,124 @@ def test_bench_gpu_cores_render_when_recorded(tmp_path: Path) -> None:
     report = render_report(results)
     assert "10 GPU cores" in report
     assert "10 GPU cores" not in render_report(FIXTURE_RESULTS)
+
+
+def write_readme(tmp_path: Path, block: str = "results pending") -> Path:
+    readme = tmp_path / "README.md"
+    readme.write_text(
+        "# Project\n\nIntro paragraph.\n\n"
+        f"<!-- results:start -->\n{block}\n<!-- results:end -->\n\n"
+        "Footer paragraph.\n",
+        encoding="utf-8",
+    )
+    return readme
+
+
+def test_readme_block_renders_compact_table_and_gate_line(tmp_path: Path) -> None:
+    from polyglot_tts.eval.report import render_readme_block
+
+    results = copy_fixture_results(tmp_path)
+    block = render_readme_block(results)
+    lines = block.splitlines()
+    assert lines[0] == (
+        "| Language | GT CER | Base CER | FT CER (95% CI) | Rel. change | "
+        "SIM-WavLM | SIM-ECAPA | UTMOS |"
+    )
+    assert lines[1] == "|---|---|---|---|---|---|---|---|"
+    assert (
+        "| pa | 0.100 | 0.900 | 0.160 (0.136\u20130.184) | -82.2% | "
+        "0.600 \u2192 0.760 | 0.280 \u2192 0.400 | 2.00 \u2192 2.90 |" in lines
+    )
+    assert any(line.startswith("| **Average (8)** |") for line in lines)
+    assert lines[-1] == "GATE PASS improved=8/8 mean_cer_rel_change=-74.4%"
+
+
+def test_update_readme_replaces_only_the_marked_block(tmp_path: Path) -> None:
+    from polyglot_tts.eval.report import check_readme, update_readme
+
+    results = copy_fixture_results(tmp_path)
+    readme = write_readme(tmp_path)
+    update_readme(results, readme)
+
+    text = readme.read_text(encoding="utf-8")
+    assert text.startswith("# Project\n\nIntro paragraph.\n\n<!-- results:start -->\n")
+    assert text.endswith("<!-- results:end -->\n\nFooter paragraph.\n")
+    assert "results pending" not in text
+    assert "GATE PASS improved=8/8" in text
+    assert check_readme(results, readme) is True
+    first = text
+    update_readme(results, readme)
+    assert readme.read_text(encoding="utf-8") == first
+
+
+def test_check_readme_reports_stale_and_missing_markers(tmp_path: Path) -> None:
+    from polyglot_tts.eval.report import (
+        README_END,
+        README_START,
+        check_readme,
+        render_readme_block,
+        update_readme,
+    )
+
+    results = copy_fixture_results(tmp_path)
+    readme = write_readme(tmp_path)
+    update_readme(results, readme)
+    assert check_readme(results, readme) is True
+
+    readme.write_text(
+        readme.read_text(encoding="utf-8").replace("0.160", "0.999"),
+        encoding="utf-8",
+    )
+    assert check_readme(results, readme) is False
+
+    block = render_readme_block(results)
+    for broken in (
+        f"# Project\n{block}",
+        f"# Project\n{README_START}\n{block}",
+        f"# Project\n{README_END}\n{block}\n{README_START}\n",
+    ):
+        readme.write_text(broken, encoding="utf-8")
+        with pytest.raises(ValueError, match="results:start"):
+            check_readme(results, readme)
+        with pytest.raises(ValueError, match="results:start"):
+            update_readme(results, readme)
+
+
+def test_report_cli_readme_update_and_check(tmp_path: Path) -> None:
+    results = copy_fixture_results(tmp_path)
+    readme = write_readme(tmp_path)
+    runner = CliRunner()
+
+    result = runner.invoke(
+        eval_app,
+        ["report", "--readme", str(readme), "--results", str(results)],
+    )
+    assert result.exit_code == 0, result.output
+    assert "GATE PASS improved=8/8" in readme.read_text(encoding="utf-8")
+    assert (results / "REPORT.md").is_file()
+
+    result = runner.invoke(
+        eval_app,
+        ["report", "--check", "--readme", str(readme), "--results", str(results)],
+    )
+    assert result.exit_code == 0, result.output
+    assert "README UP TO DATE" in result.output
+
+    readme.write_text(
+        readme.read_text(encoding="utf-8").replace("GATE PASS", "GATE FAIL"),
+        encoding="utf-8",
+    )
+    result = runner.invoke(
+        eval_app,
+        ["report", "--check", "--readme", str(readme), "--results", str(results)],
+    )
+    assert result.exit_code == 1
+    assert "README STALE" in result.output
+
+    readme.write_text("# Project\n\nno markers here\n", encoding="utf-8")
+    result = runner.invoke(
+        eval_app,
+        ["report", "--readme", str(readme), "--results", str(results)],
+    )
+    assert result.exit_code == 1
+    assert "results:start" in result.output

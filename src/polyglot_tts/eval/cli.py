@@ -24,7 +24,14 @@ from polyglot_tts.config import (
 )
 from polyglot_tts.errors import PolyglotTTSError
 from polyglot_tts.eval.asr import AsrBackend, build_asr_backend
-from polyglot_tts.eval.report import check_report, gate_report, write_report
+from polyglot_tts.eval.report import (
+    check_readme,
+    check_report,
+    gate_report,
+    render_readme_block,
+    replace_readme_block,
+    write_report,
+)
 from polyglot_tts.eval.runner import (
     ALL_SYSTEMS,
     DEFAULT_AUDIO_ROOT,
@@ -371,7 +378,7 @@ def evaluate(
     raise typer.Exit(code=code)
 
 
-def run_report(*, check: bool, gate: bool, results: Path) -> int:
+def run_report(*, check: bool, gate: bool, results: Path, readme: Path | None = None) -> int:
     """Render, check or gate the report; returns the process exit code."""
     try:
         if gate:
@@ -379,26 +386,53 @@ def run_report(*, check: bool, gate: bool, results: Path) -> int:
             typer.echo(result.line())
             return 0 if result.passed else 1
         if check:
+            stale = False
             path = results / "REPORT.md"
             if not path.is_file():
                 typer.echo(f"error: no report at {path}; run `ptl report` first", err=True)
                 return 1
             if check_report(results):
                 typer.echo("REPORT UP TO DATE")
-                return 0
-            typer.echo(f"REPORT STALE: {path} differs from the committed results", err=True)
-            return 1
+            else:
+                typer.echo(f"REPORT STALE: {path} differs from the committed results", err=True)
+                stale = True
+            if readme is not None:
+                if not readme.is_file():
+                    typer.echo(f"error: no README at {readme}", err=True)
+                    return 1
+                if check_readme(results, readme):
+                    typer.echo("README UP TO DATE")
+                else:
+                    typer.echo(
+                        f"README STALE: {readme} differs from the committed results",
+                        err=True,
+                    )
+                    stale = True
+            return 1 if stale else 0
+        new_readme: str | None = None
+        if readme is not None:
+            if not readme.is_file():
+                typer.echo(f"error: no README at {readme}", err=True)
+                return 1
+            new_readme = replace_readme_block(
+                readme.read_text(encoding="utf-8"), render_readme_block(results)
+            )
         path = write_report(results)
         typer.echo(f"wrote {path}")
+        if readme is not None and new_readme is not None:
+            readme.write_text(new_readme, encoding="utf-8")
+            typer.echo(f"updated {readme}")
         return 0
     except (OSError, ValueError) as error:
         typer.echo(f"error: {error}", err=True)
         return 1
 
 
-def report(check: bool = False, gate: bool = False) -> None:
+def report(check: bool = False, gate: bool = False, readme: Path | None = None) -> None:
     """Render results/REPORT.md; delegated to by `ptl report`."""
-    raise typer.Exit(code=run_report(check=check, gate=gate, results=DEFAULT_RESULTS_DIR))
+    raise typer.Exit(
+        code=run_report(check=check, gate=gate, results=DEFAULT_RESULTS_DIR, readme=readme)
+    )
 
 
 @app.command(name="report")
@@ -410,6 +444,11 @@ def report_command(
     results: Path = typer.Option(
         DEFAULT_RESULTS_DIR, "--results", help="Results directory to read."
     ),
+    readme: Path | None = typer.Option(
+        None,
+        "--readme",
+        help="Also write/check the results block between the markers in this README.",
+    ),
 ) -> None:
     """Render results/REPORT.md for an explicit results directory."""
-    raise typer.Exit(code=run_report(check=check, gate=gate, results=results))
+    raise typer.Exit(code=run_report(check=check, gate=gate, results=results, readme=readme))

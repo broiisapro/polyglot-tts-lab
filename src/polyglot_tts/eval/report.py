@@ -15,6 +15,8 @@ from pathlib import Path
 from polyglot_tts.config import LANGUAGES, EvalConfig, load_eval_config
 from polyglot_tts.schemas import BenchReport, EvalSummary, MosResult
 
+README_START = "<!-- results:start -->"
+README_END = "<!-- results:end -->"
 DEFAULT_RESULTS_DIR = Path("results")
 DEFAULT_EVAL_CONFIG = Path("configs/eval.yaml")
 SUSPICIOUS = "suspicious"
@@ -272,6 +274,108 @@ def _provenance(summaries: dict[str, EvalSummary], eval_config: EvalConfig | Non
     shas = sorted({summary.git_sha for summary in summaries.values()})
     lines.append(f"- Git SHA: {', '.join(f'`{sha}`' for sha in shas)}")
     return lines
+
+
+def _readme_table(summaries: dict[str, EvalSummary]) -> list[str]:
+    lines = [
+        "| Language | GT CER | Base CER | FT CER (95% CI) | Rel. change | "
+        "SIM-WavLM | SIM-ECAPA | UTMOS |",
+        "|---|---|---|---|---|---|---|---|",
+    ]
+    gt_values: list[float] = []
+    base_values: list[float] = []
+    ft_values: list[float] = []
+    sim_wavlm: list[float] = []
+    sim_ecapa: list[float] = []
+    utmos: list[float] = []
+    for lang in ordered_languages(list(summaries)):
+        summary = summaries[lang]
+        gt = summary.systems["gt"]
+        base = summary.systems["base"]
+        ft = summary.systems["ft"]
+        change = _cer_change(base.cer, ft.cer)
+        low, high = ft.cer_ci95
+        gt_values.append(gt.cer)
+        base_values.append(base.cer)
+        ft_values.append(ft.cer)
+        for value in (base.sim_wavlm, ft.sim_wavlm):
+            if value is not None:
+                sim_wavlm.append(value)
+        for value in (base.sim_ecapa, ft.sim_ecapa):
+            if value is not None:
+                sim_ecapa.append(value)
+        for value in (base.utmos, ft.utmos):
+            if value is not None:
+                utmos.append(value)
+        lines.append(
+            "| {lang} | {gt} | {base} | {ft_low} | {change} | {wavlm} | {ecapa} | {utmos} |".format(
+                lang=lang,
+                gt=_fmt(gt.cer),
+                base=_fmt(base.cer),
+                ft_low=f"{_fmt(ft.cer)} ({_fmt(low)}\u2013{_fmt(high)})",
+                change="n/a" if change is None else f"{change * 100:+.1f}%",
+                wavlm=_pair(base.sim_wavlm, ft.sim_wavlm),
+                ecapa=_pair(base.sim_ecapa, ft.sim_ecapa),
+                utmos=_pair(base.utmos, ft.utmos, digits=2),
+            )
+        )
+    total = len(gt_values)
+    mean_base = sum(base_values) / total
+    mean_ft = sum(ft_values) / total
+    mean_change = None if mean_base == 0.0 else (mean_ft - mean_base) / mean_base
+    lines.append(
+        "| **Average ({n})** | {gt} | {base} | {ft} | {change} | {wavlm} | {ecapa} | "
+        "{utmos} |".format(
+            n=total,
+            gt=_fmt(sum(gt_values) / total),
+            base=_fmt(mean_base),
+            ft=_fmt(mean_ft),
+            change="n/a" if mean_change is None else f"{mean_change * 100:+.1f}%",
+            wavlm=_fmt(sum(sim_wavlm) / len(sim_wavlm), 3) if sim_wavlm else "n/a",
+            ecapa=_fmt(sum(sim_ecapa) / len(sim_ecapa), 3) if sim_ecapa else "n/a",
+            utmos=_fmt(sum(utmos) / len(utmos), 2) if utmos else "n/a",
+        )
+    )
+    return lines
+
+
+def render_readme_block(results_dir: str | Path) -> str:
+    """The compact results table and gate line that fills the README block."""
+    results_dir = Path(results_dir)
+    summaries = load_summaries(results_dir)
+    lines = _readme_table(summaries)
+    lines.append("")
+    lines.append(gate_report(results_dir).line())
+    return "\n".join(lines) + "\n"
+
+
+def replace_readme_block(text: str, block: str) -> str:
+    """Replace the text between the README results markers with `block`."""
+    start = text.find(README_START)
+    if start < 0:
+        raise ValueError(f"README is missing the {README_START} marker")
+    end = text.find(README_END, start + len(README_START))
+    if end < 0:
+        raise ValueError(f"README is missing the {README_END} marker after {README_START}")
+    if not block.endswith("\n"):
+        block += "\n"
+    return text[: start + len(README_START)] + "\n" + block + text[end:]
+
+
+def update_readme(results_dir: str | Path, readme_path: str | Path) -> Path:
+    """Fill the results block in `readme_path`; returns the path."""
+    path = Path(readme_path)
+    block = render_readme_block(results_dir)
+    text = replace_readme_block(path.read_text(encoding="utf-8"), block)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def check_readme(results_dir: str | Path, readme_path: str | Path) -> bool:
+    """True when the README results block already matches a fresh render."""
+    path = Path(readme_path)
+    text = path.read_text(encoding="utf-8")
+    return replace_readme_block(text, render_readme_block(results_dir)) == text
 
 
 def render_report(results_dir: str | Path, eval_config: EvalConfig | None = None) -> str:

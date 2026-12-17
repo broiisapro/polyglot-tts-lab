@@ -1,0 +1,430 @@
+"""Exportable vocoder boundary, Core ML export and spectral check.
+
+The S3Gen vocoder is exported as one model per ``(precision, token length)``
+under ``<out>/<target>/<precision>/tokens-<len>.mlpackage`` with a
+``<out>/<target>/manifest.json`` describing each model's input names, dtypes,
+shapes and kinds. Token lengths correspond to the streaming chunk sizes (25
+tokens for the first chunk and 75 for later chunks with 25 tokens of left
+context); a request whose token length is not in the manifest falls back to the
+torch path in serving.
+
+Spectral distance is the relative magnitude-spectrogram error in dB:
+``20 * log10(|| |STFT(ref)| - |STFT(approx)| || / || |STFT(ref)| ||)``. It is
+negative when the approximation is close and passes at ``<= -40 dB``.
+"""
+
+from __future__ import annotations
+
+import importlib
+import json
+import math
+import shutil
+import warnings
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+import torch.nn.functional as F
+
+DEFAULT_TOKEN_LENGTHS = (25, 75)
+PRECISIONS = ("fp32", "fp16")
+TARGETS = ("coreml", "onnx")
+SPECTRAL_DISTANCE_THRESHOLD_DB = -40.0
+EXPORT_SEED = 1337
+CHECK_SEED = 2026
+MANIFEST_NAME = "manifest.json"
+FORMAT_VERSION = 1
+TINY_VOCODER_VOCAB = 64
+
+
+@dataclass(frozen=True)
+class InputSpec:
+    """One exported model input: name, dtype, shape and generation kind."""
+
+    name: str
+    dtype: str
+    kind: str
+    shape: tuple[int, ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "dtype": self.dtype,
+            "kind": self.kind,
+            "shape": list(self.shape),
+        }
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> InputSpec:
+        return cls(
+            name=str(payload["name"]),
+            dtype=str(payload["dtype"]),
+            kind=str(payload["kind"]),
+            shape=tuple(int(dim) for dim in payload["shape"]),
+        )
+
+
+class ExportableVocoder(torch.nn.Module):
+    """A vocoder module that declares the named inputs it is exported with."""
+
+    def input_specs(self, token_length: int) -> tuple[InputSpec, ...]:
+        """The positional inputs used to export for ``token_length`` tokens."""
+        raise NotImplementedError
+
+    def make_inputs(self, token_length: int, seed: int = EXPORT_SEED) -> dict[str, torch.Tensor]:
+        """Example inputs matching ``input_specs(token_length)``."""
+        return generate_inputs(self.input_specs(token_length), seed=seed)
+
+
+class TinyVocoder(ExportableVocoder):
+    """A small randomly initialised deterministic vocoder for export tests."""
+
+    def __init__(
+        self,
+        *,
+        vocab_size: int = TINY_VOCODER_VOCAB,
+        samples_per_token: int = 16,
+        hidden: int = 8,
+        seed: int = 1337,
+    ) -> None:
+        super().__init__()
+        self.samples_per_token = samples_per_token
+        generator = torch.Generator().manual_seed(seed)
+        self.embed_weight = torch.nn.Parameter(
+            torch.randn(vocab_size, hidden, generator=generator), requires_grad=False
+        )
+        self.conv_weight = torch.nn.Parameter(
+            torch.randn(1, hidden, 3, generator=generator) * 0.2, requires_grad=False
+        )
+        self.conv_bias = torch.nn.Parameter(torch.zeros(1), requires_grad=False)
+
+    def input_specs(self, token_length: int) -> tuple[InputSpec, ...]:
+        return (
+            InputSpec("speech_tokens", "int32", "tokens", (1, token_length)),
+            InputSpec(
+                "noise",
+                "float32",
+                "normal",
+                (1, token_length * self.samples_per_token),
+            ),
+        )
+
+    def forward(self, speech_tokens: torch.Tensor, noise: torch.Tensor) -> torch.Tensor:
+        embedded = F.embedding(speech_tokens.to(torch.long), self.embed_weight).transpose(1, 2)
+        upsampled = F.interpolate(
+            embedded, scale_factor=float(self.samples_per_token), mode="nearest"
+        )
+        waveform = F.conv1d(upsampled, self.conv_weight, self.conv_bias, padding=1).squeeze(1)
+        return waveform + 0.05 * noise
+
+
+@dataclass(frozen=True)
+class ExportManifest:
+    """Summary of one export run."""
+
+    target: str
+    token_lengths: tuple[int, ...]
+    precisions: tuple[str, ...]
+    manifest_path: Path
+    models: tuple[dict[str, Any], ...]
+
+
+@dataclass(frozen=True)
+class CheckResult:
+    """Spectral check outcome for one exported model."""
+
+    precision: str
+    token_length: int
+    spectral_distance_db: float
+    threshold_db: float
+    passed: bool
+
+
+def generate_inputs(
+    specs: Sequence[InputSpec], *, seed: int = EXPORT_SEED
+) -> dict[str, torch.Tensor]:
+    """Build deterministic tensors for the given input specs."""
+    generator = torch.Generator().manual_seed(seed)
+    inputs: dict[str, torch.Tensor] = {}
+    for spec in specs:
+        if spec.kind == "tokens":
+            inputs[spec.name] = torch.randint(
+                0,
+                TINY_VOCODER_VOCAB,
+                spec.shape,
+                generator=generator,
+                dtype=torch.long,
+            )
+        elif spec.kind == "normal":
+            inputs[spec.name] = torch.randn(spec.shape, generator=generator, dtype=torch.float32)
+        elif spec.kind == "uniform":
+            values = torch.rand(spec.shape, generator=generator, dtype=torch.float32)
+            inputs[spec.name] = values * (2.0 * math.pi) - math.pi
+        elif spec.kind == "ones":
+            inputs[spec.name] = torch.ones(spec.shape, dtype=torch.float32)
+        elif spec.kind == "zeros":
+            inputs[spec.name] = torch.zeros(spec.shape, dtype=torch.float32)
+        else:
+            raise ValueError(f"unknown input kind {spec.kind!r}")
+    return inputs
+
+
+def _to_float_tensor(value: Any) -> torch.Tensor:
+    if isinstance(value, torch.Tensor):
+        return value.detach().to(dtype=torch.float32, device="cpu").reshape(-1)
+    array = np.asarray(value, dtype=np.float32)
+    result: torch.Tensor = torch.from_numpy(array).reshape(-1)
+    return result
+
+
+def spectral_distance_db(
+    reference: Any,
+    approximation: Any,
+    *,
+    n_fft: int = 256,
+    hop_length: int = 64,
+) -> float:
+    """Relative magnitude-spectrogram error in dB; lower is closer."""
+    ref = _to_float_tensor(reference)
+    approx = _to_float_tensor(approximation)
+    if ref.numel() == 0 or ref.numel() != approx.numel():
+        return float("inf")
+    window = torch.hann_window(n_fft, dtype=torch.float32)
+    ref_mag = torch.stft(
+        ref,
+        n_fft=n_fft,
+        hop_length=hop_length,
+        window=window,
+        return_complex=True,
+        pad_mode="constant",
+    ).abs()
+    approx_mag = torch.stft(
+        approx,
+        n_fft=n_fft,
+        hop_length=hop_length,
+        window=window,
+        return_complex=True,
+        pad_mode="constant",
+    ).abs()
+    difference = float(torch.linalg.vector_norm(ref_mag - approx_mag))
+    scale = float(torch.linalg.vector_norm(ref_mag))
+    if scale == 0.0:
+        return 0.0 if difference == 0.0 else float("inf")
+    relative = max(difference / scale, 1e-12)
+    return float(20.0 * math.log10(relative))
+
+
+def manifest_path(out_dir: str | Path, target: str) -> Path:
+    """Location of the target's export manifest under ``out_dir``."""
+    return Path(out_dir) / target / MANIFEST_NAME
+
+
+def load_manifest(out_dir: str | Path, target: str) -> dict[str, Any]:
+    """Read and validate an export manifest."""
+    path = manifest_path(out_dir, target)
+    if not path.is_file():
+        raise FileNotFoundError(f"no {target} export manifest at {path}")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(payload, dict) or payload.get("target") != target:
+        raise ValueError(f"invalid {target} export manifest at {path}")
+    return payload
+
+
+def _import_coremltools() -> Any:
+    try:
+        module = importlib.import_module("coremltools")
+    except ImportError as exc:
+        raise RuntimeError(
+            "coremltools is not installed; install the export extra with "
+            "`uv sync --frozen --extra export`"
+        ) from exc
+    return module
+
+
+@contextmanager
+def _trace_compat() -> Iterator[None]:
+    """Make torch tracing avoid aliases the Core ML frontend lacks."""
+    original_view_as = torch.Tensor.view_as
+
+    def view_as(self: torch.Tensor, other: torch.Tensor) -> torch.Tensor:
+        return self.view(other.shape)
+
+    torch.Tensor.view_as = view_as  # type: ignore[assignment]
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            yield
+    finally:
+        torch.Tensor.view_as = original_view_as  # type: ignore[method-assign]
+
+
+def _validate_options(
+    target: str, token_lengths: Sequence[int], precisions: Sequence[str]
+) -> tuple[tuple[int, ...], tuple[str, ...]]:
+    if target not in TARGETS:
+        raise ValueError(f"unknown export target {target!r}; choose coreml or onnx")
+    if target == "onnx":
+        raise ValueError("onnx export is not built yet")
+    lengths = tuple(sorted({int(length) for length in token_lengths}))
+    if not lengths or any(length < 1 for length in lengths):
+        raise ValueError("token lengths must be positive integers")
+    cleaned = tuple(dict.fromkeys(str(precision) for precision in precisions))
+    if not cleaned or any(precision not in PRECISIONS for precision in cleaned):
+        raise ValueError(f"precisions must be chosen from {PRECISIONS!r}")
+    return lengths, cleaned
+
+
+def export_vocoder(
+    module: ExportableVocoder,
+    out_dir: str | Path,
+    *,
+    target: str = "coreml",
+    token_lengths: Sequence[int] = DEFAULT_TOKEN_LENGTHS,
+    precisions: Sequence[str] = PRECISIONS,
+) -> ExportManifest:
+    """Export ``module`` to ``out_dir/<target>`` for each shape and precision."""
+    lengths, precision_list = _validate_options(target, token_lengths, precisions)
+    ct = _import_coremltools()
+
+    root = Path(out_dir) / target
+    root.mkdir(parents=True, exist_ok=True)
+    module = module.eval()
+    entries: list[dict[str, Any]] = []
+    for token_length in lengths:
+        specs = module.input_specs(token_length)
+        example = generate_inputs(specs, seed=EXPORT_SEED + token_length)
+        arguments = tuple(example[spec.name] for spec in specs)
+        with torch.no_grad():
+            reference = module(*arguments)
+        output_shape = [int(dim) for dim in reference.shape]
+        for precision in precision_list:
+            relative = Path(precision) / f"tokens-{token_length}.mlpackage"
+            model_path = root / relative
+            model_path.parent.mkdir(parents=True, exist_ok=True)
+            if model_path.is_dir():
+                shutil.rmtree(model_path)
+            elif model_path.exists():
+                model_path.unlink()
+            with _trace_compat():
+                traced = torch.jit.trace(module, arguments, strict=False)  # type: ignore[no-untyped-call]
+            ct_inputs = [
+                ct.TensorType(
+                    name=spec.name,
+                    shape=tuple(spec.shape),
+                    dtype=np.int32 if spec.dtype == "int32" else np.float32,
+                )
+                for spec in specs
+            ]
+            compute_precision = (
+                ct.precision.FLOAT32 if precision == "fp32" else ct.precision.FLOAT16
+            )
+            mlmodel = ct.convert(
+                traced,
+                inputs=ct_inputs,
+                outputs=[ct.TensorType(name="waveform", dtype=np.float32)],
+                convert_to="mlprogram",
+                compute_precision=compute_precision,
+                minimum_deployment_target=ct.target.macOS15,
+                compute_units=ct.ComputeUnit.CPU_ONLY,
+            )
+            mlmodel.save(str(model_path))
+            entries.append(
+                {
+                    "precision": precision,
+                    "token_length": token_length,
+                    "path": relative.as_posix(),
+                    "inputs": [spec.to_dict() for spec in specs],
+                    "output_shape": output_shape,
+                }
+            )
+    payload = {
+        "format_version": FORMAT_VERSION,
+        "target": target,
+        "token_lengths": list(lengths),
+        "precisions": list(precision_list),
+        "models": entries,
+    }
+    path = manifest_path(out_dir, target)
+    path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    return ExportManifest(
+        target=target,
+        token_lengths=lengths,
+        precisions=precision_list,
+        manifest_path=path,
+        models=tuple(entries),
+    )
+
+
+def check_vocoder(
+    module: ExportableVocoder,
+    out_dir: str | Path,
+    *,
+    target: str = "coreml",
+    token_lengths: Sequence[int] | None = None,
+    precisions: Sequence[str] | None = None,
+) -> list[CheckResult]:
+    """Compare PyTorch and exported outputs on identical inputs."""
+    if target != "coreml":
+        raise ValueError(f"checking is not built yet for {target!r}")
+    ct = _import_coremltools()
+    manifest = load_manifest(out_dir, target)
+    root = Path(out_dir) / target
+    module = module.eval()
+    entries = [entry for entry in manifest.get("models", []) if isinstance(entry, dict)]
+    if token_lengths is not None:
+        allowed_lengths = {int(length) for length in token_lengths}
+        entries = [entry for entry in entries if int(entry["token_length"]) in allowed_lengths]
+    if precisions is not None:
+        allowed_precisions = {str(precision) for precision in precisions}
+        entries = [entry for entry in entries if str(entry["precision"]) in allowed_precisions]
+    if not entries:
+        raise ValueError("no matching exported models to check")
+    results: list[CheckResult] = []
+    for entry in entries:
+        specs = [InputSpec.from_dict(item) for item in entry["inputs"]]
+        token_length = int(entry["token_length"])
+        inputs = generate_inputs(specs, seed=CHECK_SEED + token_length)
+        arguments = tuple(inputs[spec.name] for spec in specs)
+        with torch.no_grad():
+            reference = module(*arguments).detach().cpu().numpy().astype(np.float32)
+        model_path = root / str(entry["path"])
+        if not model_path.exists():
+            raise FileNotFoundError(f"exported model is missing: {model_path}")
+        model = ct.models.MLModel(str(model_path), compute_units=ct.ComputeUnit.CPU_ONLY)
+        feed: dict[str, np.ndarray[Any, Any]] = {}
+        for spec in specs:
+            array = inputs[spec.name].cpu().numpy()
+            if spec.dtype == "int32":
+                feed[spec.name] = array.astype(np.int32)
+            else:
+                feed[spec.name] = array.astype(np.float32)
+        prediction = model.predict(feed)
+        output = np.asarray(prediction["waveform"], dtype=np.float32)
+        distance = spectral_distance_db(reference, output)
+        results.append(
+            CheckResult(
+                precision=str(entry["precision"]),
+                token_length=token_length,
+                spectral_distance_db=distance,
+                threshold_db=SPECTRAL_DISTANCE_THRESHOLD_DB,
+                passed=distance <= SPECTRAL_DISTANCE_THRESHOLD_DB,
+            )
+        )
+    return results
+
+
+def format_check_results(results: Sequence[CheckResult]) -> str:
+    """Human-readable spectral check table with an overall PASS/FAIL line."""
+    lines = [
+        f"{result.precision} tokens={result.token_length} "
+        f"spectral_distance_db={result.spectral_distance_db:.2f} "
+        f"{'PASS' if result.passed else 'FAIL'} "
+        f"(threshold {result.threshold_db:.1f} dB)"
+        for result in results
+    ]
+    lines.append("CHECK OK" if all(result.passed for result in results) else "CHECK FAIL")
+    return "\n".join(lines)

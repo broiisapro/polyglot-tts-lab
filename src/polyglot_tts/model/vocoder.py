@@ -1,0 +1,340 @@
+"""S3Gen vocoder export adapter.
+
+The upstream S3Gen inference is stochastic (the CFM samples noise and HiFiGAN
+samples phases and noise) and its HiFiGAN STFT/ISTFT uses complex ops that the
+Core ML frontend does not convert. `S3GenExportVocoder` wraps the upstream
+flow and mel2wav modules with the same math, but takes the noise tensors as
+explicit inputs and implements STFT/ISTFT with real matmul and convolution ops
+that Core ML supports. Conditioning for one preset voice is stored as buffers
+so each exported model only takes speech tokens and noise.
+"""
+
+from __future__ import annotations
+
+import math
+from typing import TYPE_CHECKING, Any, cast
+
+import torch
+import torch.nn.functional as F
+
+from polyglot_tts.model.export import ExportableVocoder, InputSpec
+
+if TYPE_CHECKING:
+    from polyglot_tts.config import ModelConfig
+
+STFT_BINS_DIVISOR = 2
+INVERSE_NORM_EPS = 1e-8
+MIN_MEL_LENGTH = 1
+
+
+def _stft_buffers(n_fft: int, window: torch.Tensor) -> dict[str, torch.Tensor]:
+    """Precomputed real DFT/IDFT bases and overlap-add convolution weights."""
+    bins = n_fft // STFT_BINS_DIVISOR + 1
+    samples = torch.arange(n_fft, dtype=torch.float64)
+    freqs = torch.arange(bins, dtype=torch.float64)
+    angles = 2.0 * math.pi * freqs[:, None] * samples[None, :] / n_fft  # (bins, n_fft)
+    dft_cos = torch.cos(angles).float().T.contiguous()  # (n_fft, bins)
+    dft_sin = (-torch.sin(angles)).float().T.contiguous()
+    istft_re = torch.zeros(bins, n_fft, dtype=torch.float32)
+    istft_im = torch.zeros(bins, n_fft, dtype=torch.float32)
+    istft_re[0] = 1.0 / n_fft
+    istft_re[-1] = torch.cos(math.pi * samples).float() / n_fft
+    for index in range(1, bins - 1):
+        istft_re[index] = (2.0 * torch.cos(angles[index]).float()) / n_fft
+        istft_im[index] = (-2.0 * torch.sin(angles[index]).float()) / n_fft
+    identity = torch.eye(n_fft, dtype=torch.float32)
+    return {
+        "_window": window.float().reshape(n_fft).contiguous(),
+        "_window_sq": window.float().pow(2).reshape(n_fft).contiguous(),
+        "_dft_cos": dft_cos,
+        "_dft_sin": dft_sin,
+        "_istft_re": istft_re,
+        "_istft_im": istft_im,
+        "_stft_conv_weight": identity.reshape(n_fft, 1, n_fft).contiguous(),
+        "_overlap_weight": identity.reshape(n_fft, 1, n_fft).contiguous(),
+    }
+
+
+class S3GenExportVocoder(ExportableVocoder):
+    """Exportable S3Gen flow + HiFiGAN with explicit noise inputs.
+
+    Inputs, in order: ``speech_tokens`` (1, T), ``flow_noise``
+    (1, mel_channels, 2 * (prompt_tokens + T)), ``phase`` (1, harmonics, 1)
+    and ``sine_noise`` (1, harmonics, waveform_samples).
+    """
+
+    prompt_token: torch.Tensor
+    prompt_token_len: torch.Tensor
+    prompt_feat: torch.Tensor
+    embedding: torch.Tensor
+    trim_fade: torch.Tensor
+    _window: torch.Tensor
+    _window_sq: torch.Tensor
+    _dft_cos: torch.Tensor
+    _dft_sin: torch.Tensor
+    _istft_re: torch.Tensor
+    _istft_im: torch.Tensor
+    _stft_conv_weight: torch.Tensor
+    _overlap_weight: torch.Tensor
+    _harmonic_scales: torch.Tensor
+
+    def __init__(
+        self,
+        flow: Any,
+        mel2wav: Any,
+        trim_fade: torch.Tensor,
+        ref_dict: dict[str, Any],
+    ) -> None:
+        super().__init__()
+        required = ("prompt_token", "prompt_token_len", "prompt_feat", "embedding")
+        missing = [key for key in required if key not in ref_dict]
+        if missing:
+            raise ValueError(f"ref_dict is missing {missing}")
+        self.flow = flow.eval()
+        self.mel2wav = mel2wav.eval()
+
+        prompt_token = torch.as_tensor(ref_dict["prompt_token"]).to(dtype=torch.long)
+        if prompt_token.ndim != 2 or int(prompt_token.shape[0]) != 1:
+            raise ValueError("prompt_token must have shape (1, prompt_tokens)")
+        prompt_token_len = (
+            torch.as_tensor(ref_dict["prompt_token_len"]).to(dtype=torch.long).reshape(-1)
+        )
+        if prompt_token_len.numel() != 1:
+            raise ValueError("prompt_token_len must hold one value")
+        if int(prompt_token_len[0]) != int(prompt_token.shape[1]):
+            raise ValueError(
+                "prompt_token_len does not match the prompt_token length: "
+                f"{int(prompt_token_len[0])} vs {int(prompt_token.shape[1])}"
+            )
+        prompt_feat = torch.as_tensor(ref_dict["prompt_feat"]).to(dtype=torch.float32)
+        if prompt_feat.ndim != 3 or int(prompt_feat.shape[0]) != 1:
+            raise ValueError("prompt_feat must have shape (1, frames, mel_channels)")
+        embedding = torch.as_tensor(ref_dict["embedding"]).to(dtype=torch.float32)
+        embedding = embedding.reshape(1, -1)
+
+        self.register_buffer("prompt_token", prompt_token)
+        self.register_buffer("prompt_token_len", prompt_token_len)
+        self.register_buffer("prompt_feat", prompt_feat)
+        self.register_buffer("embedding", embedding)
+        self.register_buffer(
+            "trim_fade", torch.as_tensor(trim_fade).to(dtype=torch.float32).reshape(-1)
+        )
+
+        istft_params = dict(mel2wav.istft_params)
+        self._n_fft = int(istft_params["n_fft"])
+        self._hop_len = int(istft_params["hop_len"])
+        if self._n_fft % 2 != 0 or self._hop_len < 1:
+            raise ValueError(f"unsupported STFT parameters: {istft_params}")
+        self._pad = self._n_fft // 2
+        self._bins = self._n_fft // 2 + 1
+        window = getattr(mel2wav, "stft_window", None)
+        if window is None:
+            window = torch.hann_window(self._n_fft)
+        for name, value in _stft_buffers(self._n_fft, torch.as_tensor(window)).items():
+            self.register_buffer(name, value)
+
+        sine_gen = mel2wav.m_source.l_sin_gen
+        harmonic_count = int(sine_gen.harmonic_num) + 1
+        scales = (torch.arange(harmonic_count, dtype=torch.float32) + 1.0) / float(
+            sine_gen.sampling_rate
+        )
+        self.register_buffer("_harmonic_scales", scales.reshape(1, harmonic_count, 1).contiguous())
+
+    def input_specs(self, token_length: int) -> tuple[InputSpec, ...]:
+        if token_length < MIN_MEL_LENGTH:
+            raise ValueError("token_length must be positive")
+        prompt_tokens = int(self.prompt_token.shape[1])
+        prompt_frames = int(self.prompt_feat.shape[1])
+        mel_channels = int(self.flow.output_size)
+        h_len = int(self.flow.token_mel_ratio) * (prompt_tokens + token_length)
+        mel_frames = h_len - prompt_frames
+        if mel_frames < MIN_MEL_LENGTH:
+            raise ValueError(
+                f"token_length {token_length} leaves no mel frames after the {prompt_frames} "
+                "prompt frames"
+            )
+        upsample = int(self.mel2wav.f0_upsamp.scale_factor)
+        samples = mel_frames * upsample
+        harmonics = int(self._harmonic_scales.shape[1])
+        return (
+            InputSpec("speech_tokens", "int32", "tokens", (1, token_length)),
+            InputSpec("flow_noise", "float32", "normal", (1, mel_channels, h_len)),
+            InputSpec("phase", "float32", "uniform", (1, harmonics, 1)),
+            InputSpec("sine_noise", "float32", "normal", (1, harmonics, samples)),
+        )
+
+    def forward(
+        self,
+        speech_tokens: torch.Tensor,
+        flow_noise: torch.Tensor,
+        phase: torch.Tensor,
+        sine_noise: torch.Tensor,
+    ) -> torch.Tensor:
+        mels = self._flow_mels(speech_tokens, flow_noise)
+        source = self._source(mels, phase, sine_noise)
+        waveform = self._decode(mels, source)
+        trim = int(self.trim_fade.numel())
+        if trim > 0:
+            count = min(trim, int(waveform.shape[-1]))
+            waveform = torch.cat(
+                [waveform[:, :count] * self.trim_fade[:count], waveform[:, count:]], dim=-1
+            )
+        return waveform
+
+    def _flow_mels(self, speech_tokens: torch.Tensor, flow_noise: torch.Tensor) -> torch.Tensor:
+        flow = self.flow
+        device = speech_tokens.device
+        dtype = flow_noise.dtype
+        embedding = F.normalize(self.embedding.to(device=device, dtype=dtype), dim=1)
+        embedding = flow.spk_embed_affine_layer(embedding)
+        token = torch.cat(
+            [
+                self.prompt_token.to(device=device),
+                speech_tokens.to(device=device, dtype=torch.long),
+            ],
+            dim=1,
+        )
+        token_count = int(speech_tokens.shape[1])
+        prompt_tokens = int(self.prompt_token.shape[1])
+        prompt_frames = int(self.prompt_feat.shape[1])
+        total = prompt_tokens + token_count
+        token_len = self.prompt_token_len.to(device=device) + token_count
+        positions = torch.arange(total, device=device)
+        token_mask = (positions.unsqueeze(0) < token_len.unsqueeze(1)).unsqueeze(-1).to(dtype)
+        token_emb = flow.input_embedding(token) * token_mask
+        h, h_masks = flow.encoder(token_emb, token_len)
+        h_lengths = h_masks.sum(dim=-1).squeeze(-1)
+        h = flow.encoder_proj(h)
+        h_len = int(flow.token_mel_ratio) * total
+        mel_len1 = prompt_frames
+        prompt_feat = self.prompt_feat.to(device=device, dtype=h.dtype)
+        conditions = prompt_feat.transpose(1, 2)
+        if h_len > mel_len1:
+            zeros = torch.zeros(
+                1,
+                int(conditions.shape[1]),
+                h_len - mel_len1,
+                dtype=h.dtype,
+                device=device,
+            )
+            conditions = torch.cat([conditions, zeros], dim=2)
+        else:
+            conditions = conditions[:, :, :h_len]
+        h_positions = torch.arange(h_len, device=device)
+        mask = (h_positions.unsqueeze(0) < h_lengths.unsqueeze(1)).unsqueeze(1).to(h.dtype)
+        mu = h.transpose(1, 2).contiguous()
+        x = flow_noise.to(device=device, dtype=mu.dtype)
+        t_span = torch.linspace(0.0, 1.0, 11, dtype=mu.dtype, device=device)
+        t_span = 1.0 - torch.cos(t_span * 0.5 * math.pi)
+        cfg_rate = float(flow.decoder.inference_cfg_rate)
+        for step in range(10):
+            t = t_span[step]
+            r = t_span[step + 1]
+            x_in = torch.cat([x, x], dim=0)
+            mu_in = torch.cat([mu, torch.zeros_like(mu)], dim=0)
+            mask_in = torch.cat([mask, mask], dim=0)
+            spks_in = torch.cat([embedding, torch.zeros_like(embedding)], dim=0)
+            cond_in = torch.cat([conditions, torch.zeros_like(conditions)], dim=0)
+            t_in = t.reshape(1).expand(2)
+            dxdt = flow.decoder.estimator.forward(
+                x=x_in,
+                mask=mask_in,
+                mu=mu_in,
+                t=t_in,
+                spks=spks_in,
+                cond=cond_in,
+                r=None,
+            )
+            dxdt_cond, dxdt_uncond = torch.split(dxdt, [1, 1], dim=0)
+            dxdt = (1.0 + cfg_rate) * dxdt_cond - cfg_rate * dxdt_uncond
+            x = x + (r - t) * dxdt
+        return x[:, :, mel_len1:]
+
+    def _source(
+        self, speech_feat: torch.Tensor, phase: torch.Tensor, sine_noise: torch.Tensor
+    ) -> torch.Tensor:
+        mel2wav = self.mel2wav
+        f0 = mel2wav.f0_predictor(speech_feat)
+        f0_upsampled = mel2wav.f0_upsamp(f0[:, None]).transpose(1, 2)
+        f0_signal = f0_upsampled.transpose(1, 2)
+        sine_gen = mel2wav.m_source.l_sin_gen
+        harmonic_scales = self._harmonic_scales.to(device=f0_signal.device, dtype=f0_signal.dtype)
+        cumulative = torch.cumsum(f0_signal * harmonic_scales, dim=-1)
+        theta = 2.0 * math.pi * (cumulative - torch.floor(cumulative))
+        phase_vec = torch.cat([torch.zeros_like(phase[:, :1, :]), phase[:, 1:, :]], dim=1)
+        sine_waves = float(sine_gen.sine_amp) * torch.sin(theta + phase_vec)
+        uv = (f0_signal > float(sine_gen.voiced_threshold)).to(f0_signal.dtype)
+        noise_amp = uv * float(sine_gen.noise_std) + (1.0 - uv) * (float(sine_gen.sine_amp) / 3.0)
+        sine_waves = sine_waves * uv + noise_amp * sine_noise
+        linear = mel2wav.m_source.l_linear(sine_waves.transpose(1, 2))
+        merged = mel2wav.m_source.l_tanh(linear)
+        return cast(torch.Tensor, merged.transpose(1, 2))
+
+    def _decode(self, speech_feat: torch.Tensor, source: torch.Tensor) -> torch.Tensor:
+        mel2wav = self.mel2wav
+        source_real, source_imag = self._stft(source.squeeze(1))
+        source_stft = torch.cat([source_real, source_imag], dim=1)
+        x = mel2wav.conv_pre(speech_feat)
+        for index in range(mel2wav.num_upsamples):
+            x = F.leaky_relu(x, mel2wav.lrelu_slope)
+            x = mel2wav.ups[index](x)
+            if index == mel2wav.num_upsamples - 1:
+                x = mel2wav.reflection_pad(x)
+            side = mel2wav.source_downs[index](source_stft)
+            side = mel2wav.source_resblocks[index](side)
+            x = x + side
+            combined: torch.Tensor | None = None
+            for kernel_index in range(mel2wav.num_kernels):
+                block = mel2wav.resblocks[index * mel2wav.num_kernels + kernel_index](x)
+                combined = block if combined is None else combined + block
+            if combined is None:
+                raise ValueError("HiFiGAN has no residual blocks")
+            x = combined / mel2wav.num_kernels
+        x = F.leaky_relu(x)
+        x = mel2wav.conv_post(x)
+        magnitude = torch.exp(x[:, : self._bins, :])
+        phase = torch.sin(x[:, self._bins :, :])
+        return self._istft(magnitude, phase)
+
+    def _stft(self, signal: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        left = signal[:, 1 : self._pad + 1].flip(-1)
+        right = signal[:, -self._pad - 1 : -1].flip(-1)
+        padded = torch.cat([left, signal, right], dim=-1)
+        frames = F.conv1d(padded.unsqueeze(1), self._stft_conv_weight, stride=self._hop_len)
+        windowed = frames * self._window.view(1, self._n_fft, 1)
+        frames_t = windowed.transpose(1, 2)
+        real = torch.matmul(frames_t, self._dft_cos).transpose(1, 2)
+        imag = torch.matmul(frames_t, self._dft_sin).transpose(1, 2)
+        return real, imag
+
+    def _istft(self, magnitude: torch.Tensor, phase: torch.Tensor) -> torch.Tensor:
+        magnitude = torch.clamp(magnitude, max=100.0)
+        real = magnitude * torch.cos(phase)
+        imag = magnitude * torch.sin(phase)
+        frames_count = int(real.shape[2])
+        frames_t = torch.matmul(real.permute(0, 2, 1), self._istft_re) + torch.matmul(
+            imag.permute(0, 2, 1), self._istft_im
+        )
+        frames = frames_t.transpose(1, 2) * self._window.view(1, self._n_fft, 1)
+        overlap = F.conv_transpose1d(frames, self._overlap_weight, stride=self._hop_len)
+        window_sq = self._window_sq.view(1, self._n_fft, 1).expand(1, self._n_fft, frames_count)
+        envelope = F.conv_transpose1d(window_sq, self._overlap_weight, stride=self._hop_len)
+        length = (frames_count - 1) * self._hop_len
+        start = self._pad
+        return overlap[:, 0, start : start + length] / torch.clamp(
+            envelope[:, 0, start : start + length], min=INVERSE_NORM_EPS
+        )
+
+
+def load_s3gen_export_vocoder(config: ModelConfig) -> S3GenExportVocoder:
+    """Load the pinned S3Gen weights on CPU and wrap them for export."""
+    from polyglot_tts.model.loader import load_chatterbox
+
+    bundle = load_chatterbox(config, device="cpu")
+    s3gen = bundle.s3gen
+    return S3GenExportVocoder(
+        flow=s3gen.flow,
+        mel2wav=s3gen.mel2wav,
+        trim_fade=s3gen.trim_fade,
+        ref_dict=bundle.conds.gen,
+    )

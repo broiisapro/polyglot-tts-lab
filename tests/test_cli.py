@@ -347,7 +347,6 @@ def test_dialogue_passes_options_through(monkeypatch: pytest.MonkeyPatch) -> Non
         "script": Path("s.yaml"),
         "out": Path("/tmp/dialogue"),
         "engine": "chatterbox",
-        "voices_registry": None,
         "gap_ms": 300,
     }
     result = runner.invoke(
@@ -360,8 +359,6 @@ def test_dialogue_passes_options_through(monkeypatch: pytest.MonkeyPatch) -> Non
             "/tmp/dialogue",
             "--engine",
             "fake",
-            "--voices-registry",
-            "voices.yaml",
             "--gap-ms",
             "150",
         ],
@@ -371,10 +368,9 @@ def test_dialogue_passes_options_through(monkeypatch: pytest.MonkeyPatch) -> Non
         "script": Path("s.yaml"),
         "out": Path("/tmp/dialogue"),
         "engine": "fake",
-        "voices_registry": Path("voices.yaml"),
         "gap_ms": 150,
     }
     help_result = runner.invoke(app, ["dialogue", "--help"])
     assert help_result.exit_code == 0
-    for option in ("--script", "--out", "--engine", "--voices-registry", "--gap-ms"):
+    for option in ("--script", "--out", "--engine", "--gap-ms"):
         assert option in _plain(help_result.output)

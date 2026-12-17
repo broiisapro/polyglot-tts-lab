@@ -172,9 +172,6 @@ def dialogue(
     engine: str = typer.Option(
         "chatterbox", "--engine", help="Inference engine: chatterbox or fake."
     ),
-    voices_registry: Path | None = typer.Option(
-        None, "--voices-registry", help="Optional preset voice registry YAML."
-    ),
     gap_ms: int = typer.Option(300, "--gap-ms", help="Silence between turns, in milliseconds."),
 ) -> None:
     """Render a two-voice dialogue from a YAML script."""
@@ -182,6 +179,5 @@ def dialogue(
         script=script,
         out=out,
         engine=engine,
-        voices_registry=voices_registry,
         gap_ms=gap_ms,
     )

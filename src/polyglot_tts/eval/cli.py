@@ -756,15 +756,20 @@ def run_report(
             else:
                 typer.echo(f"REPORT STALE: {path} differs from the committed results", err=True)
                 stale = True
-            if readme is not None:
-                if not readme.is_file():
-                    typer.echo(f"error: no README at {readme}", err=True)
+            readme_path = readme
+            if readme_path is None:
+                sibling = results.parent / "README.md"
+                if sibling.is_file():
+                    readme_path = sibling
+            if readme_path is not None:
+                if not readme_path.is_file():
+                    typer.echo(f"error: no README at {readme_path}", err=True)
                     return 1
-                if check_readme(results, readme):
+                if check_readme(results, readme_path):
                     typer.echo("README UP TO DATE")
                 else:
                     typer.echo(
-                        f"README STALE: {readme} differs from the committed results",
+                        f"README STALE: {readme_path} differs from the committed results",
                         err=True,
                     )
                     stale = True

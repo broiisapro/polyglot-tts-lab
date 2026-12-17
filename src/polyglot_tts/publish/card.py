@@ -43,6 +43,10 @@ def _cer_change(base: float, ft: float) -> float | None:
     return (ft - base) / base
 
 
+def _mean(values: list[float]) -> float | None:
+    return sum(values) / len(values) if values else None
+
+
 def eval_table(summaries: Mapping[str, EvalSummary]) -> list[str]:
     """The evaluation markdown table, matching ``results/REPORT.md``."""
     lines = [
@@ -53,9 +57,12 @@ def eval_table(summaries: Mapping[str, EvalSummary]) -> list[str]:
     gt_values: list[float] = []
     base_values: list[float] = []
     ft_values: list[float] = []
-    sim_wavlm: list[float] = []
-    sim_ecapa: list[float] = []
-    utmos: list[float] = []
+    base_wavlm: list[float] = []
+    ft_wavlm: list[float] = []
+    base_ecapa: list[float] = []
+    ft_ecapa: list[float] = []
+    base_utmos: list[float] = []
+    ft_utmos: list[float] = []
     for lang in ordered_languages(list(summaries)):
         summary = summaries[lang]
         gt = summary.systems["gt"]
@@ -65,15 +72,18 @@ def eval_table(summaries: Mapping[str, EvalSummary]) -> list[str]:
         flags: list[str] = []
         if ft.cer < gt.cer:
             flags.append(SUSPICIOUS)
-        for value in (base.sim_wavlm, ft.sim_wavlm):
-            if value is not None:
-                sim_wavlm.append(value)
-        for value in (base.sim_ecapa, ft.sim_ecapa):
-            if value is not None:
-                sim_ecapa.append(value)
-        for value in (base.utmos, ft.utmos):
-            if value is not None:
-                utmos.append(value)
+        if base.sim_wavlm is not None:
+            base_wavlm.append(base.sim_wavlm)
+        if ft.sim_wavlm is not None:
+            ft_wavlm.append(ft.sim_wavlm)
+        if base.sim_ecapa is not None:
+            base_ecapa.append(base.sim_ecapa)
+        if ft.sim_ecapa is not None:
+            ft_ecapa.append(ft.sim_ecapa)
+        if base.utmos is not None:
+            base_utmos.append(base.utmos)
+        if ft.utmos is not None:
+            ft_utmos.append(ft.utmos)
         gt_values.append(gt.cer)
         base_values.append(base.cer)
         ft_values.append(ft.cer)
@@ -105,9 +115,9 @@ def eval_table(summaries: Mapping[str, EvalSummary]) -> list[str]:
             base=_fmt(mean_base),
             ft=_fmt(mean_ft),
             change="n/a" if mean_change is None else f"{mean_change * 100:+.1f}%",
-            wavlm=_fmt(sum(sim_wavlm) / len(sim_wavlm), 3) if sim_wavlm else "n/a",
-            ecapa=_fmt(sum(sim_ecapa) / len(sim_ecapa), 3) if sim_ecapa else "n/a",
-            utmos=_fmt(sum(utmos) / len(utmos), 2) if utmos else "n/a",
+            wavlm=_pair(_mean(base_wavlm), _mean(ft_wavlm)),
+            ecapa=_pair(_mean(base_ecapa), _mean(ft_ecapa)),
+            utmos=_pair(_mean(base_utmos), _mean(ft_utmos), digits=2),
         )
     )
     return lines

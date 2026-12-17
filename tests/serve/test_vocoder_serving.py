@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import gc
 import logging
 from pathlib import Path
 from types import SimpleNamespace
@@ -140,25 +141,29 @@ def test_exported_vocoder_serves_stream_and_offline(
         token_lengths=tuple(range(1, 13)),
         precisions=("fp32",),
     )
+    # Finish all torch-reference synthesis before loading the Core ML/ONNX
+    # runtime to keep the two runtimes' memory footprints separated.
     torch_synth = make_synth(tmp_path / "torch", module)
-    exported_synth = make_synth(tmp_path / "exported", module)
-
-    assert attach_exported_vocoder(exported_synth, target, export_dir=export_dir) == target
-    assert isinstance(exported_synth.s3gen, ExportedVocoderBackend)
-
     request = SynthRequest(text="hello world", language="pa", system="base", seed=11)
     with caplog.at_level(logging.WARNING, logger="polyglot_tts.model.vocoder"):
         torch_chunks = list(torch_synth.stream(request, first_chunk_tokens=5, chunk_tokens=5))
+        torch_offline = torch_synth.synthesize(request)
+    del torch_synth
+    gc.collect()
+
+    exported_synth = make_synth(tmp_path / "exported", module)
+    assert attach_exported_vocoder(exported_synth, target, export_dir=export_dir) == target
+    assert isinstance(exported_synth.s3gen, ExportedVocoderBackend)
+
+    with caplog.at_level(logging.WARNING, logger="polyglot_tts.model.vocoder"):
         exported_chunks = list(exported_synth.stream(request, first_chunk_tokens=5, chunk_tokens=5))
+        exported_offline = exported_synth.synthesize(request)
     assert len(exported_chunks) == len(torch_chunks)
     assert [len(chunk) for chunk in exported_chunks] == [len(chunk) for chunk in torch_chunks]
     streamed_distance = spectral_distance_db(
         np.concatenate(torch_chunks), np.concatenate(exported_chunks)
     )
     assert streamed_distance <= -40.0
-
-    torch_offline = torch_synth.synthesize(request)
-    exported_offline = exported_synth.synthesize(request)
     assert len(exported_offline.audio.samples) == len(torch_offline.audio.samples)
     offline_distance = spectral_distance_db(
         torch_offline.audio.samples, exported_offline.audio.samples

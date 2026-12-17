@@ -210,7 +210,7 @@
       {% for series in scaling_chart.series %}
       <polyline points="{{ series.polyline }}" fill="none" stroke="{{ series.color }}" stroke-width="2"></polyline>
       {% for point in series.points %}
-      <circle cx="{{ point.x }}" cy="{{ point.y }}" r="3.5" fill="{{ series.color }}"><title>{{ series.lang }} {{ point.hours }} h: {{ point.cer }}</title></circle>
+      <circle cx="{{ point.x }}" cy="{{ point.y }}" r="3.5" fill="{{ series.color }}" data-source="{{ point.source }}"><title>{{ series.lang }} {{ point.hours }} h: {{ point.cer }} ({{ point.source }})</title></circle>
       {% endfor %}
       {% endfor %}
       {% for series in scaling_chart.series %}

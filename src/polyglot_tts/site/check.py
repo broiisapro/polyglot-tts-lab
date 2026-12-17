@@ -23,6 +23,14 @@ AUDIO_REFERENCE_RE = re.compile(r"^audio/(?P<lang>[^/]+)/(?P<system>[^/]+)/(?P<n
 SKIPPED_PREFIXES = ("http://", "https://", "//", "#", "mailto:", "tel:", "data:")
 EMPTY_PAGE_RE = re.compile(r'<meta\s+name="ptl-empty"\s+content="true"\s*/?>', re.IGNORECASE)
 NO_AUDIO_PAGE_RE = re.compile(r'<meta\s+name="ptl-no-audio"\s+content="true"\s*/?>', re.IGNORECASE)
+SECTION_RE = re.compile(
+    r'<section\b[^>]*\bid="(?P<id>[^"]+)"[^>]*>(?P<body>.*?)</section>',
+    re.DOTALL | re.IGNORECASE,
+)
+DIALOGUE_REFERENCE_RE = re.compile(r'src="(audio/dialogue/[^"]+\.mp3)"')
+CIRCLE_RE = re.compile(r"<circle\b[^>]*>", re.IGNORECASE)
+DATA_SOURCE_RE = re.compile(r'\bdata-source="([^"]*)"')
+SCALING_SOURCE_RE = re.compile(r"^(?:eval/[a-z]{2}\.json|scaling/[a-z]{2}-[0-9.]+h\.json)$")
 
 
 @dataclass(frozen=True)
@@ -70,8 +78,66 @@ def check_site(out: str | Path = DEFAULT_DIST_DIR) -> CheckResult:
             per_system[match["system"]] = per_system.get(match["system"], 0) + 1
     if EXTERNAL_ASSET_RE.search(html):
         problems.append("the page loads a script or stylesheet from an external host")
+    _check_optional_sections(html, out, problems)
     grid = _grid_size(dimensions, problems, empty=empty_page)
     return CheckResult(ok=not problems, grid=grid, problems=problems)
+
+
+def _check_optional_sections(html: str, out: Path, problems: list[str]) -> None:
+    """Validate the optional Phase 2 and 3 sections when they are present."""
+    sections = {match.group("id"): match.group("body") for match in SECTION_RE.finditer(html)}
+    for section_id, label in (("codeswitch", "code-switch"), ("watermark", "watermark")):
+        body = sections.get(section_id)
+        if body is None:
+            continue
+        tbody = re.search(r"<tbody\b[^>]*>(.*?)</tbody>", body, re.DOTALL | re.IGNORECASE)
+        if tbody is None or not re.search(r"<tr\b", tbody.group(1), re.IGNORECASE):
+            problems.append(f"{label} table is empty")
+        elif "<td" not in tbody.group(1):
+            problems.append(f"{label} table is empty")
+
+    dialogue_dir = out / "audio" / "dialogue"
+    dialogue_files = (
+        sorted(candidate for candidate in dialogue_dir.glob("*.mp3") if candidate.is_file())
+        if dialogue_dir.is_dir()
+        else []
+    )
+    references = DIALOGUE_REFERENCE_RE.findall(html)
+    if "dialogue" in sections:
+        if not references:
+            problems.append("dialogue section references no clips")
+        if len(references) != len(dialogue_files):
+            problems.append(
+                f"dialogue clip references ({len(references)}) do not match files "
+                f"({len(dialogue_files)})"
+            )
+    elif dialogue_files:
+        problems.append(
+            f"dialogue files exist ({len(dialogue_files)}) but index.html has no dialogue section"
+        )
+    for path in dialogue_files:
+        size = path.stat().st_size
+        if size >= MAX_ASSET_BYTES:
+            problems.append(
+                f"oversized dialogue clip: audio/dialogue/{path.name} is {size} bytes "
+                f"(limit {MAX_ASSET_BYTES})"
+            )
+
+    scaling_body = sections.get("scaling")
+    if scaling_body is not None:
+        circles = CIRCLE_RE.findall(scaling_body)
+        if not circles:
+            problems.append("scaling chart has no points")
+        for index, circle in enumerate(circles, 1):
+            source = DATA_SOURCE_RE.search(circle)
+            if source is None or not source.group(1).strip():
+                problems.append(f"scaling point {index} does not cite its source file")
+            elif not SCALING_SOURCE_RE.match(source.group(1)):
+                problems.append(
+                    f"scaling point {index} has an invalid source citation: {source.group(1)!r}"
+                )
+        if "<polyline" not in scaling_body:
+            problems.append("scaling chart has no polyline")
 
 
 def _grid_size(

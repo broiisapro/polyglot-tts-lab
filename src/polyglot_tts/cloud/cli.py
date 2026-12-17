@@ -11,7 +11,6 @@ from typing import Any
 import typer
 
 from polyglot_tts.cloud.guard import (
-    DEFAULT_APPROVALS_PATH,
     DEFAULT_SPEND_LEDGER,
     SpendGuardError,
     compute_timeout_seconds,
@@ -119,7 +118,7 @@ def run_command(
     approvals: Path | None = typer.Option(
         None,
         "--approvals",
-        help="Approvals file (default .orchestration/lanes/APPROVALS.md).",
+        help="Approvals file override (default: path from PTL_APPROVALS_FILE).",
     ),
     throughput_config: Path = typer.Option(
         DEFAULT_THROUGHPUT_CONFIG,
@@ -157,7 +156,7 @@ def run_command(
         typer.echo(f"error: {error}", err=True)
         raise typer.Exit(code=USAGE_EXIT) from error
     row = plan.rows[0]
-    approvals_file = approvals if approvals is not None else DEFAULT_APPROVALS_PATH
+    approvals_file = approvals
     try:
         spent = ledger_spent(spend_ledger)
         budget = require_spend_approval(

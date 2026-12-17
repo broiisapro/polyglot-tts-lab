@@ -2,19 +2,21 @@
 
 Nothing may spend money unless the caller passed `--confirm-spend` and the
 approvals file contains an `APPROVED cloud-spend <max USD>` line whose budget
-covers the estimated cost. The approvals file defaults to
-`.orchestration/lanes/APPROVALS.md`.
+covers the estimated cost. The approvals file path is read from the
+`PTL_APPROVALS_FILE` environment variable; when the variable is unset or
+empty there is no approval.
 """
 
 from __future__ import annotations
 
 import json
 import math
+import os
 import re
 from pathlib import Path
 from typing import Any
 
-DEFAULT_APPROVALS_PATH = Path(".orchestration") / "lanes" / "APPROVALS.md"
+APPROVALS_ENV_VAR = "PTL_APPROVALS_FILE"
 DEFAULT_SPEND_LEDGER = Path("artifacts") / "cloud" / "spend_ledger.json"
 DEFAULT_MAX_TIMEOUT_S = 12 * 3600
 APPROVAL_PATTERN = re.compile(r"^APPROVED cloud-spend\s+(\d+(?:\.\d+)?)\s*$")
@@ -25,10 +27,16 @@ class SpendGuardError(ValueError):
     """Raised when a cloud run is not allowed to spend money."""
 
 
-def approved_budget(approvals_path: str | Path = DEFAULT_APPROVALS_PATH) -> float | None:
+def approvals_path_from_env() -> Path | None:
+    """The approvals file named by `PTL_APPROVALS_FILE`, or None when unset."""
+    value = os.environ.get(APPROVALS_ENV_VAR, "").strip()
+    return Path(value) if value else None
+
+
+def approved_budget(approvals_path: str | Path | None = None) -> float | None:
     """The largest approved `cloud-spend` budget in the approvals file, if any."""
-    path = Path(approvals_path)
-    if not path.is_file():
+    path = Path(approvals_path) if approvals_path is not None else approvals_path_from_env()
+    if path is None or not path.is_file():
         return None
     budgets: list[float] = []
     for line in path.read_text(encoding="utf-8").splitlines():
@@ -42,7 +50,7 @@ def require_spend_approval(
     cost_usd: float,
     *,
     confirm_spend: bool,
-    approvals_path: str | Path = DEFAULT_APPROVALS_PATH,
+    approvals_path: str | Path | None = None,
     spent_usd: float = 0.0,
 ) -> float:
     """Validate `--confirm-spend`, the approval line and cumulative spend."""
@@ -55,10 +63,15 @@ def require_spend_approval(
             f"refusing to spend {cost_usd:.2f} USD: pass --confirm-spend once the "
             "budget is approved"
         )
-    path = Path(approvals_path)
+    path = Path(approvals_path) if approvals_path is not None else approvals_path_from_env()
+    if path is None:
+        raise SpendGuardError(
+            f"refusing to spend {cost_usd:.2f} USD: set {APPROVALS_ENV_VAR} to the "
+            "approvals file containing `APPROVED cloud-spend <max USD>`"
+        )
     if not path.is_file():
         raise SpendGuardError(
-            f"refusing to spend {cost_usd:.2f} USD: no approvals file at {path}; "
+            f"refusing to spend {cost_usd:.2f} USD: approvals file not found at {path}; "
             "add `APPROVED cloud-spend <max USD>`"
         )
     budget = approved_budget(path)

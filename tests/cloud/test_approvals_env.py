@@ -44,7 +44,11 @@ def test_no_internal_approvals_path_in_cloud_code_or_docs() -> None:
         REPO_ROOT / "src" / "polyglot_tts" / "cloud" / "cli.py",
         REPO_ROOT / "docs" / "scaling.md",
     ]
-    forbidden = [".orchestration", "ORCH/lanes", "ORCH" + "/lanes", "APPROVALS.md"]
+    forbidden = [
+        "." + "orchestration",
+        "ORCH" + "/lanes",
+        "APPROVAL" + "S.md",
+    ]
     for path in files:
         text = path.read_text(encoding="utf-8")
         for needle in forbidden:
@@ -61,11 +65,10 @@ def test_cloud_run_reads_approvals_from_environment(
 ) -> None:
     # Reuse the CLI dry-run setup but leave --approvals out and point the env
     # variable at the approvals file instead.
-    from tests.cloud.test_cloud import copy_configs, throughput_file
-
     from typer.testing import CliRunner
 
     from polyglot_tts.cloud import cli as cloud_cli
+    from tests.cloud.test_cloud import copy_configs, throughput_file
 
     monkeypatch.chdir(tmp_path)
     copy_configs(tmp_path)

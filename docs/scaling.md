@@ -170,8 +170,10 @@ valid in the device policy through the cloud model config
 spend money unless **both** conditions hold:
 
 1. `--confirm-spend` is passed;
-2. the approvals file (pass `--approvals`) contains a line
-   `APPROVED cloud-spend <max USD>` whose amount covers **cumulative** spend:
+2. the approvals file named by the `PTL_APPROVALS_FILE` environment variable
+   (missing or empty variable means no approval; `--approvals` can override the
+   path) contains a line `APPROVED cloud-spend <max USD>` whose amount covers
+   **cumulative** spend:
    already-spent USD from the gitignored JSON spend ledger
    (`--spend-ledger`, default `artifacts/cloud/spend_ledger.json`) plus the
    estimated cost for this run must not exceed the approved maximum.

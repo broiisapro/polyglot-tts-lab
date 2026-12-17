@@ -170,6 +170,47 @@ def test_disclaimer_is_shown() -> None:
     assert any(space.DISCLAIMER in value for value in markdowns)
 
 
+@pytest.mark.parametrize(
+    ("text", "language", "voice"),
+    [
+        ("a" * 301, "pa", "default"),
+        ("", "pa", "default"),
+        ("   ", "pa", "default"),
+        ("hello", "en", "default"),
+        ("hello", "pa", "cloned-voice"),
+    ],
+)
+def test_invalid_requests_never_call_gpu_function(
+    monkeypatch, text: str, language: str, voice: str
+) -> None:
+    called: list[tuple[str, str, str]] = []
+
+    def fake_gpu(request_text: str, request_language: str, request_voice: str) -> str:
+        called.append((request_text, request_language, request_voice))
+        raise AssertionError("GPU function must not be called for invalid input")
+
+    monkeypatch.setattr(space, "synthesize_on_gpu", fake_gpu)
+    demo = space.build_demo()
+    callback = next(iter(demo.fns.values())).fn
+    with pytest.raises(gr.Error):
+        callback(text, language, voice)
+    assert called == []
+
+
+def test_synthesizer_is_not_built_inside_gpu_function(monkeypatch) -> None:
+    monkeypatch.setattr(space, "_REAL_BACKEND", None)
+    loads: list[int] = []
+
+    def fake_load() -> Any:
+        loads.append(1)
+        return FakeSynthesizer()
+
+    monkeypatch.setattr(space, "load_real_engine", fake_load)
+    with pytest.raises(RuntimeError, match="startup|built"):
+        space.synthesize_on_gpu("hello", "pa", "default")
+    assert loads == []
+
+
 def test_hub_adapter_sources_cover_all_languages(monkeypatch) -> None:
     monkeypatch.delenv("POLYGLOT_ADAPTERS_REPO", raising=False)
     monkeypatch.setenv("SPACE_ID", "alice/polyglot-tts-lab")

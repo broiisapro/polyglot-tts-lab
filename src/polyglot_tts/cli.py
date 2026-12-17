@@ -77,9 +77,23 @@ def say(
     out: Path = typer.Option(..., "--out", help="Output WAV path."),
     stream: bool = typer.Option(False, "--stream", help="Stream through the WebSocket endpoint."),
     url: str = typer.Option("ws://127.0.0.1:8000", "--url", help="Server base URL."),
+    adapter: str | None = typer.Option(
+        None,
+        "--adapter",
+        help="Adapter source (dir or hf://<user>/<repo>/<lang>[@<revision>]) to serve locally.",
+    ),
 ) -> None:
-    """Synthesise one sentence through a running server."""
-    serve_cli.say(text=text, lang=lang, voice=voice, system=system, out=out, stream=stream, url=url)
+    """Synthesise one sentence through a running server or a one-shot local server."""
+    serve_cli.say(
+        text=text,
+        lang=lang,
+        voice=voice,
+        system=system,
+        out=out,
+        stream=stream,
+        url=url,
+        adapter=adapter,
+    )
 
 
 @app.command()

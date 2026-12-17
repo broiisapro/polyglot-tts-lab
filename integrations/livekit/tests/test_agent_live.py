@@ -13,9 +13,11 @@ EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "agent.py"
 
 
 def load_agent_module():
-    spec = importlib.util.spec_from_file_location("polyglot_agent_example", EXAMPLE)
+    module_name = "polyglot_agent_example"
+    spec = importlib.util.spec_from_file_location(module_name, EXAMPLE)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = module
     spec.loader.exec_module(module)
     return module
 

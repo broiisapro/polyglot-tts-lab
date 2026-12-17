@@ -14,4 +14,6 @@
   `end_input()`, so audio starts while a reply is still being generated.
 - Minimal example agent (`examples/agent.py`): text-only mode without a
   LiveKit server and documented live mode with an STT/LLM provider plugin of
-  the user's choice.
+  the user's choice. Live mode uses a module-level entrypoint, reads provider
+  choices from `POLYGLOT_STT_PROVIDER` / `POLYGLOT_LLM_PROVIDER`, passes TTS
+  options via `POLYGLOT_TTS_*`, and runs LiveKit's CLI in `dev` mode.

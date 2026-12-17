@@ -125,13 +125,13 @@ def test_base_and_ft_share_text_voice_seed(tmp_path: Path) -> None:
         int(hashlib.sha256(items[0].utt_id.encode("utf-8")).hexdigest()[:8], 16) % 2**31
     )
     assert synthesizer.requests[0].seed == independently_computed
-    k1 = int(hashlib.sha256(f"{items[0].utt_id}:1".encode("utf-8")).hexdigest()[:8], 16) % 2**31
+    k1 = int(hashlib.sha256(f"{items[0].utt_id}:1".encode()).hexdigest()[:8], 16) % 2**31
     assert synthesizer.requests[2].seed == k1
 
     for path in written:
         assert path.exists()
-    names = {path.name for path in written}
-    assert len(names) == 6 * len(items)
+    paths = {(path.parent.name, path.name) for path in written}
+    assert len(paths) == 6 * len(items)
     assert audio_path(tmp_path, "pa", "base", items[0].utt_id).exists()
     assert audio_path(tmp_path, "pa", "base", items[0].utt_id, 1).exists()
     assert audio_path(tmp_path, "pa", "base", items[0].utt_id, 1) != audio_path(
@@ -145,9 +145,7 @@ def test_seed_for_utt_k_keeps_k0_and_hashes_other_seeds() -> None:
     assert seed_for_utt(utt) == legacy
     assert seed_for_utt_k(utt, 0) == legacy
     for k in (1, 2, 3):
-        expected = (
-            int(hashlib.sha256(f"{utt}:{k}".encode("utf-8")).hexdigest()[:8], 16) % 2**31
-        )
+        expected = int(hashlib.sha256(f"{utt}:{k}".encode()).hexdigest()[:8], 16) % 2**31
         assert seed_for_utt_k(utt, k) == expected
     assert len({seed_for_utt_k(utt, k) for k in range(3)}) == 3
 
@@ -500,9 +498,7 @@ class LevelAsr:
         return self.transcripts[utt_id][level]
 
 
-def write_level_outputs(
-    audio_root: Path, items: list[EvalItem], system: str, seeds: int
-) -> None:
+def write_level_outputs(audio_root: Path, items: list[EvalItem], system: str, seeds: int) -> None:
     for item in items:
         for k in range(seeds):
             path = audio_path(audio_root, item.lang, system, item.utt_id, k)
@@ -517,9 +513,7 @@ def test_multi_seed_scoring_adds_seed_stats_and_pools_bootstrap(tmp_path: Path) 
     items = make_items(tmp_path, 4)
     audio_root = tmp_path / "audio"
     write_level_outputs(audio_root, items, "base", 3)
-    transcripts = {
-        item.utt_id: {1: item.text_norm, 2: item.text_norm, 3: ""} for item in items
-    }
+    transcripts = {item.utt_id: {1: item.text_norm, 2: item.text_norm, 3: ""} for item in items}
     asr = LevelAsr(transcripts)
     scorers = ScorerSet(
         asr=asr,
@@ -602,6 +596,10 @@ def test_multi_seed_run_caches_audio_by_seed_and_keeps_gt_single_pass(tmp_path: 
         audio_root=tmp_path / "single",
         anchor=anchor,
     )
+    assert utmos.calls == 2 * len(items)
+    wavlm.calls = 0
+    ecapa.calls = 0
+    utmos.calls = 0
     synthesizer = FakeSynthesizer(record=True)
     multi_summary, multi_rows = run_evaluation(
         items,
@@ -640,9 +638,10 @@ def test_multi_seed_run_caches_audio_by_seed_and_keeps_gt_single_pass(tmp_path: 
 
     first = items[0]
     legacy_path = audio_path(tmp_path / "multi", "pa", "base", first.utt_id)
-    assert legacy_path.read_bytes() == audio_path(
-        tmp_path / "single", "pa", "base", first.utt_id
-    ).read_bytes()
+    assert (
+        legacy_path.read_bytes()
+        == audio_path(tmp_path / "single", "pa", "base", first.utt_id).read_bytes()
+    )
     assert audio_path(tmp_path / "multi", "pa", "base", first.utt_id, 1).exists()
 
     second_synth = FakeSynthesizer(record=True)

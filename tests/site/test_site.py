@@ -233,17 +233,42 @@ def test_render_rejects_an_unknown_engine(tmp_path: Path) -> None:
         site_render.render_audio(engine="banana", out=tmp_path / "audio")
 
 
-def test_build_without_rendered_audio_fails(tmp_path: Path) -> None:
-    with pytest.raises(FileNotFoundError, match="render-audio"):
-        site_build.build_site(
-            results=FIXTURE_RESULTS, audio=tmp_path / "missing", out=tmp_path / "dist"
-        )
+def test_build_with_results_but_no_audio_renders_an_empty_audio_banner(
+    tmp_path: Path,
+) -> None:
+    dist = tmp_path / "dist"
+    report = site_build.build_site(
+        results=FIXTURE_RESULTS, audio=tmp_path / "missing", out=dist
+    )
+    assert report.empty is False
+    assert report.empty_audio is True
+    assert (report.languages, report.clips) == (0, 0)
+    html = (dist / "index.html").read_text(encoding="utf-8")
+    assert "Audio samples not rendered yet" in html
+    assert "ptl site render-audio" in html
+    assert "<audio" not in html
+    assert 'name="ptl-no-audio"' in html
+    checked = site_check.check_site(dist)
+    assert checked.ok, checked.problems
+    assert checked.grid == "0x0x0"
     result = runner.invoke(
         site_app,
-        ["build", "--results", str(FIXTURE_RESULTS), "--audio", str(tmp_path / "missing")],
+        [
+            "build",
+            "--results",
+            str(FIXTURE_RESULTS),
+            "--audio",
+            str(tmp_path / "missing"),
+            "--out",
+            str(dist),
+        ],
     )
-    assert result.exit_code == 1
-    assert "error:" in result.stderr
+    assert result.exit_code == 0, result.output
+    assert "SITE BUILT 0x0x0" in result.output
+    assert "audio not rendered yet" in result.output.lower()
+    check = runner.invoke(site_app, ["check", "--out", str(dist)])
+    assert check.exit_code == 0, check.output
+    assert "SITE OK 0x0x0" in check.output
 
 
 def test_build_requires_a_summary_for_every_language(tmp_path: Path) -> None:

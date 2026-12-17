@@ -33,7 +33,7 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
     from chatterbox.models.voice_encoder import VoiceEncoder
     from chatterbox.mtl_tts import Conditionals
 
-Device = Literal["mps", "cpu"]
+Device = Literal["mps", "cpu", "cuda"]
 
 SAMPLE_RATE = 24000
 T3_CHECKPOINT_NAMES = {
@@ -69,10 +69,12 @@ class ChatterboxV3:
 
 
 def available_devices() -> list[str]:
-    """Devices usable on this machine, in preference order."""
+    """Devices usable on this machine, in preference order (cpu last)."""
     devices: list[str] = []
     if torch.backends.mps.is_available():
         devices.append("mps")
+    if torch.cuda.is_available():
+        devices.append("cuda")
     devices.append("cpu")
     return devices
 

@@ -36,9 +36,9 @@ def save_text_rows(path: str | Path, rows: TextRows) -> None:
     """Write the PRD `text_rows.safetensors` format."""
     save_file(
         {
-            "emb_ids": rows.emb_ids.to(torch.int64),
-            "emb_rows": rows.emb_rows.contiguous(),
-            "head_rows": rows.head_rows.contiguous(),
+            "emb_ids": rows.emb_ids.detach().cpu().to(torch.int64).contiguous(),
+            "emb_rows": rows.emb_rows.detach().cpu().contiguous(),
+            "head_rows": rows.head_rows.detach().cpu().contiguous(),
         },
         str(path),
     )

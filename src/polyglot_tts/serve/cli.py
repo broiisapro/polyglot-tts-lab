@@ -221,18 +221,40 @@ def say(
     out: Path,
     stream: bool,
     url: str = client.DEFAULT_URL,
+    adapter: str | None = None,
 ) -> None:
     """CLI client for the running server; delegated to by `ptl say`.
 
     The URL defaults to ``ws://127.0.0.1:8000``, the same value the root CLI
-    passes for its ``--url`` option.
+    passes for its ``--url`` option. When ``adapter`` is given, a one-shot
+    local server is started for this request with that adapter source loaded
+    (``dir`` or ``hf://<user>/<repo>/<lang>[@<revision>]``) and ``url`` is
+    ignored.
     """
     if system not in ("base", "ft"):
         raise typer.BadParameter(f"--system must be base or ft, got {system!r}")
     try:
-        result = asyncio.run(
-            client.say(text, lang, out, voice_id=voice, system=system, stream=stream, url=url)
-        )
+        if adapter is not None:
+            from polyglot_tts.model.adapters import resolve_adapter_source
+
+            location = resolve_adapter_source(adapter, language=lang)
+            synthesizer, device = _build_synthesizer("chatterbox", 0, adapter=str(location.root))
+            with _local_synth_server(synthesizer, device) as local_url:
+                result = asyncio.run(
+                    client.say(
+                        text,
+                        lang,
+                        out,
+                        voice_id=voice,
+                        system=system,
+                        stream=stream,
+                        url=local_url,
+                    )
+                )
+        else:
+            result = asyncio.run(
+                client.say(text, lang, out, voice_id=voice, system=system, stream=stream, url=url)
+            )
     except _CLIENT_FAILURES as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
@@ -248,10 +270,14 @@ class _LocalBenchServer:
         vocoder: str,
         batching: int,
         export_dir: Path = DEFAULT_EXPORT_DIR,
+        synthesizer: StreamingSynthesizer | None = None,
+        device: str | None = None,
     ) -> None:
         self.vocoder = vocoder
         self.batching = batching
         self.export_dir = export_dir
+        self._synthesizer = synthesizer
+        self._device = device
         self._server: Any = None
         self._thread: threading.Thread | None = None
 
@@ -261,7 +287,11 @@ class _LocalBenchServer:
 
         validate_vocoder(self.vocoder)
         validate_batching(self.batching)
-        synthesizer, device = _build_synthesizer("chatterbox", 0)
+        if self._synthesizer is not None:
+            synthesizer = self._synthesizer
+            device = self._device or "cpu"
+        else:
+            synthesizer, device = _build_synthesizer("chatterbox", 0)
         synthesizer = _ensure_batching(synthesizer, self.batching, engine_name="chatterbox")
         effective_vocoder = _attach_vocoder(synthesizer, self.vocoder, self.export_dir)
         engine = Engine(synthesizer, batching=self.batching)
@@ -313,6 +343,22 @@ def _local_server(
 ) -> Iterator[str]:
     """Run a local server for one benchmark and yield its WebSocket URL."""
     server = _LocalBenchServer(vocoder=vocoder, batching=batching, export_dir=export_dir)
+    url = server.start()
+    try:
+        yield url
+    finally:
+        server.stop()
+
+
+@contextmanager
+def _local_synth_server(synthesizer: StreamingSynthesizer, device: str) -> Iterator[str]:
+    """Serve one synthesizer on an ephemeral local port for a single client."""
+    server = _LocalBenchServer(
+        vocoder="torch",
+        batching=1,
+        synthesizer=synthesizer,
+        device=device,
+    )
     url = server.start()
     try:
         yield url

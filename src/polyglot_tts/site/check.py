@@ -103,6 +103,8 @@ def _check_optional_sections(html: str, out: Path, problems: list[str]) -> None:
         else []
     )
     references = DIALOGUE_REFERENCE_RE.findall(html)
+    reference_names = {reference.rsplit("/", 1)[-1] for reference in references}
+    file_names = {path.name for path in dialogue_files}
     if "dialogue" in sections:
         if not references:
             problems.append("dialogue section references no clips")
@@ -111,6 +113,12 @@ def _check_optional_sections(html: str, out: Path, problems: list[str]) -> None:
                 f"dialogue clip references ({len(references)}) do not match files "
                 f"({len(dialogue_files)})"
             )
+        missing_dialogue = sorted(reference_names - file_names)
+        if missing_dialogue:
+            problems.append(f"dialogue references missing files: {', '.join(missing_dialogue)}")
+        unreferenced = sorted(file_names - reference_names)
+        if unreferenced:
+            problems.append(f"dialogue files not referenced: {', '.join(unreferenced)}")
     elif dialogue_files:
         problems.append(
             f"dialogue files exist ({len(dialogue_files)}) but index.html has no dialogue section"
@@ -138,6 +146,16 @@ def _check_optional_sections(html: str, out: Path, problems: list[str]) -> None:
                 )
         if "<polyline" not in scaling_body:
             problems.append("scaling chart has no polyline")
+
+    benchmarks_body = sections.get("benchmarks")
+    if benchmarks_body is not None:
+        tables = re.findall(
+            r"<table\b[^>]*>(.*?)</table>", benchmarks_body, re.DOTALL | re.IGNORECASE
+        )
+        for table in tables:
+            tbody = re.search(r"<tbody\b[^>]*>(.*?)</tbody>", table, re.DOTALL | re.IGNORECASE)
+            if tbody is None or not re.search(r"<tr\b", tbody.group(1), re.IGNORECASE):
+                problems.append("benchmarks table is empty")
 
 
 def _grid_size(

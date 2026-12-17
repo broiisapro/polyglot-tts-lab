@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import shutil
 from pathlib import Path
 from types import SimpleNamespace
@@ -246,4 +247,5 @@ def test_serve_cli_accepts_adapter_source(monkeypatch: pytest.MonkeyPatch) -> No
     assert result.exit_code == 0, result.output
     assert captured["adapter"] == "hf://alice/repo/pa@rev1"
     help_result = runner.invoke(app, ["serve", "--help"])
-    assert "--adapter" in help_result.output
+    plain_help = re.sub(r"\x1b\[[0-9;]*m", "", help_result.output)
+    assert "--adapter" in plain_help

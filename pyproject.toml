@@ -44,10 +44,16 @@ watermark = ["audioseal>=0.2,<0.3"]
 # pipecat-ai is not in this shared extra: 1.9+ needs soundfile~=0.13.1
 # (this project needs soundfile>=0.14) and 1.8.x needs onnxruntime~=1.24.3
 # (the export extra needs onnxruntime>=1.32). It lives in its own
-# environment under integrations/pipecat/.
-integrations = ["livekit-agents>=1.8,<1.9"]
+# package/environment under integrations/pipecat/.
+integrations = [
+    "livekit-agents>=1.8,<1.9",
+    "livekit-plugins-polyglot",
+]
 demo = ["gradio", "spaces"]
 cloud = ["modal"]
+
+[tool.uv.sources]
+livekit-plugins-polyglot = { path = "integrations/livekit" }
 
 [dependency-groups]
 dev = [

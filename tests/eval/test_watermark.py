@@ -374,3 +374,45 @@ def test_watermark_study_cli_with_fake_engine_and_watermarker(tmp_path: Path) ->
             ],
         )
         assert failed.exit_code == 2, failed.output
+
+
+class MarkerWatermarker:
+    """Marks the audio with a constant; detection only accepts the untouched mark."""
+
+    name = "marker"
+
+    def apply(self, audio: Audio) -> Audio:
+        assert audio.sample_rate == 16000
+        return Audio(
+            samples=np.full(len(audio.samples), 0.25, dtype=np.float32),
+            sample_rate=audio.sample_rate,
+        )
+
+    def detect(self, audio: Audio) -> float:
+        assert audio.sample_rate == 16000
+        return 0.9 if bool(np.allclose(audio.samples, 0.25, atol=1e-6)) else 0.1
+
+
+def test_attack_is_applied_before_detection(tmp_path: Path) -> None:
+    items_dir = write_items(tmp_path, count=1)
+    audio_root = tmp_path / "audio"
+    put_eval_audio(audio_root, "pa", "fleurs_pa_in_test_0", seconds=0.5)
+
+    def fail_factory() -> FakeSynthesizer:
+        raise AssertionError("synthesizer must not be built when audio exists")
+
+    result = run_watermark_study(
+        langs=["pa"],
+        n=1,
+        audio_root=audio_root,
+        items_dir=items_dir,
+        watermarkers=[MarkerWatermarker()],
+        synthesizer_factory=fail_factory,
+        created_at="2026-01-01T00:00:00Z",
+    )
+    by_attack = {cell.attack: cell for cell in result.results}
+    assert by_attack["none"].detection_rate == pytest.approx(1.0)
+    assert by_attack["none"].mean_score == pytest.approx(0.9)
+    assert by_attack["noise_10db_snr"].detection_rate == pytest.approx(0.0)
+    assert by_attack["noise_10db_snr"].mean_score == pytest.approx(0.1)
+    assert by_attack["noise_10db_snr"].mean_score < by_attack["none"].mean_score

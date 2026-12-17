@@ -1,0 +1,30 @@
+code: ur
+name: Urdu
+script: Perso-Arabic
+fleurs_config: ur_pk
+cv_locale: ur
+whisper_code: ur
+proxy_lang: ar
+train_source: fleurs
+train_hours: 3.0
+filters:
+  min_up_votes: 2
+  max_down_votes: 0
+  min_duration_s: 2.0
+  max_duration_s: 12.0
+  min_chars: 10
+  max_chars: 200
+  exclude_digits: true
+  min_utmos: 2.5
+  max_speaker_share: 0.10
+warmstart:
+  method: table
+  table:
+    "پ": "ب"
+    "گ": "ك"
+    "ی": "ي"
+    "ے": "ي"
+    "ٹ": "ت"
+    "ڈ": "د"
+    "ڑ": "ر"
+    "ں": "ن"

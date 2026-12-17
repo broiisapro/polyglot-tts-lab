@@ -73,6 +73,7 @@ to the published adapters repo and run `python space/app.py --host 127.0.0.1
 |---|---|
 | `app.py` | Gradio Blocks app, `@spaces.GPU` synthesis function, Hub adapter resolution, `--check` CLI |
 | `requirements.txt` | Pinned Space requirements (`gradio==6.8.0`, `spaces==0.53.0`, pinned `polyglot-tts-lab` git commit) |
+| `configs/` | Model and language configs shipped with the Space (`model.yaml`, `languages/*.yaml`) so the real engine never has to look them up in the repository checkout |
 | `voices/registry.yaml` | Preset voice registry (no audio input or cloning path) |
 | `tests/test_app.py` | Local tests for the graph, limits, languages and watermarking |
 

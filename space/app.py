@@ -38,6 +38,9 @@ from polyglot_tts.types import Audio, Synthesizer, SynthRequest
 
 SPACE_DIR = Path(__file__).resolve().parent
 VOICES_PATH = SPACE_DIR / "voices" / "registry.yaml"
+CONFIGS_DIR = SPACE_DIR / "configs"
+MODEL_CONFIG_PATH = CONFIGS_DIR / "model.yaml"
+LANGUAGES_CONFIG_DIR = CONFIGS_DIR / "languages"
 
 MAX_TEXT_CHARS = 300
 DEFAULT_LANGUAGE = "pa"
@@ -239,20 +242,25 @@ def resolve_hub_adapters(
 
 
 def load_real_engine() -> Synthesizer:
-    """Load the base model and Hub adapters (call inside the ``@spaces.GPU`` function)."""
+    """Load the base model and Hub adapters using the configs shipped with the Space."""
     import torch
 
+    from polyglot_tts.config import load_language_configs, load_model_config
     from polyglot_tts.model.synth import ChatterboxSynth
 
     adapter_root, tokenizer_dir = resolve_hub_adapters()
     device = "cuda" if torch.cuda.is_available() else "cpu"
     if tokenizer_dir is None:
         tokenizer_dir = adapter_root / "tokenizer"
-    return ChatterboxSynth.from_config(
+    model_config = load_model_config(MODEL_CONFIG_PATH)
+    language_configs = load_language_configs(LANGUAGES_CONFIG_DIR)
+    return ChatterboxSynth(
+        model_config,
         device=device,
         tokenizer_dir=tokenizer_dir,
         adapter_dir=adapter_root,
         voices_path=VOICES_PATH,
+        language_configs=language_configs,
     )
 
 

@@ -14,6 +14,7 @@ from pathlib import Path
 
 from polyglot_tts.config import LANGUAGES, EvalConfig, load_eval_config
 from polyglot_tts.eval.codeswitch import CodeSwitchResult
+from polyglot_tts.eval.dialogue import DialogueResult
 from polyglot_tts.eval.scaling import ScalingPoint, load_scaling_points
 from polyglot_tts.eval.watermark import WatermarkResult
 from polyglot_tts.schemas import BenchReport, EvalSummary, MosResult, SystemMetrics
@@ -154,6 +155,28 @@ def _watermark_table(result: WatermarkResult) -> list[str]:
         lines.append(
             f"| {cell.lang} | {cell.watermark} | {cell.attack} | {cell.n} | "
             f"{_fmt(cell.detection_rate)} | {_fmt(cell.mean_score)} |"
+        )
+    return lines
+
+
+def load_dialogue_result(results_dir: Path) -> DialogueResult | None:
+    """Load `results/dialogue.json` when it exists."""
+    path = Path(results_dir) / "dialogue.json"
+    if not path.is_file():
+        return None
+    return DialogueResult.model_validate_json(path.read_text(encoding="utf-8"))
+
+
+def _dialogue_table(result: DialogueResult) -> list[str]:
+    lines = [
+        "| Voice | Turns | Same-voice SIM | Anchor self-SIM | Ratio | Check |",
+        "|---|---|---|---|---|---|",
+    ]
+    for voice in result.voices:
+        lines.append(
+            f"| {voice.voice} | {voice.turns} | {_fmt(voice.same_voice_sim)} | "
+            f"{_fmt(voice.anchor_self_sim)} | {_fmt(voice.ratio)} | "
+            f"{'pass' if voice.passed else 'fail'} |"
         )
     return lines
 
@@ -600,6 +623,7 @@ def render_report(
     codeswitch_results = load_codeswitch_results(results_dir)
     full_summaries = load_full_summaries(results_dir)
     watermark_result = load_watermark_result(results_dir)
+    dialogue_result = load_dialogue_result(results_dir)
     scaling_points = load_scaling_points(results_dir)
     include_scaling = bool(scaling_points) if scaling is None else scaling and bool(scaling_points)
     if eval_config is None:
@@ -684,6 +708,18 @@ def render_report(
                 f"score. MP3 encoder: {watermark_result.mp3_encoder}.",
                 "",
                 *_watermark_table(watermark_result),
+            ]
+        )
+    if dialogue_result is not None:
+        lines.extend(
+            [
+                "",
+                "## Dialogue",
+                "",
+                f"Same-voice turn SIM must be at least {dialogue_result.threshold_factor:.1f} "
+                "\u00d7 the anchor self-SIM (anchor vs re-synthesised anchor) for every voice.",
+                "",
+                *_dialogue_table(dialogue_result),
             ]
         )
     lines.extend(["", "## Provenance", "", *_provenance(summaries, eval_config), ""])

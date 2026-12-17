@@ -159,3 +159,29 @@ and full-set leakage coverage).
 
 The new test in (c) closes the only gap the audit found; all four planted bugs
 are now caught by explicitly named tests.
+
+## Dialogue speaker consistency (FR-2.5)
+
+`ptl eval dialogue --manifest <dialogue out>/manifest.json` reads the manifest
+written by `ptl dialogue` and checks every voice that has at least two turns:
+
+- **Same-voice turn SIM:** the mean pairwise cosine similarity between the
+  16 kHz embeddings/scorer similarities of that voice's turn clips (WavLM
+  primary via the configured SIM-WavLM scorer).
+- **Anchor self-SIM:** similarity between the voice's anchor clip
+  (`artifacts/voices/<voice>/anchor.wav`) and a freshly re-synthesised anchor
+  (the same fixed English anchor sentence and seed rendered again by the
+  configured synthesizer). If the anchor file does not exist yet, the anchor
+  sentence is rendered twice and the two renders are compared.
+- **Check:** the voice passes when `same_voice_sim ≥ 0.8 × anchor_self_sim`;
+  `ratio = same_voice_sim / anchor_self_sim` (0 when the anchor self-SIM is
+  not positive).
+
+The command writes `results/dialogue.json` (`DialogueResult`, schema version 1)
+with one `VoiceConsistency` entry per checked voice, and prints
+`DIALOGUE OK ratio=<min ratio>` when every voice passes or
+`DIALOGUE FAIL ratio=<min ratio> voice=<failing voices>` and exits 1
+otherwise. `ptl report` renders a `## Dialogue` table (voice, turns,
+same-voice SIM, anchor self-SIM, ratio, pass/fail) when the file exists, and
+`ptl report --check` covers it. Unit tests inject stubbed duration embeddings
+to cover pass and fail cases without loading real speaker weights.

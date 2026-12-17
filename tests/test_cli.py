@@ -23,6 +23,7 @@ from typer.testing import CliRunner
 
 from polyglot_tts.cli import app
 from polyglot_tts.cli_common import not_implemented
+from polyglot_tts.eval import cli as eval_cli
 from polyglot_tts.serve import cli as serve_cli
 
 runner = CliRunner()
@@ -233,3 +234,21 @@ def test_server_commands_document_the_client_options() -> None:
     assert bench.exit_code == 0
     assert "--url" in _plain(bench.output)
     assert "--texts" in _plain(bench.output)
+
+
+def test_report_passes_readme_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: dict[str, Any] = {}
+
+    def fake_report(**kwargs: Any) -> None:
+        calls.update(kwargs)
+
+    monkeypatch.setattr(eval_cli, "report", fake_report)
+    result = runner.invoke(app, ["report", "--readme", "README.md"])
+    assert result.exit_code == 0, result.output
+    assert calls == {"check": False, "gate": False, "readme": Path("README.md")}
+    result = runner.invoke(app, ["report", "--check", "--gate", "--readme", "README.md"])
+    assert result.exit_code == 0, result.output
+    assert calls == {"check": True, "gate": True, "readme": Path("README.md")}
+    help_result = runner.invoke(app, ["report", "--help"])
+    assert help_result.exit_code == 0
+    assert "--readme" in _plain(help_result.output)

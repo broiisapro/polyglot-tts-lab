@@ -203,3 +203,62 @@ th {
     padding: 0.35rem 0.4rem;
   }
 }
+
+.dialogue,
+.codeswitch,
+.watermark,
+.scaling {
+  margin-top: 2rem;
+}
+
+.dialogue-list {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 0.75rem;
+}
+
+.dialogue-list li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--card);
+}
+
+.clip-name {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.9rem;
+}
+
+.scaling-chart {
+  width: 100%;
+  max-width: 720px;
+  height: auto;
+  display: block;
+  margin: 0.5rem 0 1rem;
+}
+
+.scaling-chart .axis {
+  stroke: var(--muted);
+  stroke-width: 1;
+}
+
+.scaling-chart .gridline {
+  stroke: var(--line);
+  stroke-width: 1;
+}
+
+.scaling-chart .tick,
+.scaling-chart .axis-label {
+  fill: var(--muted);
+  font-size: 11px;
+}
+
+.scaling-curve {
+  margin: 0.5rem 0 1rem;
+  padding-left: 1.25rem;
+}

@@ -281,3 +281,45 @@ def test_report_passes_readme_through(monkeypatch: pytest.MonkeyPatch) -> None:
     assert help_result.exit_code == 0
     assert "--readme" in _plain(help_result.output)
     assert "--scaling" in _plain(help_result.output)
+
+
+def test_watermark_study_passes_options_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: dict[str, Any] = {}
+
+    def fake_watermark_study(**kwargs: Any) -> None:
+        calls.update(kwargs)
+
+    monkeypatch.setattr(eval_cli, "watermark_study", fake_watermark_study)
+    result = runner.invoke(app, ["watermark-study"])
+    assert result.exit_code == 0, result.output
+    assert calls == {
+        "langs": "pa,ur,vi",
+        "n": 100,
+        "audio_root": Path("artifacts/eval_audio"),
+        "out": Path("results/watermark.json"),
+    }
+    result = runner.invoke(
+        app,
+        [
+            "watermark-study",
+            "--langs",
+            "pa",
+            "--n",
+            "5",
+            "--audio-root",
+            "/tmp/audio",
+            "--out",
+            "/tmp/watermark.json",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert calls == {
+        "langs": "pa",
+        "n": 5,
+        "audio_root": Path("/tmp/audio"),
+        "out": Path("/tmp/watermark.json"),
+    }
+    help_result = runner.invoke(app, ["watermark-study", "--help"])
+    assert help_result.exit_code == 0
+    for option in ("--langs", "--n", "--audio-root", "--out"):
+        assert option in _plain(help_result.output)

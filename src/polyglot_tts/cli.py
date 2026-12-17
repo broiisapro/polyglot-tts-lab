@@ -146,3 +146,18 @@ def publish_adapters(
         results=results,
         repo_id=repo_id,
     )
+
+
+@app.command("watermark-study")
+def watermark_study(
+    langs: str = typer.Option("pa,ur,vi", "--langs", help="Comma-separated language codes."),
+    n: int = typer.Option(100, "--n", help="Clips per language."),
+    audio_root: Path = typer.Option(
+        Path("artifacts/eval_audio"), "--audio-root", help="Synthesised eval audio root."
+    ),
+    out: Path = typer.Option(
+        Path("results/watermark.json"), "--out", help="Watermark study JSON path."
+    ),
+) -> None:
+    """Run the Perth vs AudioSeal robustness study (FR-2.8)."""
+    eval_cli.watermark_study(langs=langs, n=n, audio_root=audio_root, out=out)

@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from polyglot_tts.config import LANGUAGES, EvalConfig, load_eval_config
 from polyglot_tts.eval.codeswitch import CodeSwitchResult
@@ -143,17 +144,31 @@ def _watermark_table(result: WatermarkResult) -> list[str]:
     lang_order = {lang: index for index, lang in enumerate(ordered_languages(list(result.clips)))}
     watermark_order = {name: index for index, name in enumerate(result.watermarkers)}
     attack_order = {name: index for index, name in enumerate(result.attacks)}
+    detectors = sorted(
+        {cell.detector for cell in result.results if cell.control and cell.detector is not None}
+    )
+    detector_order = {name: index for index, name in enumerate(detectors)}
+    multiple_detectors = len(detectors) > 1
+
+    def watermark_label(cell: Any) -> str:
+        if cell.control and multiple_detectors and cell.detector is not None:
+            return f"{cell.watermark} ({cell.detector})"
+        return str(cell.watermark)
+
     cells = sorted(
         result.results,
         key=lambda cell: (
             lang_order.get(cell.lang, len(lang_order)),
-            watermark_order.get(cell.watermark, len(watermark_order)),
+            -1
+            if cell.watermark == "none"
+            else watermark_order.get(cell.watermark, len(watermark_order)),
+            detector_order.get(cell.detector or "", len(detector_order)),
             attack_order.get(cell.attack, len(attack_order)),
         ),
     )
     for cell in cells:
         lines.append(
-            f"| {cell.lang} | {cell.watermark} | {cell.attack} | {cell.n} | "
+            f"| {cell.lang} | {watermark_label(cell)} | {cell.attack} | {cell.n} | "
             f"{_fmt(cell.detection_rate)} | {_fmt(cell.mean_score)} |"
         )
     return lines
@@ -705,7 +720,9 @@ def render_report(
                 "",
                 f"Detection rate is the fraction of clips whose detector score is at least "
                 f"{watermark_result.detect_threshold:.2f}; mean score is the mean detector "
-                f"score. MP3 encoder: {watermark_result.mp3_encoder}.",
+                f"score. Rows with watermark `none` are unwatermarked control clips scored "
+                f"by the same detector under the same attack (false-positive rate). "
+                f"MP3 encoder: {watermark_result.mp3_encoder}.",
                 "",
                 *_watermark_table(watermark_result),
             ]

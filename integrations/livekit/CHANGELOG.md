@@ -9,3 +9,6 @@
   24 kHz mono `rtc.AudioFrame`s through `AudioEmitter`, 400-character request
   splitting, cancellation with a `cancel` message, and `APIError` mapping with
   retryable flags.
+- Minimal example agent (`examples/agent.py`): text-only mode without a
+  LiveKit server and documented live mode with an STT/LLM provider plugin of
+  the user's choice.

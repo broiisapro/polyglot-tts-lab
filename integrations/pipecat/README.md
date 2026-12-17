@@ -118,6 +118,41 @@ close the affected audio context with `TTSStoppedFrame`:
 Connection failures are reported as `ErrorFrame`s and the service reconnects
 with Pipecat's websocket backoff when a connection drops.
 
+## Foundational example
+
+`examples/foundational.py` is a single-file text-in to TTS to audio-out
+pipeline, in Pipecat's foundational-example style. Start a server (`ptl serve`
+or `ptl serve --engine fake`), then run:
+
+```bash
+# text-only check: runs the pipeline, counts audio frames and exits 0
+python integrations/pipecat/examples/foundational.py --text-only-check
+
+# default mode: synthesise one sentence and write a 24 kHz mono WAV
+python integrations/pipecat/examples/foundational.py \
+    --language pa --text "ਸਤ ਸ੍ਰੀ ਅਕਾਲ।" --out out.wav
+```
+
+From this repository without installing the package globally:
+
+```bash
+uv run --project integrations/pipecat python integrations/pipecat/examples/foundational.py --text-only-check
+```
+
+Check mode prints the frame count and then the final line, for example:
+
+```text
+PIPECAT OK frames=1
+PIPECAT OK frames>0
+```
+
+Options: `--url` (default `ws://127.0.0.1:8000`), `--language` (default `pa`),
+`--voice` (default `default`), `--system` (`ft` or `base`), `--seed`, `--text`,
+`--out`, `--timeout` (default 120 s). The example writes the received
+`TTSAudioRawFrame` audio to a WAV file rather than opening an audio device, so
+it runs on headless machines without extra dependencies; in a real Pipecat
+pipeline the same service feeds any output transport.
+
 ## Running the tests
 
 The tests start the repository's fake-engine server in-process on an ephemeral

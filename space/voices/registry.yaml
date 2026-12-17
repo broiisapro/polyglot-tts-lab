@@ -1,0 +1,12 @@
+# Preset voices only. There is no code path that accepts reference audio from a
+# user. `default` is the bundled conditioning shipped with the base model; the
+# commented example shows the schema for the human owner's own recorded voice.
+voices:
+  default:
+    source: bundled
+    description: Chatterbox's bundled default conditioning (conds.pt)
+  # owner:
+  #   source: recording
+  #   description: Recorded by the project owner
+  #   audio: voices/owner.wav
+  #   consent: "I consent to the use of this recording as a preset voice."

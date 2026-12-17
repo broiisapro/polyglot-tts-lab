@@ -1,0 +1,7 @@
+# Pinned Space dependencies.
+# The Polyglot TTS Lab package pins the ML stack in its own pyproject.toml
+# (chatterbox-tts==0.1.7, torch==2.6.0, numpy<2, peft==0.21.2,
+# resemble-perth, setuptools<81, ...).
+gradio==6.8.0
+spaces==0.53.0
+polyglot-tts-lab @ git+https://github.com/broiisapro/polyglot-tts-lab.git@051964594510d4ba3e05bd42537a0e27fc17bba7

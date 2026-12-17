@@ -1,0 +1,244 @@
+"""Tests for the ZeroGPU Gradio Space demo (FR-2.9)."""
+
+from __future__ import annotations
+
+import importlib.util
+import os
+import subprocess
+import sys
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import gradio as gr
+import pytest
+import torch
+
+from polyglot_tts import config as server_config
+from polyglot_tts.fakes import FakeSynthesizer
+from polyglot_tts.model import adapters as hub_adapters
+from polyglot_tts.model.adapters import AdapterLocation
+from polyglot_tts.model.synth import ChatterboxSynth
+from polyglot_tts.types import SynthRequest
+
+SPACE_DIR = Path(__file__).resolve().parents[1]
+
+
+def load_space_app() -> ModuleType:
+    name = "polyglot_space_app"
+    if name in sys.modules:
+        return sys.modules[name]
+    spec = importlib.util.spec_from_file_location(name, SPACE_DIR / "app.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+space = load_space_app()
+
+
+def make_demo(engine: Any | None = None, watermarker: Any | None = None) -> tuple[Any, Any]:
+    engine = engine if engine is not None else FakeSynthesizer(record=True)
+    watermarker = watermarker if watermarker is not None else space.FakeWatermarker()
+    backend = space.DemoBackend(engine, watermarker=watermarker)
+    return space.build_demo(backend=backend), backend
+
+
+def dropdown_values(dropdown: gr.Dropdown) -> list[str]:
+    values: list[str] = []
+    for choice in dropdown.choices:
+        if isinstance(choice, (tuple, list)) and len(choice) == 2:
+            values.append(str(choice[1]))
+        else:
+            values.append(str(choice))
+    return values
+
+
+def test_blocks_graph_has_no_audio_input_component() -> None:
+    demo, _ = make_demo()
+    components = list(demo.blocks.values())
+    audio_components = [component for component in components if isinstance(component, gr.Audio)]
+    assert audio_components
+    for component in audio_components:
+        assert component.interactive is False
+        assert not list(getattr(component, "sources", []) or [])
+    for component in components:
+        assert type(component).__name__ not in {"Microphone", "Webcam", "File", "UploadButton"}
+    for block_fn in demo.fns.values():
+        for item in getattr(block_fn, "inputs", []) or []:
+            assert not isinstance(item, gr.Audio)
+    assert space.audio_input_components(demo) == []
+
+
+def test_language_dropdown_lists_exactly_the_eight_languages() -> None:
+    demo, _ = make_demo()
+    language_dropdowns = [
+        component
+        for component in demo.blocks.values()
+        if isinstance(component, gr.Dropdown) and component.label == "Language"
+    ]
+    assert len(language_dropdowns) == 1
+    assert dropdown_values(language_dropdowns[0]) == [
+        "pa",
+        "ta",
+        "bn",
+        "ur",
+        "fa",
+        "uk",
+        "vi",
+        "ro",
+    ]
+    assert tuple(space.LANGUAGES) == server_config.LANGUAGES
+
+
+def test_preset_voices_only() -> None:
+    demo, backend = make_demo()
+    voice_dropdowns = [
+        component
+        for component in demo.blocks.values()
+        if isinstance(component, gr.Dropdown) and component.label == "Preset voice"
+    ]
+    assert len(voice_dropdowns) == 1
+    assert dropdown_values(voice_dropdowns[0]) == ["default"]
+    assert (SPACE_DIR / "voices" / "registry.yaml").is_file()
+    with pytest.raises(ValueError, match="voice"):
+        backend.synthesize("ਸਤ ਸ੍ਰੀ ਅਕਾਲ।", "pa", "uploaded-clone")
+
+
+def test_server_side_300_character_limit() -> None:
+    engine = FakeSynthesizer(record=True)
+    demo, backend = make_demo(engine)
+    textboxes = [
+        component for component in demo.blocks.values() if isinstance(component, gr.Textbox)
+    ]
+    assert len(textboxes) == 1
+    assert textboxes[0].max_length == 300
+
+    with pytest.raises(ValueError, match="300"):
+        backend.synthesize("a" * 301, "pa", "default")
+    assert engine.requests == []
+
+    audio = backend.synthesize("a" * 300, "pa", "default")
+    assert audio.sample_rate == 24000
+    assert len(engine.requests) == 1
+    assert len(engine.requests[0].text) == 300
+
+    with pytest.raises(ValueError):
+        backend.synthesize("   ", "pa", "default")
+    with pytest.raises(ValueError, match="language"):
+        backend.synthesize("hello", "en", "default")
+
+
+def test_watermark_applied_to_every_output_with_fake_detector() -> None:
+    engine = FakeSynthesizer(record=True)
+    detector = space.FakeWatermarker()
+    _, backend = make_demo(engine, watermarker=space.FakeWatermarker())
+
+    audio = backend.synthesize("ਸਤ ਸ੍ਰੀ ਅਕਾਲ।", "pa", "default")
+    assert detector.detect(audio) >= 0.5
+
+    raw = FakeSynthesizer().synthesize(SynthRequest(text="ਸਤ ਸ੍ਰੀ ਅਕਾਲ।", language="pa")).audio
+    assert detector.detect(raw) < 0.5
+
+
+def test_engine_that_already_watermarks_is_not_watermarked_twice() -> None:
+    class CountingWatermarker(space.FakeWatermarker):
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def apply(self, audio: Any) -> Any:
+            self.calls += 1
+            return super().apply(audio)
+
+    class PreWatermarked(FakeSynthesizer):
+        watermarked = True
+
+    watermarker = CountingWatermarker()
+    backend = space.DemoBackend(PreWatermarked(record=True), watermarker=watermarker)
+    backend.synthesize("ਸਤ ਸ੍ਰੀ ਅਕਾਲ।", "pa", "default")
+    assert watermarker.calls == 0
+
+
+def test_disclaimer_is_shown() -> None:
+    demo, _ = make_demo()
+    markdowns = [
+        component.value for component in demo.blocks.values() if isinstance(component, gr.Markdown)
+    ]
+    assert any(space.DISCLAIMER in value for value in markdowns)
+
+
+def test_hub_adapter_sources_cover_all_languages(monkeypatch) -> None:
+    monkeypatch.delenv("POLYGLOT_ADAPTERS_REPO", raising=False)
+    monkeypatch.setenv("SPACE_ID", "alice/polyglot-tts-lab")
+    monkeypatch.delenv("HF_USER", raising=False)
+    assert space.adapters_repo_id() == "alice/polyglot-tts-lab-adapters"
+
+    sources = space.hub_adapter_sources("alice/polyglot-tts-lab-adapters", revision="rev1")
+    assert sources == [
+        f"hf://alice/polyglot-tts-lab-adapters/{language}@rev1"
+        for language in server_config.LANGUAGES
+    ]
+
+    calls: list[str] = []
+
+    def fake_resolve(
+        source: str, *, language: str | None = None, tokenizer_dir: str | Path | None = None
+    ) -> AdapterLocation:
+        calls.append(source)
+        return AdapterLocation(
+            source=source,
+            root=Path("/snapshot"),
+            language_dir=None,
+            tokenizer_dir=Path("/snapshot/tokenizer"),
+        )
+
+    monkeypatch.setattr(hub_adapters, "resolve_adapter_source", fake_resolve)
+    root, tokenizer_dir = space.resolve_hub_adapters(
+        "alice/polyglot-tts-lab-adapters", revision="rev1"
+    )
+    assert calls == [
+        f"hf://alice/polyglot-tts-lab-adapters/{language}@rev1"
+        for language in server_config.LANGUAGES
+    ]
+    assert root == Path("/snapshot")
+    assert tokenizer_dir == Path("/snapshot/tokenizer")
+
+
+def test_load_real_engine_uses_hub_adapters_and_cuda_or_cpu(monkeypatch) -> None:
+    recorded: dict[str, Any] = {}
+
+    def fake_from_config(cls: type[ChatterboxSynth], **kwargs: Any) -> FakeSynthesizer:
+        recorded.update(kwargs)
+        return FakeSynthesizer()
+
+    monkeypatch.setattr(space, "resolve_hub_adapters", lambda: (Path("/snap"), Path("/tok")))
+    monkeypatch.setattr(ChatterboxSynth, "from_config", classmethod(fake_from_config))
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    space.load_real_engine()
+    assert recorded["device"] == "cuda"
+    assert recorded["adapter_dir"] == Path("/snap")
+    assert recorded["tokenizer_dir"] == Path("/tok")
+    assert recorded["voices_path"] == space.VOICES_PATH
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    space.load_real_engine()
+    assert recorded["device"] == "cpu"
+
+
+def test_check_cli_uses_fake_engine_and_prints_space_ok() -> None:
+    env = dict(os.environ)
+    env["HF_HUB_OFFLINE"] = "1"
+    result = subprocess.run(
+        [sys.executable, str(SPACE_DIR / "app.py"), "--check"],
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+        env=env,
+    )
+    assert result.returncode == 0, result.stderr
+    lines = [line for line in result.stdout.splitlines() if line.strip()]
+    assert lines[-1] == "SPACE OK"

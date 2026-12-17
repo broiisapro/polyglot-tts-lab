@@ -213,3 +213,80 @@ so the check falls back to `CPUExecutionProvider` (the fp16 graph compiles and
 runs on the Core ML provider); both fp32 (~-132 dB) and fp16 (~-64.5 dB) pass
 the -40 dB threshold on CPU fallback. The ONNX runtime path therefore treats
 Core ML EP as best-effort acceleration and CPU as the correctness fallback.
+
+## T3 decoder export feasibility (FR-2.6)
+
+Time-boxed investigation on the tiny randomly initialised T3 model (2-layer
+Llama backbone, hidden size 64, 8194 speech tokens) using `coremltools` 9.0
+with the TorchScript frontend (`ct.convert(..., convert_to="mlprogram",
+compute_precision=FLOAT32, minimum_deployment_target=macOS15,
+compute_units=CPU_ONLY)`). No real-weight conversion or benchmark was run for
+this investigation.
+
+### What converts
+
+- **Prefill forward**: `T3HuggingfaceBackend` with `inputs_embeds` shape
+  (2, 16, 64), `use_cache=True`, `output_hidden_states=True` and logits output
+  (2, 16, 8194) converts cleanly (271 MIL ops).
+- **Prefill with flattened KV cache outputs**: returning the logits plus each
+  layer's key/value tensors as separate outputs converts cleanly (284 MIL ops;
+  `Tuple detected at graph output. This will be flattened in the converted
+  model.`). Input and output tensors must have distinct names: reusing the
+  same names fails with
+  `ValueError: Var names ['past_2', 'past_3', 'past_1'] is used both as function's input and output`
+  (renaming to `in_kv_*`/`out_kv_*` fixes it).
+- **Single decoder step with an explicit KV cache**: constructing a
+  `transformers.cache_utils.DynamicCache(ddp_cache_data=[(k0, v0), ...])` from
+  graph inputs and calling the backend with `inputs_embeds` shape (2, 1, 64)
+  converts cleanly (321 MIL ops), producing logits and updated cache tensors
+  as five outputs. Transformers 5.2 no longer accepts a plain tuple cache
+  (`AttributeError: 'tuple' object has no attribute 'get_seq_length'`), so the
+  wrapper must build a `DynamicCache`.
+- **Simple sampling pieces**: `RepetitionPenaltyLogitsProcessor`, temperature
+  scaling, `torch.softmax`, `torch.multinomial(probs, num_samples=1)` and
+  `torch.argmax` each convert on their own.
+
+### What does not convert cleanly
+
+- **Min-p sampling (`MinPLogitsWarper(min_p=0.05)`)**: PyTorch tracing fails
+  inside the in-place scatter used to mask removed tokens:
+  `RuntimeError: 0 INTERNAL ASSERT FAILED at ".../torch/csrc/jit/ir/alias_analysis.cpp":623 ... We don't have an op for aten::scatter_ but it isn't a special case. Argument types: Tensor, int, Tensor, bool`.
+- **Top-p sampling (`TopPLogitsWarper(top_p=0.95)`)**: conversion fails in the
+  MIL frontend:
+  `ValueError: Op "indices_to_remove" (op_type: scatter_along_axis) Input data="sorted_indices_to_remove_internal_tensor_assign_1" expects tensor or scalar of dtype from type domain ['fp16', 'fp32', 'int32'] but got tensor[1,8194,bool]`.
+- **Alignment analyzer**: the streaming path builds an upstream
+  `AlignmentStreamAnalyzer` that hooks three backbone attention layers and
+  inspects attention weights during every token step. Those hooks/appearance
+  are host-side state outside the exported graph; replicating it would need a
+  rewritten export-friendly analyzer consuming returned attention tensors (or
+  disabling integrity checks, changing output tokens).
+- **Autoregressive loop and cache plumbing**: Core ML has no built-in
+  multi-step generation loop here; the Python host must still loop one token at
+  a time, pass the flattened KV cache in and out on every step, run CFG and
+  min-p/top-p/stop handling (or replace with a custom converted sampler), and
+  handle EOS/word alignment. That means large cache tensors cross the
+  Python/Core ML boundary per token (30 layers × key/value for the 0.5B T3).
+- **Batched decoding**: padding masks and per-row KV caches would require
+  another set of explicit mask/cache inputs; not investigated beyond the
+  single-request step.
+
+### Expected gain and recommendation
+
+The T3 0.5B Llama backbone is the dominant per-token cost left after the
+vocoder export, so moving its per-token forward pass to the Neural Engine/GPU
+could in principle reduce TTFA and RTF. However, the current cleanly convertible
+pieces only cover the matrix work: the decode loop still runs in Python, the
+KV cache must be marshalled as graph inputs/outputs on every token (Core ML
+stateful models were not used here), and the default sampling parameters
+(min-p 0.05, top-p 0.95) do not convert without replacing the upstream warpers.
+Without stateful cache support and a custom exportable sampler, per-token call
+and transfer overhead is likely to consume much of the gain, especially at the
+short chunk sizes used in streaming.
+
+**Recommendation:** do not implement T3 decoder export in this phase. Keep T3
+decoding on the MPS PyTorch path and the vocoder on the exported Core ML/ONNX
+path. Revisit only if a real-weight profile shows T3 decode dominates after
+vocoder export, and then prototype a Core ML stateful (`mlstate`) decoder with
+explicit cache state plus an exportable top-p/min-p sampler and a host-side
+alignment analyzer; gate it on a tiny-model S4a-style spectral/token check and a
+real-weight TTFA/RTF comparison.

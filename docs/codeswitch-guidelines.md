@@ -3,10 +3,11 @@
 The code-switching evaluation sets live in `data/eval/codeswitch/<code>.jsonl`
 for Punjabi (`pa`), Urdu (`ur`) and Tamil (`ta`). Each set has 40 everyday
 voice-assistant and conversation sentences (6–20 words) with the English
-parts wrapped in `<en>...</en>`, for example:
+parts wrapped in `<en>...</en>` (optionally with a native-script spelling via
+`<en alt="...">`), for example:
 
 ```json
-{"utt_id": "cs_pa_0001", "text": "ਮੈਨੂੰ <en>alarm</en> ਸੱਤ ਵਜੇ ਲਈ ਸੈੱਟ ਕਰ ਦੇਵੋ।", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
+{"utt_id": "cs_pa_0001", "text": "ਮੈਨੂੰ ਸੱਤ ਵਜੇ ਦਾ <en alt=\"ਅਲਾਰਮ\">alarm</en> ਲਾਓ।", "status": "needs_review", "reviewer": null, "licence": "CC-BY-4.0"}
 ```
 
 Every sentence is an **initial draft** with `status: needs_review`. A native
@@ -70,8 +71,10 @@ with these columns:
    prints `CODESWITCH IMPORT pa reviewed=<n> remaining=<m>`. Rows with all
    three answers `yes` and a reviewer become `"status": "reviewed"` with
    `"reviewer": "<reviewer>"`; every other row stays `needs_review`.
-   Re-running the same CSV is idempotent, and a later corrected CSV can update
-   the reviewer or add newly approved rows. A CSV with an unknown or duplicate
+   Re-running the same CSV is idempotent, a later corrected CSV can update
+   the reviewer or add newly approved rows, and a later CSV with any `no` for
+   a previously reviewed row moves it back to `needs_review` with `reviewer`
+   cleared. A CSV with an unknown or duplicate
    `utt_id`, a changed `text`, an invalid answer, or an all-`yes` row without
    a reviewer is rejected and leaves the JSONL untouched.
 

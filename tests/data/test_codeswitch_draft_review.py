@@ -12,12 +12,12 @@ from typer.testing import CliRunner
 
 from polyglot_tts.data import cli as data_cli
 from polyglot_tts.data.codeswitch import apply_review_csv, render_review_csv, write_review_csv
-from polyglot_tts.eval.codeswitch import extract_spans, load_codeswitch_set
+from polyglot_tts.eval.codeswitch import CodeSwitchRow, extract_spans, load_codeswitch_set
 
 SET_DIR = Path("data/eval/codeswitch")
 
 
-def _rows_by_id(lang: str) -> dict[str, object]:
+def _rows_by_id(lang: str) -> dict[str, CodeSwitchRow]:
     return {row.utt_id: row for row in load_codeswitch_set(SET_DIR / f"{lang}.jsonl")}
 
 

@@ -4,8 +4,9 @@ Each code-switch language ships a `review-<code>.csv` next to the JSONL set.
 A native reviewer fills `natural`, `spelling_ok` and `spans_ok` with yes/no,
 their `reviewer` id and free-text `notes` for anything that needs a change.
 `apply_review_csv` promotes a row to `status: reviewed` only when all three
-checks are `yes` and a reviewer id is present; every other row stays
-`needs_review`. The JSONL text column is cross-checked so a wrong-language or
+checks are `yes` and a reviewer id is present; a row where any check is `no`
+is moved back to `needs_review` with `reviewer` cleared, so a later rejection
+downgrades a previously reviewed row. The JSONL text column is cross-checked so a wrong-language or
 edited CSV is refused instead of silently rewriting sentences.
 """
 
@@ -111,6 +112,10 @@ def apply_review_csv(
                 )
             updates[utt_id] = current.model_copy(
                 update={"status": "reviewed", "reviewer": reviewer}
+            )
+        elif any(checks[field] == NO for field in CHECK_FIELDS):
+            updates[utt_id] = current.model_copy(
+                update={"status": "needs_review", "reviewer": None}
             )
 
     new_rows: list[CodeSwitchRow] = []

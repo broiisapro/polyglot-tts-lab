@@ -14,6 +14,7 @@ from pathlib import Path
 
 from polyglot_tts.config import LANGUAGES, EvalConfig, load_eval_config
 from polyglot_tts.eval.codeswitch import CodeSwitchResult
+from polyglot_tts.eval.watermark import WatermarkResult
 from polyglot_tts.schemas import BenchReport, EvalSummary, MosResult, SystemMetrics
 
 README_START = "<!-- results:start -->"
@@ -121,6 +122,38 @@ def load_full_summaries(results_dir: Path) -> dict[str, EvalSummary]:
             raise ValueError(f"{path.name} declares language {summary.lang!r}")
         summaries[summary.lang] = summary
     return summaries
+
+
+def load_watermark_result(results_dir: Path) -> WatermarkResult | None:
+    """Load `results/watermark.json` when it exists."""
+    path = Path(results_dir) / "watermark.json"
+    if not path.is_file():
+        return None
+    return WatermarkResult.model_validate_json(path.read_text(encoding="utf-8"))
+
+
+def _watermark_table(result: WatermarkResult) -> list[str]:
+    lines = [
+        "| Language | Watermark | Attack | Clips | Detection rate | Mean score |",
+        "|---|---|---|---|---|---|",
+    ]
+    lang_order = {lang: index for index, lang in enumerate(ordered_languages(list(result.clips)))}
+    watermark_order = {name: index for index, name in enumerate(result.watermarkers)}
+    attack_order = {name: index for index, name in enumerate(result.attacks)}
+    cells = sorted(
+        result.results,
+        key=lambda cell: (
+            lang_order.get(cell.lang, len(lang_order)),
+            watermark_order.get(cell.watermark, len(watermark_order)),
+            attack_order.get(cell.attack, len(attack_order)),
+        ),
+    )
+    for cell in cells:
+        lines.append(
+            f"| {cell.lang} | {cell.watermark} | {cell.attack} | {cell.n} | "
+            f"{_fmt(cell.detection_rate)} | {_fmt(cell.mean_score)} |"
+        )
+    return lines
 
 
 def load_mos_results(results_dir: Path) -> dict[str, MosResult]:
@@ -480,6 +513,7 @@ def render_report(results_dir: str | Path, eval_config: EvalConfig | None = None
     mos_results = load_mos_results(results_dir)
     codeswitch_results = load_codeswitch_results(results_dir)
     full_summaries = load_full_summaries(results_dir)
+    watermark_result = load_watermark_result(results_dir)
     if eval_config is None:
         try:
             eval_config = load_eval_config(DEFAULT_EVAL_CONFIG)
@@ -542,6 +576,19 @@ def render_report(results_dir: str | Path, eval_config: EvalConfig | None = None
                 "English span; see `docs/eval-rigour.md`.",
                 "",
                 *_codeswitch_table(codeswitch_results),
+            ]
+        )
+    if watermark_result is not None:
+        lines.extend(
+            [
+                "",
+                "## Watermark robustness",
+                "",
+                f"Detection rate is the fraction of clips whose detector score is at least "
+                f"{watermark_result.detect_threshold:.2f}; mean score is the mean detector "
+                f"score. MP3 encoder: {watermark_result.mp3_encoder}.",
+                "",
+                *_watermark_table(watermark_result),
             ]
         )
     lines.extend(["", "## Provenance", "", *_provenance(summaries, eval_config), ""])

@@ -88,3 +88,56 @@ one of those cases wrong.
 such files exist (language, utterance count, base and ft full and English-span
 CER, review status); `ptl report --check` covers the table because it is part
 of the deterministic render.
+
+## Watermark robustness study (FR-2.8)
+
+`ptl watermark-study --langs pa,ur,vi --n 100 [--audio-root artifacts/eval_audio]`
+measures how well two watermarks survive common audio transformations. Each
+language's fine-tuned (`ft`) evaluation clips are read from
+`artifacts/eval_audio/<lang>/ft/<utt_id>.wav`; a clip is synthesised with the
+normal `ft` synthesizer only when its file is missing. Every clip is resampled
+to 16 kHz mono before watermarking, so both the Perth implicit watermarker and
+AudioSeal (0.2.x, 16 kHz checkpoints) see the sample rate they are defined
+for.
+
+### Watermarkers and attacks
+
+| Watermarker | Implementation | Notes |
+| --- | --- | --- |
+| `perth` | `perth.PerthImplicitWatermarker` (CPU) | implicit neural watermark, score from `get_watermark(..., round=False)` clipped to [0, 1] |
+| `audioseal` | `audioseal.AudioSeal` generator/detector 0.2.x (`audioseal_wm_16bits`, `audioseal_detector_16bits`, CPU) | score is the detector probability averaged over frames |
+| `fake` | deterministic fixed-score watermarker | only for offline unit tests; not for reported results |
+
+Each watermarked clip goes through four attacks:
+
+| Attack | Method |
+| --- | --- |
+| `none` | no change |
+| `mp3_64kbps` | encode to MPEG Layer III at 64 kbps constant bitrate and decode back with the installed `soundfile`/libsndfile MP3 support; the exact encoder version is recorded in `mp3_encoder` |
+| `resample_8k` | resample down to 8 kHz and back to 16 kHz |
+| `noise_10db_snr` | add Gaussian white noise scaled so the noise power is 10 dB below the signal power, seeded per clip from `sha256("<lang>:<utt_id>")[:8]` |
+
+The attack chain is deterministic. White-noise SNR is measured as
+`10 log10(sum(clean^2) / sum(noise^2))`; the test checks that the measured SNR
+of the 10 dB noise attack is within 0.1 dB of 10 dB.
+
+### Detection and output
+
+A clip counts as detected when the watermarker's detector score is at least
+0.5. For every language × watermarker × attack combination the study records
+the number of clips, the detection rate (detected / clips) and the mean score
+in `results/watermark.json` (`WatermarkResult`, schema version 1), together
+with `langs`, `n_per_language`, `clips`, `mp3_encoder`, `detect_threshold`,
+`watermarkers`, `attacks`, `git_sha` and `created_at`.
+
+`ptl report` adds a `## Watermark robustness` section with a
+`Language | Watermark | Attack | Clips | Detection rate | Mean score` table
+whenever `results/watermark.json` exists; `ptl report --check` covers that
+table. The real full study needs weights and all 100 clips per language and is
+run separately from the offline test suite.
+
+The unit tests cover the full attack chain with deterministic fake
+watermarkers, lazy clip synthesis from the normal factory, SNR math, MP3 and
+resampling round-trip lengths, the JSON schema and report table, and a small
+real-Perth CPU run on a 2 s 1000 Hz sine (watermarked score ≥ 0.5, clean score
+< 0.5).

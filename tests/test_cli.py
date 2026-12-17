@@ -205,8 +205,11 @@ def test_bench_passes_the_url_and_texts_through(
         "concurrency": "1,4,16",
         "requests": 32,
         "out": Path("results/bench/apple-m5.json"),
-        "url": "ws://127.0.0.1:8000",
+        "url": None,
         "texts": Path("bench/texts.jsonl"),
+        "engine": "torch",
+        "batching": 1,
+        "compare": None,
     }
 
     result = runner.invoke(
@@ -219,11 +222,24 @@ def test_bench_passes_the_url_and_texts_through(
             "custom.jsonl",
             "--out",
             str(tmp_path / "bench.json"),
+            "--engine",
+            "coreml",
+            "--batching",
+            "4",
+            "--compare",
+            "baseline.json",
         ],
     )
     assert result.exit_code == 0, result.output
     assert calls["url"] == "ws://smoke:9000"
     assert calls["texts"] == Path("custom.jsonl")
+    assert calls["engine"] == "coreml"
+    assert calls["batching"] == 4
+    assert calls["compare"] == Path("baseline.json")
+    help_result = runner.invoke(app, ["bench", "--help"])
+    assert help_result.exit_code == 0
+    for option in ("--engine", "--batching", "--compare"):
+        assert option in _plain(help_result.output)
 
 
 def test_server_commands_document_the_client_options() -> None:

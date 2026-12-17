@@ -117,7 +117,7 @@ def save_lora(backbone: PeftBackbone, adapter_name: str, directory: str | Path) 
     target.mkdir(parents=True, exist_ok=True)
     state = get_peft_model_state_dict(backbone, adapter_name=adapter_name)
     save_file(
-        {key: value.contiguous() for key, value in state.items()},
+        {key: value.detach().cpu().contiguous() for key, value in state.items()},
         str(target / "adapter_model.safetensors"),
     )
     config = backbone.peft_config[adapter_name]

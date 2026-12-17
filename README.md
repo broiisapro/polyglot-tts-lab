@@ -140,10 +140,9 @@ uv run --project integrations/pipecat pytest integrations/pipecat -q
 
 ### Loading adapters from the Hugging Face Hub
 
-`ptl publish-adapters` uploads the trained adapters and tokenizer assets to `<hf-user>/polyglot-tts-lab-adapters` with the layout `<lang>/` (`meta.json`, `text_rows.safetensors`, `lora/…`), `tokenizer/…` and a generated `README.md` model card. `ptl eval` and `ptl serve` accept that Hub path directly through `--adapter` (append `@<revision>` to pin a snapshot):
+`ptl publish-adapters` uploads the trained adapters and tokenizer assets to `<hf-user>/polyglot-tts-lab-adapters` with the layout `<lang>/` (`meta.json`, `text_rows.safetensors`, `lora/…`), `tokenizer/…` and a generated `README.md` model card. `ptl serve` accepts that Hub path directly through `--adapter` (append `@<revision>` to the language path to pin a snapshot); `ChatterboxSynth.from_config(adapter_dir="hf://…")` does the same in Python:
 
 ```bash
-uv run ptl eval --lang pa --adapter hf://<hf-user>/polyglot-tts-lab-adapters/pa --out /tmp/pa.json
 uv run ptl serve --adapter hf://<hf-user>/polyglot-tts-lab-adapters/pa --port 8000
 ```
 

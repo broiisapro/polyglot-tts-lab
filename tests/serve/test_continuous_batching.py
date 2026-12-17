@@ -7,7 +7,6 @@ import threading
 from typing import Any
 
 import numpy as np
-import pytest
 
 from polyglot_tts.serve.batch_fake import BatchingFakeSynthesizer
 from polyglot_tts.serve.engine import Engine
@@ -17,7 +16,7 @@ from polyglot_tts.types import SynthRequest
 class GatedAdmissionSession:
     """Block the first step so a second request can queue while active."""
 
-    def __init__(self, inner: Any, owner: "GatedAdmissionFake") -> None:
+    def __init__(self, inner: Any, owner: GatedAdmissionFake) -> None:
         self.inner = inner
         self.owner = owner
         self._steps = 0

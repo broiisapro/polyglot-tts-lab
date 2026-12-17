@@ -48,11 +48,11 @@ silently decoding with the wrong weights.
   later forwards; it still occupies a cache row (static batch membership) but
   cannot affect the other rows. `cancel(index)` does the same for a cancelled
   request.
-- **Batch of one**: delegates to the existing single-request decode generator,
-  so it is bit-identical to the current streaming path. For batches of two or
-  more, padding changes floating-point reduction order slightly (around
-  1e-7 in the tiny-model checks); the discrete token streams are identical
-  under the tested seeds and sampling parameters.
+- **Batch of one**: uses the same batched graph without padding; tiny-model
+  tests verify bit-identical tokens, chunks and wav for the single-request
+  stream. For batches of two or more, padding changes floating-point reduction
+  order slightly (around 1e-7 in the tiny-model checks); the discrete token
+  streams are identical under the tested seeds and sampling parameters.
 
 ### Backbone state and cleanup
 
@@ -106,7 +106,16 @@ batching only combines requests already queued when the anchor is picked.
   cancel-one-of-batch, fairness and bounded-queue semantics.
 - `--batching` values outside 1 to 4 are rejected; `/healthz` reports the
   configured batching. Mixed-language and mixed-system batches are refused by
-  both the scheduler and `BatchedDecoder`.
+  both the scheduler and `BatchedDecoder`; a batch is same-language (and
+  same-system) only, so mixed-language load gains little from micro-batching
+  because each language still needs its own forward pass.
+- Continuous admission: a running batch tops up free slots each step with
+  queued requests that share its language, system and chunk schedule.
+  `BatchedDecoder.admit(req)` prefills the new request alone, samples its
+  first token, pads and merges its KV cache rows into the active cache (keeping
+  per-request attention masks and RoPE positions), and reuses freed rows from
+  finished or cancelled requests; finished rows are dropped instead of running
+  dummy forwards.
 
 ## Vocoder export (FR-2.6)
 

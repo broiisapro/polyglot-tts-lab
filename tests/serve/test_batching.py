@@ -137,12 +137,17 @@ def test_fairness_across_languages() -> None:
 
     asyncio.run(run())
     recorded = [[batch_key(req) for req in batch] for batch in synth.batches]
-    assert recorded[0] == [("pa", "ft")]
-    assert recorded[1] == [("pa", "ft"), ("pa", "ft"), ("pa", "ft")]
-    assert recorded[2] == [("ta", "ft"), ("ta", "ft")]
-    assert recorded[3] == [("pa", "ft")]
-    assert [req.text for req in synth.batches[1]] == ["pa1", "pa2", "pa3"]
-    assert [req.text for req in synth.batches[2]] == ["ta1", "ta2"]
+    assert recorded[0] == [("pa", "ft")] * 5
+    assert recorded[1] == [("ta", "ft"), ("ta", "ft")]
+    assert [req.text for req in synth.batches[0]] == [
+        "blocker",
+        "pa1",
+        "pa2",
+        "pa3",
+        "pa4",
+    ]
+    assert [req.text for req in synth.batches[1]] == ["ta1", "ta2"]
+    assert all(len({batch_key(req) for req in batch}) == 1 for batch in synth.batches)
 
 
 async def test_cancel_one_of_batch_leaves_the_other_intact() -> None:
@@ -176,7 +181,9 @@ async def test_cancel_one_of_batch_leaves_the_other_intact() -> None:
         assert follow_chunks
     finally:
         await engine.stop()
-    assert any([req.text for req in batch] == ["a" * 60, "b" * 40] for batch in synth.batches)
+    assert any(
+        [req.text for req in batch] == ["blocker", "a" * 60, "b" * 40] for batch in synth.batches
+    )
 
 
 async def test_bounded_queue_and_busy_semantics_with_batching() -> None:

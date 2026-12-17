@@ -458,6 +458,8 @@ class Engine:
                 raise RuntimeError(f"unsupported job type: {type(job).__name__}")
 
     def _run_batch(self, jobs: Sequence[StreamJob]) -> None:
+        queue = self._jobs
+        assert queue is not None
         for job in jobs:
             job.started.set()
         pending: list[StreamJob] = []
@@ -469,12 +471,13 @@ class Engine:
         if not pending:
             return
         assert self._start_batch is not None
-        started = time.perf_counter()
+        first_chunk_tokens = pending[0].first_chunk_tokens
+        chunk_tokens = pending[0].chunk_tokens
         try:
             session: Any = self._start_batch(
                 [job.request for job in pending],
-                first_chunk_tokens=pending[0].first_chunk_tokens,
-                chunk_tokens=pending[0].chunk_tokens,
+                first_chunk_tokens=first_chunk_tokens,
+                chunk_tokens=chunk_tokens,
             )
         except Exception:
             # Isolate per-request validation/adapter errors by running each
@@ -485,76 +488,131 @@ class Engine:
                 else:
                     self._run_stream(job)
             return
-        count = len(pending)
-        first_chunk_at: list[float | None] = [None] * count
-        samples = [0] * count
-        finished = [False] * count
-        cancelled = [False] * count
+        slot_ids = list(getattr(session, "slot_ids", range(len(pending))))
+        if len(slot_ids) != len(pending):
+            slot_ids = list(range(len(pending)))
+        jobs_by_slot: dict[int, StreamJob] = {}
+        job_state: dict[int, dict[str, Any]] = {}
+
+        def register(slot: int, job: StreamJob, started_at: float) -> None:
+            jobs_by_slot[slot] = job
+            job_state[slot] = {
+                "started": started_at,
+                "first_chunk_at": None,
+                "samples": 0,
+            }
+            job.started.set()
+
+        started = time.perf_counter()
+        for slot, job in zip(slot_ids, pending, strict=True):
+            register(slot, job, started)
+
+        def finish_job(slot: int, *, completed: bool) -> None:
+            job = jobs_by_slot.pop(slot, None)
+            state = job_state.pop(slot, None)
+            if job is None or state is None:
+                return
+            if completed:
+                finished_at = time.perf_counter()
+                compute_s = max(0.0, finished_at - float(state["started"]))
+                audio_s = state["samples"] / self._sample_rate if self._sample_rate else 0.0
+                first = state["first_chunk_at"]
+                stats = JobStats(
+                    ttfa_ms=(
+                        0
+                        if first is None
+                        else max(
+                            0,
+                            int(round((float(first) - job.enqueued_at) * 1000.0)),
+                        )
+                    ),
+                    rtf=(compute_s / audio_s) if audio_s > 0 else 0.0,
+                    audio_s=audio_s,
+                    compute_s=compute_s,
+                )
+                self._post(job._complete, stats)
+            else:
+                self._post(job._complete, None)
+            self._release([job])
+
+        def process_update(update: Any) -> None:
+            slot = int(update.index)
+            job = jobs_by_slot.get(slot)
+            state = job_state.get(slot)
+            if job is None or state is None:
+                return
+            if job.cancelled:
+                with contextlib.suppress(Exception):
+                    session.cancel(slot)
+                finish_job(slot, completed=False)
+                return
+            for chunk in update.chunks:
+                if state["first_chunk_at"] is None:
+                    state["first_chunk_at"] = time.perf_counter()
+                state["samples"] += int(chunk.shape[0])
+                self._post(job._deliver, chunk)
+            if update.finished:
+                finish_job(slot, completed=True)
+
+        anchor = pending[0]
+        raw_admit = getattr(session, "admit", None)
+        admit_fn: Callable[[SynthRequest], Any] | None = raw_admit if callable(raw_admit) else None
         try:
-            while True:
-                any_active = False
-                for index, job in enumerate(pending):
-                    if finished[index] or cancelled[index]:
-                        continue
-                    if job.cancelled:
-                        cancelled[index] = True
-                        session.cancel(index)
-                        self._post(job._complete, None)
-                        continue
-                    any_active = True
-                if not any_active or not session.has_active:
+            while jobs_by_slot:
+                for slot in list(jobs_by_slot):
+                    if jobs_by_slot[slot].cancelled:
+                        with contextlib.suppress(Exception):
+                            session.cancel(slot)
+                        finish_job(slot, completed=False)
+                if not jobs_by_slot:
+                    break
+                if admit_fn is not None:
+                    capacity = self._batching - len(jobs_by_slot)
+                    if capacity > 0:
+                        candidates = queue.take_compatible(anchor, capacity, key=_batch_key)
+                        if candidates:
+                            if not self._claim(candidates):
+                                for member in candidates:
+                                    self._abort_claimed(member)
+                            else:
+                                for candidate in candidates:
+                                    if candidate.cancelled:
+                                        self._post(candidate._complete, None)
+                                        self._release([candidate])
+                                        continue
+                                    try:
+                                        update = admit_fn(candidate.request)
+                                    except BaseException as exc:  # noqa: BLE001
+                                        self._post(candidate._fail, exc)
+                                        self._release([candidate])
+                                        continue
+                                    slot = int(getattr(update, "index", -1))
+                                    register(slot, candidate, time.perf_counter())
+                                    process_update(update)
+                if not jobs_by_slot:
+                    break
+                if not session.has_active:
                     break
                 updates = session.step()
                 for update in updates:
-                    index = int(update.index)
-                    job = pending[index]
-                    if finished[index] or cancelled[index]:
-                        continue
-                    if job.cancelled:
-                        cancelled[index] = True
-                        session.cancel(index)
-                        self._post(job._complete, None)
-                        continue
-                    for chunk in update.chunks:
-                        if first_chunk_at[index] is None:
-                            first_chunk_at[index] = time.perf_counter()
-                        samples[index] += int(chunk.shape[0])
-                        self._post(job._deliver, chunk)
-                    if update.finished:
-                        finished[index] = True
-                        finished_at = time.perf_counter()
-                        compute_s = finished_at - started
-                        audio_s = samples[index] / self._sample_rate if self._sample_rate else 0.0
-                        first = first_chunk_at[index]
-                        stats = JobStats(
-                            ttfa_ms=(
-                                0
-                                if first is None
-                                else max(
-                                    0,
-                                    int(round((first - job.enqueued_at) * 1000.0)),
-                                )
-                            ),
-                            rtf=(compute_s / audio_s) if audio_s > 0 else 0.0,
-                            audio_s=audio_s,
-                            compute_s=compute_s,
-                        )
-                        self._post(job._complete, stats)
+                    process_update(update)
         except BaseException as exc:  # noqa: BLE001 - forwarded to every active job
-            for index, job in enumerate(pending):
-                if not finished[index] and not cancelled[index]:
-                    finished[index] = True
-                    self._post(job._fail, exc)
+            for slot, job in list(jobs_by_slot.items()):
+                self._post(job._fail, exc)
+                self._release([job])
+                job_state.pop(slot, None)
+            jobs_by_slot.clear()
         finally:
             with contextlib.suppress(Exception):
                 session.close()
-            for index, job in enumerate(pending):
-                if not finished[index] and not cancelled[index]:
-                    cancelled[index] = True
-                    self._post(
-                        job._fail,
-                        RuntimeError("batch ended before the request finished"),
-                    )
+            for slot, job in list(jobs_by_slot.items()):
+                self._post(
+                    job._fail,
+                    RuntimeError("batch ended before the request finished"),
+                )
+                self._release([job])
+                job_state.pop(slot, None)
+            jobs_by_slot.clear()
 
     def _run_stream(self, job: StreamJob) -> None:
         job.started.set()

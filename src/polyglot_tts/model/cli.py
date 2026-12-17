@@ -9,6 +9,7 @@ import typer
 
 from polyglot_tts.config import LANGUAGES, load_language_configs, load_model_config
 from polyglot_tts.model import tokenizer_ext
+from polyglot_tts.model.dialogue import DEFAULT_GAP_MS
 from polyglot_tts.model.loader import TOKENIZER_FILE, download_model_files
 
 app = typer.Typer(help="Tokenizer extension, warm start, adapters and synthesis.")
@@ -218,3 +219,50 @@ def _load_export_vocoder() -> Any:
 
     config = load_model_config(_find_model_config())
     return load_s3gen_export_vocoder(config)
+
+
+@app.command("dialogue")
+def dialogue(
+    script: Path = typer.Option(..., "--script", help="Dialogue YAML script."),
+    out: Path = typer.Option(..., "--out", help="Output directory."),
+    engine: str = typer.Option(
+        "chatterbox", "--engine", help="Inference engine: chatterbox or fake."
+    ),
+    voices_registry: Path | None = typer.Option(
+        None, "--voices-registry", help="Optional preset voice registry YAML."
+    ),
+    gap_ms: int = typer.Option(
+        DEFAULT_GAP_MS, "--gap-ms", help="Silence between turns, in milliseconds."
+    ),
+) -> None:
+    """Render a two-voice dialogue from a YAML script using preset voices."""
+    from polyglot_tts.errors import PolyglotTTSError, UnknownVoiceError
+    from polyglot_tts.fakes import FakeSynthesizer
+    from polyglot_tts.model.dialogue import render_dialogue
+
+    if engine not in ("chatterbox", "fake"):
+        raise typer.BadParameter(f"unknown engine {engine!r}; choose chatterbox or fake")
+    try:
+        if engine == "fake":
+            synthesizer: Any = FakeSynthesizer()
+        else:
+            from polyglot_tts.model.synth import ChatterboxSynth
+
+            synthesizer = ChatterboxSynth.from_config(voices_path=voices_registry)
+        manifest = render_dialogue(
+            script,
+            out,
+            synthesizer=synthesizer,
+            voices_path=voices_registry,
+            gap_ms=gap_ms,
+        )
+    except UnknownVoiceError as exc:
+        typer.echo(f"error: unknown_voice: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    except (OSError, ValueError, PolyglotTTSError) as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(
+        f"DIALOGUE OK turns={len(manifest.turns)} "
+        f"duration_s={manifest.combined.duration_s:.3f} out={out}"
+    )

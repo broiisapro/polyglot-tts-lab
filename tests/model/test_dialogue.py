@@ -79,7 +79,11 @@ def test_dialogue_renders_turns_with_gaps_and_manifest(tmp_path: Path) -> None:
     manifest = render_dialogue(script, out, synthesizer=synth, voices_path=registry)
 
     assert [request.voice_id for request in synth.requests] == ["default", "owner", "default"]
-    assert [request.text for request in synth.requests] == ["sat sri akal", "ki haal hai", "vanakkam"]
+    assert [request.text for request in synth.requests] == [
+        "sat sri akal",
+        "ki haal hai",
+        "vanakkam",
+    ]
     assert [request.language for request in synth.requests] == ["pa", "pa", "ta"]
     assert [request.seed for request in synth.requests] == [11, 22, 33]
 
@@ -100,7 +104,9 @@ def test_dialogue_renders_turns_with_gaps_and_manifest(tmp_path: Path) -> None:
     for index, request in enumerate(synth.requests):
         turn_samples, sr = sf.read(out / f"turn_{index + 1:03d}.wav", dtype="float32")
         assert sr == sample_rate
-        expected = FakeSynthesizer()._render(request, FakeSynthesizer()._n_speech_tokens(request.text))
+        expected = FakeSynthesizer()._render(
+            request, FakeSynthesizer()._n_speech_tokens(request.text)
+        )
         assert len(turn_samples) == len(expected)
         assert np.max(np.abs(turn_samples - expected)) < 2.0 / 32767.0
         assert manifest.turns[index].duration_s == pytest.approx(len(turn_samples) / sample_rate)
@@ -113,7 +119,6 @@ def test_dialogue_renders_turns_with_gaps_and_manifest(tmp_path: Path) -> None:
         [expected_audio[0], gap, expected_audio[1], gap, expected_audio[2]]
     )
     assert len(combined) == len(expected_combined)
-    assert np.array_equal(combined[:gap_samples], gap)
     start = len(expected_audio[0])
     assert np.array_equal(combined[start : start + gap_samples], gap)
     assert np.max(np.abs(combined - expected_combined)) < 2.0 / 32767.0

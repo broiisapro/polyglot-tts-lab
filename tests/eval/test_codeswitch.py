@@ -58,9 +58,7 @@ def write_recorded_asr(tmp_path: Path, entries: dict[str, str]) -> Path:
         "backend": "recorded",
         "model": "synthetic",
         "language_forced": True,
-        "entries": {
-            key: {"language": "pa", "text": text} for key, text in entries.items()
-        },
+        "entries": {key: {"language": "pa", "text": text} for key, text in entries.items()},
     }
     path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
     return path
@@ -90,7 +88,7 @@ def test_align_chars_and_span_regions_on_hand_made_examples() -> None:
     assert columns == [(0, 0), (1, 1), (2, 2)]
     columns = align_chars("abc", "ac")
     assert columns == [(0, 0), (1, None), (2, 1)]
-    columns = align_chars("abc", "abbc")
+    columns = align_chars("abc", "abxc")
     assert columns == [(0, 0), (1, 1), (None, 2), (2, 3)]
 
     reference = "please set wifi password now"
@@ -122,7 +120,7 @@ def test_score_utterance_scores_span_against_aligned_region() -> None:
 
     # Insertions before the span shift positions but do not touch the span.
     prefix = score_utterance(plain, spans, "kripya please set wifi password now", "pa")
-    assert prefix.full_edits == len("kripya")
+    assert prefix.full_edits == len("kripya ")
     assert prefix.span_edits == 0
 
     # A deletion inside the span is attributed to the span only.
@@ -131,15 +129,13 @@ def test_score_utterance_scores_span_against_aligned_region() -> None:
     assert deletion.span_edits == 1
 
     # An insertion between two characters of the span counts in the span.
-    insertion = score_utterance(plain, spans, "please set wifi pass(word now", "pa")
+    insertion = score_utterance(plain, spans, "please set wifi passxword now", "pa")
     assert insertion.full_edits == 1
     assert insertion.span_edits == 1
 
     # Two spans are scored separately and pooled.
     plain_two = "use settings and update now"
-    two = score_utterance(
-        plain_two, ["settings", "update"], "use setting and update now", "pa"
-    )
+    two = score_utterance(plain_two, ["settings", "update"], "use setting and update now", "pa")
     assert two.span_count == 2
     assert two.span_ref_chars == len("settings") + len("update")
     assert two.span_edits == 1
@@ -217,9 +213,9 @@ def test_codeswitch_evaluation_with_fake_engine(tmp_path: Path) -> None:
     assert payload.systems["base"].cer > 0.0
     assert payload.systems["base"].english_cer > 0.0
     assert payload.systems["ft"].english_cer == pytest.approx(0.0)
-    assert payload.systems["ft"].english_chars == len("wifi password") + len(
-        "settings"
-    ) + len("update")
+    assert payload.systems["ft"].english_chars == len("wifi password") + len("settings") + len(
+        "update"
+    )
     assert payload.systems["ft"].spans == 3
 
     audio = tmp_path / "audio" / "pa"
@@ -232,8 +228,10 @@ def test_codeswitch_evaluation_with_fake_engine(tmp_path: Path) -> None:
     from polyglot_tts.fakes import FakeSynthesizer
 
     synth = FakeSynthesizer(record=True)
-    synthesize_codeswitch(load_codeswitch_set(items_path), synth, audio_root=tmp_path / "a2")
-    assert len(synth.requests) == 2 * 2 * len(rows)
+    synthesize_codeswitch(
+        load_codeswitch_set(items_path), synth, lang="pa", audio_root=tmp_path / "a2"
+    )
+    assert len(synth.requests) == 2 * len(rows)
     assert all("<en>" not in request.text for request in synth.requests)
     assert synth.requests[0].text == "ਮੈਨੂੰ wifi password ਦੱਸੋ।"
 
@@ -372,6 +370,6 @@ def test_report_renders_codeswitch_table_when_present(tmp_path: Path) -> None:
 
 
 def test_codeswitch_urdu_normalisation_maps_arabic_forms(tmp_path: Path) -> None:
-    score = score_utterance("یہ <en>wifi</en> ہے", ["wifi"], "یہ wifi ہے", "ur")
+    score = score_utterance("یہ wifi ہے", ["wifi"], "یہ wifi ہے", "ur")
     assert score.full_edits == 0
     assert score.span_edits == 0

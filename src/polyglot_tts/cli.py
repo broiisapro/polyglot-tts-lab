@@ -9,6 +9,7 @@ from pathlib import Path
 
 import typer
 
+from polyglot_tts.cloud import cli as cloud_cli
 from polyglot_tts.data import cli as data_cli
 from polyglot_tts.eval import cli as eval_cli
 from polyglot_tts.model import cli as model_cli
@@ -31,6 +32,7 @@ app.add_typer(eval_cli.app, name="eval")
 app.add_typer(serve_cli.app, name="serve")
 app.add_typer(site_cli.app, name="site")
 app.add_typer(mos_cli.app, name="mos")
+app.add_typer(cloud_cli.app, name="cloud")
 
 
 @app.command()

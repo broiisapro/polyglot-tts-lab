@@ -11,15 +11,15 @@ hides padding with attention masks, passes per-row RoPE positions and cache
 positions, and gives every request its own ``torch.Generator`` seeded from
 ``SynthRequest.seed`` so its sampling draws match a single-request run.
 Alignment analysis runs per request from the batched attention tensors.
-Requests that finish early keep dummy rows in the cache and never affect the
-others. A batch of one delegates to the existing single-request decode path,
-which keeps it bit-identical.
+Finished rows are dropped from the KV cache and their slots can be reused by
+``admit(req)``, which prefills a compatible request alone, samples its first
+token and merges its padded KV cache into the active batch.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -67,9 +67,12 @@ class _RequestState:
     repetition_penalty: Any
     min_p: Any
     top_p: Any
+    gen_ref: dict[str, Any] = field(default_factory=dict)
     analyzer: Any = None
     pending_embed: torch.Tensor | None = None
     finished: bool = False
+    valid: list[bool] = field(default_factory=list)
+    decode_steps: int = 0
 
 
 def _make_generator(seed: int, device: torch.device) -> torch.Generator:
@@ -103,13 +106,15 @@ def _new_alignment_analyzer(text_tokens_slice: tuple[int, int], eos_idx: int) ->
 
 
 class BatchedDecoder:
-    """Incrementally decode up to four requests with one T3 forward per step.
+    """Incrementally decode up to four compatible requests per T3 forward.
 
-    ``step()`` advances every still-active request by one speech token and
-    returns a :class:`StepToken` per request it processed. ``decode_all()``
-    runs the whole batch and returns the token ids per request (the stop token
-    is never included). ``close()`` restores the backbone attention state and
-    releases the cache; ``decode_all()`` closes automatically.
+    ``step()`` advances every active request by one speech token and returns a
+    :class:`StepToken` per request it processed. ``admit(req)`` prefills one
+    compatible request alone, samples its first token, merges its padded KV
+    into the running batch and returns that first :class:`StepToken`; freed
+    slots are reused. ``decode_all()`` runs until every request stops and
+    returns the token ids per slot. ``close()`` restores the backbone attention
+    state and releases the cache.
     """
 
     def __init__(
@@ -120,23 +125,23 @@ class BatchedDecoder:
         max_new_tokens: int | None = None,
     ) -> None:
         self.synth = synth
-        self.requests = list(requests)
-        if not self.requests:
+        initial = list(requests)
+        if not initial:
             raise ValueError("a decode batch needs at least one request")
-        if len(self.requests) > MAX_BATCH_SIZE:
-            raise ValueError(
-                f"batch size {len(self.requests)} exceeds the maximum of {MAX_BATCH_SIZE}"
-            )
-        for req in self.requests:
+        if len(initial) > MAX_BATCH_SIZE:
+            raise ValueError(f"batch size {len(initial)} exceeds the maximum of {MAX_BATCH_SIZE}")
+        for req in initial:
             synth._validate(req)
-        languages = sorted({req.language for req in self.requests})
-        systems = sorted({req.system for req in self.requests})
+        languages = sorted({req.language for req in initial})
+        systems = sorted({req.system for req in initial})
         if len(languages) > 1 or len(systems) > 1:
             raise MixedBatchError(
                 "a decode batch may only hold requests with the same language and system; "
                 f"got languages {languages!r} and systems {systems!r} (LoRA adapters and "
                 "text rows are per language and system)"
             )
+        self._language = languages[0]
+        self._system = systems[0]
         self._t3: Any = synth.t3
         self._max_new_tokens = (
             generate.MAX_NEW_TOKENS if max_new_tokens is None else int(max_new_tokens)
@@ -145,40 +150,6 @@ class BatchedDecoder:
             raise ValueError("max_new_tokens must be positive")
         self._needs_alignment = bool(self._t3.hp.is_multilingual)
         self._aligned_heads: tuple[tuple[int, int], ...] = ()
-        self._guard: Any = None
-        self._past: Any = None
-        self._states: list[_RequestState] = []
-        self._max_prefill_len = 0
-        self._decode_forwards = 0
-        self._closed = False
-        self._single_decoder: Iterator[torch.Tensor] | None = None
-        self._single_tokens: list[int] = []
-        self._single_done = False
-        self._gen_refs: list[dict[str, Any]] = []
-        if len(self.requests) == 1:
-            self._init_single()
-        else:
-            self._init_batched()
-
-    def gen_ref_for(self, index: int) -> dict[str, Any]:
-        """The S3Gen conditioning for request ``index``."""
-        return self._gen_refs[index]
-
-    def _init_single(self) -> None:
-        req = self.requests[0]
-        torch.manual_seed(req.seed)
-        text_tokens, cond_emb, gen_ref = self.synth._prepare_stream(req)
-        self._gen_refs.append(gen_ref)
-        self._single_decoder = self.synth._decode_tokens(text_tokens, cond_emb, req)
-
-    def _init_batched(self) -> None:
-        from transformers.generation.logits_process import (
-            MinPLogitsWarper,
-            RepetitionPenaltyLogitsProcessor,
-            TopPLogitsWarper,
-        )
-
-        t3 = self._t3
         if self._needs_alignment:
             from chatterbox.models.t3.inference.alignment_stream_analyzer import (
                 LLAMA_ALIGNED_HEADS,
@@ -187,94 +158,200 @@ class BatchedDecoder:
             self._aligned_heads = tuple(
                 (int(layer), int(head)) for layer, head in LLAMA_ALIGNED_HEADS
             )
+        self._guard: Any = None
+        self._past: Any = None
+        self._cache_width = 0
+        self._row_slots: list[int] = []
+        self._slots: dict[int, _RequestState] = {}
+        self._pending_initial: list[StepToken] = []
+        self._closed = False
         with torch.inference_mode():
-            for index, req in enumerate(self.requests):
-                text_tokens, cond_emb, gen_ref = self.synth._prepare_stream(req)
-                self._gen_refs.append(gen_ref)
-                text_tokens = text_tokens.to(t3.device)
-                initial = t3.hp.start_speech_token * torch.ones_like(text_tokens[:, :1])
-                embeds, len_cond = self.synth._prefill_embeds(
-                    cond_emb, text_tokens, initial, req.cfg_weight
-                )
-                bos_token = torch.tensor(
-                    [[t3.hp.start_speech_token]], dtype=torch.long, device=embeds.device
-                )
-                bos_embed = t3.speech_emb(bos_token) + t3.speech_pos_emb.get_fixed_embedding(0)
-                bos_embed = torch.cat([bos_embed, bos_embed])
-                prefill_embeds = torch.cat([embeds, bos_embed], dim=1)
-                text_len = int(text_tokens.size(-1))
-                analyzer = None
-                if self._needs_alignment:
-                    analyzer = _new_alignment_analyzer(
-                        (int(len_cond), int(len_cond) + text_len),
-                        int(t3.hp.stop_speech_token),
-                    )
-                self._states.append(
-                    _RequestState(
-                        index=index,
-                        request=req,
-                        prefill_embeds=prefill_embeds,
-                        prefill_len=int(prefill_embeds.size(1)),
-                        generated_ids=bos_token.clone(),
-                        tokens=[],
-                        generator=_make_generator(req.seed, embeds.device),
-                        repetition_penalty=RepetitionPenaltyLogitsProcessor(penalty=1.2),
-                        min_p=MinPLogitsWarper(min_p=0.05),
-                        top_p=TopPLogitsWarper(top_p=0.95),
-                        analyzer=analyzer,
-                    )
-                )
-        self._max_prefill_len = max(state.prefill_len for state in self._states)
+            for index, req in enumerate(initial):
+                self._slots[index] = self._build_state(index, req)
+        self._pending_initial = self._prefill_initial()
+
+    @property
+    def requests(self) -> list[SynthRequest]:
+        """Requests currently occupying slots, ordered by slot id."""
+        return [self._slots[slot].request for slot in sorted(self._slots)]
+
+    @property
+    def slot_ids(self) -> list[int]:
+        """Slot ids present in the decoder."""
+        return sorted(self._slots)
+
+    def request_for(self, index: int) -> SynthRequest:
+        """The request occupying slot ``index``."""
+        try:
+            return self._slots[index].request
+        except KeyError:
+            raise IndexError(index) from None
+
+    def gen_ref_for(self, index: int) -> dict[str, Any]:
+        """The S3Gen conditioning for request ``index``."""
+        try:
+            return self._slots[index].gen_ref
+        except KeyError:
+            raise IndexError(index) from None
+
+    def tokens_for(self, index: int) -> list[int]:
+        """Tokens decoded so far for request in slot ``index``."""
+        try:
+            return list(self._slots[index].tokens)
+        except KeyError:
+            raise IndexError(index) from None
+
+    def _build_state(self, index: int, req: SynthRequest) -> _RequestState:
+        from transformers.generation.logits_process import (
+            MinPLogitsWarper,
+            RepetitionPenaltyLogitsProcessor,
+            TopPLogitsWarper,
+        )
+
+        t3 = self._t3
+        text_tokens, cond_emb, gen_ref = self.synth._prepare_stream(req)
+        text_tokens = text_tokens.to(t3.device)
+        initial = t3.hp.start_speech_token * torch.ones_like(text_tokens[:, :1])
+        embeds, len_cond = self.synth._prefill_embeds(
+            cond_emb, text_tokens, initial, req.cfg_weight
+        )
+        bos_token = torch.tensor(
+            [[t3.hp.start_speech_token]], dtype=torch.long, device=embeds.device
+        )
+        bos_embed = t3.speech_emb(bos_token) + t3.speech_pos_emb.get_fixed_embedding(0)
+        bos_embed = torch.cat([bos_embed, bos_embed])
+        prefill_embeds = torch.cat([embeds, bos_embed], dim=1)
+        text_len = int(text_tokens.size(-1))
+        analyzer = None
+        if self._needs_alignment:
+            analyzer = _new_alignment_analyzer(
+                (int(len_cond), int(len_cond) + text_len),
+                int(t3.hp.stop_speech_token),
+            )
+        return _RequestState(
+            index=index,
+            request=req,
+            prefill_embeds=prefill_embeds,
+            prefill_len=int(prefill_embeds.size(1)),
+            generated_ids=bos_token.clone(),
+            tokens=[],
+            generator=_make_generator(req.seed, embeds.device),
+            repetition_penalty=RepetitionPenaltyLogitsProcessor(penalty=1.2),
+            min_p=MinPLogitsWarper(min_p=0.05),
+            top_p=TopPLogitsWarper(top_p=0.95),
+            gen_ref=gen_ref,
+            analyzer=analyzer,
+        )
+
+    def _active_states(self) -> list[_RequestState]:
+        return [
+            self._slots[slot]
+            for slot in sorted(self._slots)
+            if self._slots[slot] is not None and not self._slots[slot].finished
+        ]
+
+    def _pending_slots(self) -> set[int]:
+        return {item.index for item in self._pending_initial}
+
+    def _free_slot(self) -> int | None:
+        pending = self._pending_slots()
+        for slot in range(MAX_BATCH_SIZE):
+            state = self._slots.get(slot)
+            if state is None:
+                return slot
+            if state.finished and slot not in pending:
+                return slot
+        return None
 
     @property
     def has_active(self) -> bool:
-        """Whether any request still has tokens to decode."""
+        """Whether any request has tokens left to decode or emit."""
         if self._closed:
             return False
-        if self._single_decoder is not None:
-            return not self._single_done
-        return any(not state.finished for state in self._states)
+        return bool(self._pending_initial) or bool(self._active_states())
 
-    def tokens_for(self, index: int) -> list[int]:
-        """Tokens decoded so far for request ``index``."""
-        if self._single_decoder is not None:
-            if index != 0:
-                raise IndexError(index)
-            return list(self._single_tokens)
-        return list(self._states[index].tokens)
+    def can_admit(self, req: SynthRequest) -> bool:
+        """Whether ``req`` is compatible and a slot is available."""
+        if self._closed:
+            return False
+        if req.language != self._language or req.system != self._system:
+            return False
+        if len(self._active_states()) >= MAX_BATCH_SIZE:
+            return False
+        return self._free_slot() is not None
+
+    def admit(self, req: SynthRequest) -> StepToken:
+        """Prefill a compatible request alone and merge it into the batch.
+
+        Returns the request's first sampled token (indexed by its reused or new
+        slot) and makes its pending embedding ready for the next ``step()``.
+        """
+        if self._closed:
+            raise RuntimeError("decode batch is closed")
+        if req.language != self._language or req.system != self._system:
+            raise MixedBatchError(
+                "a decode batch may only hold requests with the same language and system; "
+                f"got languages {sorted({self._language, req.language})!r} and "
+                f"systems {sorted({self._system, req.system})!r} (LoRA adapters and "
+                "text rows are per language and system)"
+            )
+        self.synth._validate(req)
+        if len(self._active_states()) >= MAX_BATCH_SIZE:
+            raise ValueError(f"decode batch is full (maximum {MAX_BATCH_SIZE})")
+        slot = self._free_slot()
+        if slot is None:
+            raise ValueError(f"decode batch is full (maximum {MAX_BATCH_SIZE})")
+        with torch.inference_mode():
+            state = self._build_state(slot, req)
+        output = self._prefill_alone(state)
+        with torch.inference_mode():
+            logits_step = self._t3.speech_head(
+                output.hidden_states[-1][:, state.prefill_len - 1, :]
+            )
+            token_tensor, token = self._sample_one(state, logits_step)
+            step_token = self._record_sample(state, token_tensor, token)
+        self._slots[slot] = state
+        if not state.finished:
+            self._merge_admitted_cache(state, output.past_key_values)
+        return step_token
 
     def cancel(self, index: int) -> None:
         """Stop one request; the remaining requests continue undisturbed."""
-        if self._single_decoder is not None:
-            if index != 0:
-                raise IndexError(index)
-            self.close()
-            return
-        state = self._states[index]
+        state = self._slots.get(index)
+        if state is None:
+            raise IndexError(index)
         if not state.finished:
             state.finished = True
             state.pending_embed = None
-            if not any(not other.finished for other in self._states):
-                self.close()
+        self._pending_initial = [item for item in self._pending_initial if item.index != index]
+        self._drop_finished_from_cache()
+        if not self._active_states() and not self._pending_initial:
+            self.close()
 
     def step(self) -> list[StepToken]:
         """Advance all active requests by one speech token."""
         if self._closed:
             return []
-        if self._single_decoder is not None:
-            return self._step_single()
-        if self._past is None:
-            return self._step_prefill()
+        if self._pending_initial:
+            results = list(self._pending_initial)
+            self._pending_initial = []
+            if not self._active_states():
+                self.close()
+            return results
+        if not self._active_states():
+            return []
         return self._step_decode()
 
     def decode_all(self) -> list[list[int]]:
-        """Run until every request stops; returns the tokens per request."""
-        tokens: list[list[int]] = [[] for _ in self.requests]
+        """Run until every request stops; returns tokens per slot id."""
+        slots = sorted(self._slots)
+        results: dict[int, list[int]] = {slot: [] for slot in slots}
         while self.has_active:
             for item in self.step():
+                results.setdefault(item.index, [])
                 if item.token is not None:
-                    tokens[item.index].append(item.token)
-        return tokens
+                    results[item.index].append(item.token)
+        return [results[slot] for slot in slots]
 
     def _enter_guard(self) -> None:
         if self._guard is not None:
@@ -288,23 +365,6 @@ class BatchedDecoder:
             if getattr(config, "_attn_implementation", None) == "sdpa":
                 config._attn_implementation = "eager"
             config.output_attentions = True
-
-    def _step_single(self) -> list[StepToken]:
-        if self._single_done or self._single_decoder is None:
-            return []
-        try:
-            token_tensor = next(self._single_decoder)
-        except StopIteration:
-            self._single_done = True
-            self.close()
-            return [StepToken(0, None, True)]
-        token = int(token_tensor)
-        self._single_tokens.append(token)
-        finished = len(self._single_tokens) >= self._max_new_tokens
-        if finished:
-            self._single_done = True
-            self.close()
-        return [StepToken(0, token, finished)]
 
     def _forward(
         self,
@@ -327,16 +387,21 @@ class BatchedDecoder:
             return_dict=True,
         )
 
-    def _feed_alignment(self, output: Any, *, prefill: bool) -> None:
+    def _feed_alignment(
+        self,
+        output: Any,
+        entries: Sequence[tuple[int, _RequestState]],
+        *,
+        prefill: bool,
+    ) -> None:
         if not self._needs_alignment:
             return
         attentions = output.attentions
         if attentions is None:
             raise RuntimeError("batched alignment analysis needs attention tensors")
-        for state in self._states:
+        for row, state in entries:
             if state.finished or state.analyzer is None:
                 continue
-            row = 2 * state.index
             for buffer_idx, (layer_idx, head_idx) in enumerate(self._aligned_heads):
                 layer_attention = attentions[layer_idx]
                 if layer_attention is None:
@@ -346,19 +411,20 @@ class BatchedDecoder:
                     row_attention = row_attention[: state.prefill_len, : state.prefill_len]
                 state.analyzer.last_aligned_attns[buffer_idx] = row_attention.detach().cpu()
 
-    def _step_prefill(self) -> list[StepToken]:
+    def _prefill_initial(self) -> list[StepToken]:
         self._enter_guard()
-        t3 = self._t3
-        device = t3.device
-        max_len = self._max_prefill_len
-        batch = 2 * len(self._states)
-        first = self._states[0].prefill_embeds
+        states = sorted(self._slots.values(), key=lambda state: state.index)
+        max_len = max(state.prefill_len for state in states)
+        batch = 2 * len(states)
+        first = states[0].prefill_embeds
+        device = self._t3.device
         inputs = torch.zeros(batch, max_len, int(first.size(-1)), dtype=first.dtype, device=device)
         mask = torch.zeros(batch, max_len, dtype=torch.long, device=device)
-        for state in self._states:
-            rows = [2 * state.index, 2 * state.index + 1]
+        for pos, state in enumerate(states):
+            rows = [2 * pos, 2 * pos + 1]
             inputs[rows, : state.prefill_len] = state.prefill_embeds
             mask[rows, : state.prefill_len] = 1
+            state.valid = [True] * state.prefill_len + [False] * (max_len - state.prefill_len)
         try:
             with torch.inference_mode():
                 output = self._forward(
@@ -369,48 +435,74 @@ class BatchedDecoder:
                     past_key_values=None,
                 )
                 self._past = output.past_key_values
+                self._cache_width = max_len
+                self._row_slots = [state.index for state in states]
                 hidden = output.hidden_states[-1]
-                logits: dict[int, torch.Tensor] = {}
-                for state in self._states:
-                    if state.finished:
-                        continue
-                    rows = [2 * state.index, 2 * state.index + 1]
-                    gathered = hidden[rows, state.prefill_len - 1, :]
-                    logits[state.index] = t3.speech_head(gathered)
-                self._feed_alignment(output, prefill=True)
-                results = self._sample_all(logits)
+                logits: dict[int, Any] = {}
+                for pos, state in enumerate(states):
+                    rows = [2 * pos, 2 * pos + 1]
+                    logits[state.index] = self._t3.speech_head(
+                        hidden[rows, state.prefill_len - 1, :]
+                    )
+                self._feed_alignment(
+                    output,
+                    [(2 * pos, state) for pos, state in enumerate(states)],
+                    prefill=True,
+                )
+                results = self._sample_all(logits, states)
         except BaseException:
             self.close()
             raise
-        return self._finish_batch(results)
+        self._drop_finished_from_cache()
+        return results
+
+    def _prefill_alone(self, state: _RequestState) -> Any:
+        self._enter_guard()
+        mask = torch.ones(2, state.prefill_len, dtype=torch.long, device=self._t3.device)
+        try:
+            with torch.inference_mode():
+                output = self._forward(
+                    inputs_embeds=state.prefill_embeds,
+                    attention_mask=mask,
+                    position_ids=None,
+                    cache_position=None,
+                    past_key_values=None,
+                )
+                self._feed_alignment(output, [(0, state)], prefill=True)
+        except BaseException:
+            self.close()
+            raise
+        return output
 
     def _step_decode(self) -> list[StepToken]:
+        self._enter_guard()
         t3 = self._t3
         device = t3.device
-        batch = 2 * len(self._states)
-        first = self._states[0].prefill_embeds
+        states = self._active_states()
+        if not states:
+            return []
+        batch = 2 * len(states)
+        first = states[0].prefill_embeds
         inputs = torch.zeros(batch, 1, int(first.size(-1)), dtype=first.dtype, device=device)
-        max_len = self._max_prefill_len
-        done_forwards = self._decode_forwards
-        total_len = max_len + done_forwards + 1
-        mask = torch.ones(batch, total_len, dtype=torch.long, device=device)
         positions = torch.zeros(batch, 1, dtype=torch.long, device=device)
-        cache_pos = max_len + done_forwards
-        for state in self._states:
-            rows = [2 * state.index, 2 * state.index + 1]
-            if state.finished:
-                inputs[rows, 0, :] = 0.0
-                positions[rows, 0] = cache_pos
-                continue
+        total_len = self._cache_width + 1
+        mask = torch.zeros(batch, total_len, dtype=torch.long, device=device)
+        for pos, state in enumerate(states):
+            rows = [2 * pos, 2 * pos + 1]
             pending = state.pending_embed
             if pending is None:
                 raise RuntimeError("active request has no pending embedding")
             inputs[rows, 0, :] = pending[:, 0, :]
-            positions[rows, 0] = state.prefill_len + done_forwards
-            mask[rows] = 0
-            mask[rows, : state.prefill_len] = 1
-            mask[rows, max_len:] = 1
-        cache_position = torch.tensor([cache_pos], dtype=torch.long, device=device)
+            positions[rows, 0] = state.prefill_len + state.decode_steps
+            if len(state.valid) != self._cache_width:
+                raise RuntimeError("state mask is out of sync with the cache width")
+            row_mask = torch.tensor(
+                [1 if valid else 0 for valid in state.valid] + [1],
+                dtype=torch.long,
+                device=device,
+            )
+            mask[rows, :] = row_mask
+        cache_position = torch.tensor([self._cache_width], dtype=torch.long, device=device)
         try:
             with torch.inference_mode():
                 output = self._forward(
@@ -421,51 +513,58 @@ class BatchedDecoder:
                     past_key_values=self._past,
                 )
                 self._past = output.past_key_values
-                self._decode_forwards += 1
+                self._cache_width += 1
+                for state in states:
+                    state.valid.append(True)
+                    state.decode_steps += 1
                 hidden = output.hidden_states[-1]
-                logits: dict[int, torch.Tensor] = {}
-                for state in self._states:
-                    if state.finished:
-                        continue
-                    rows = [2 * state.index, 2 * state.index + 1]
-                    gathered = hidden[rows, 0, :]
-                    logits[state.index] = t3.speech_head(gathered)
-                self._feed_alignment(output, prefill=False)
-                results = self._sample_all(logits)
+                logits: dict[int, Any] = {}
+                for pos, state in enumerate(states):
+                    rows = [2 * pos, 2 * pos + 1]
+                    logits[state.index] = t3.speech_head(hidden[rows, 0, :])
+                self._feed_alignment(
+                    output,
+                    [(2 * pos, state) for pos, state in enumerate(states)],
+                    prefill=False,
+                )
+                results = self._sample_all(logits, states)
         except BaseException:
             self.close()
             raise
-        return self._finish_batch(results)
-
-    def _finish_batch(self, results: list[StepToken]) -> list[StepToken]:
-        if not any(not state.finished for state in self._states):
+        self._drop_finished_from_cache()
+        if not self._active_states() and not self._pending_initial:
             self.close()
         return results
 
-    def _sample_all(self, logits: dict[int, torch.Tensor]) -> list[StepToken]:
-        t3 = self._t3
+    def _sample_all(
+        self, logits: dict[int, Any], states: Sequence[_RequestState]
+    ) -> list[StepToken]:
         results: list[StepToken] = []
-        for state in self._states:
+        for state in states:
             if state.finished:
                 continue
             token_tensor, token = self._sample_one(state, logits[state.index])
-            if token is None:
-                state.finished = True
-                state.pending_embed = None
-                results.append(StepToken(state.index, None, True))
-                continue
-            state.tokens.append(token)
-            if len(state.tokens) >= self._max_new_tokens:
-                state.finished = True
-                state.pending_embed = None
-                results.append(StepToken(state.index, token, True))
-                continue
-            next_embed = t3.speech_emb(token_tensor) + t3.speech_pos_emb.get_fixed_embedding(
-                state.generated_ids.size(1) - 1
-            )
-            state.pending_embed = torch.cat([next_embed, next_embed])
-            results.append(StepToken(state.index, token, False))
+            results.append(self._record_sample(state, token_tensor, token))
         return results
+
+    def _record_sample(
+        self, state: _RequestState, token_tensor: torch.Tensor, token: int | None
+    ) -> StepToken:
+        if token is None:
+            state.finished = True
+            state.pending_embed = None
+            return StepToken(state.index, None, True)
+        state.tokens.append(token)
+        if len(state.tokens) >= self._max_new_tokens:
+            state.finished = True
+            state.pending_embed = None
+            return StepToken(state.index, token, True)
+        t3 = self._t3
+        next_embed = t3.speech_emb(token_tensor) + t3.speech_pos_emb.get_fixed_embedding(
+            state.generated_ids.size(1) - 1
+        )
+        state.pending_embed = torch.cat([next_embed, next_embed])
+        return StepToken(state.index, token, False)
 
     def _sample_one(
         self, state: _RequestState, logits_step: torch.Tensor
@@ -495,18 +594,97 @@ class BatchedDecoder:
             return next_token, None
         return next_token, token
 
+    def _drop_finished_from_cache(self) -> None:
+        active = [state.index for state in self._active_states()]
+        if self._past is None:
+            self._row_slots = []
+            self._cache_width = 0
+            return
+        if active == self._row_slots:
+            return
+        row_positions = {slot: pos for pos, slot in enumerate(self._row_slots)}
+        if not active:
+            self._past = None
+            self._row_slots = []
+            self._cache_width = 0
+            return
+        indexes: list[int] = []
+        for slot in active:
+            pos = row_positions.get(slot)
+            if pos is None:
+                raise RuntimeError(f"active slot {slot} has no rows in the decode cache")
+            indexes.extend([2 * pos, 2 * pos + 1])
+        for layer in self._past.layers:
+            layer.keys = layer.keys[indexes]
+            layer.values = layer.values[indexes]
+        self._row_slots = active
+
+    def _merge_admitted_cache(self, state: _RequestState, prefill_past: Any) -> None:
+        existing = [
+            other
+            for other in self._slots.values()
+            if other is not None and not other.finished and other.index != state.index
+        ]
+        new_slots = sorted([other.index for other in existing] + [state.index])
+        old_width = self._cache_width
+        width = max(old_width, state.prefill_len)
+        if not existing:
+            if width == state.prefill_len:
+                self._past = prefill_past
+                self._row_slots = [state.index]
+                self._cache_width = width
+                state.valid = [True] * state.prefill_len
+                return
+            # Defensive: an empty active batch should have zero width.
+            old_width = 0
+            self._past = None
+        if self._past is not None:
+            old_rows = {slot: pos for pos, slot in enumerate(self._row_slots)}
+            for layer_idx, old_layer in enumerate(self._past.layers):
+                old_keys = old_layer.keys
+                old_values = old_layer.values
+                prefill_layer = prefill_past.layers[layer_idx]
+                new_keys = torch.zeros(
+                    2 * len(new_slots),
+                    int(old_keys.shape[1]),
+                    width,
+                    int(old_keys.shape[3]),
+                    dtype=old_keys.dtype,
+                    device=old_keys.device,
+                )
+                new_values = torch.zeros_like(new_keys)
+                for pos, slot in enumerate(new_slots):
+                    rows = slice(2 * pos, 2 * pos + 2)
+                    if slot == state.index:
+                        new_keys[rows, :, : state.prefill_len, :] = prefill_layer.keys[
+                            :, :, : state.prefill_len, :
+                        ].to(dtype=old_keys.dtype, device=old_keys.device)
+                        new_values[rows, :, : state.prefill_len, :] = prefill_layer.values[
+                            :, :, : state.prefill_len, :
+                        ].to(dtype=old_keys.dtype, device=old_keys.device)
+                    else:
+                        old_pos = old_rows[slot]
+                        old_rows_slice = slice(2 * old_pos, 2 * old_pos + 2)
+                        new_keys[rows, :, :old_width, :] = old_keys[old_rows_slice]
+                        new_values[rows, :, :old_width, :] = old_values[old_rows_slice]
+                old_layer.keys = new_keys
+                old_layer.values = new_values
+            for other in existing:
+                other.valid.extend([False] * (width - old_width))
+            self._cache_width = width
+            self._row_slots = new_slots
+        state.valid = [True] * state.prefill_len + [False] * (width - state.prefill_len)
+
     def close(self) -> None:
         """Restore attention state and release the KV cache."""
         if self._closed:
             return
         self._closed = True
-        if self._single_decoder is not None:
-            self._single_done = True
-            close = getattr(self._single_decoder, "close", None)
-            if callable(close):
-                close()
+        self._pending_initial = []
         guard, self._guard = self._guard, None
         self._past = None
+        self._cache_width = 0
+        self._row_slots = []
         if guard is not None:
             guard.__exit__(None, None, None)
 
@@ -526,10 +704,11 @@ class BatchedDecoder:
 class ChatterboxBatchStream:
     """Micro-batched streaming session with per-request chunk emission.
 
-    Wraps one :class:`BatchedDecoder` and one chunk emitter per request, so
-    every request keeps the single-request chunk schedule (first chunk after
+    Wraps one :class:`BatchedDecoder` and a chunk emitter per slot, so every
+    request keeps the single-request chunk schedule (first chunk after
     ``first_chunk_tokens`` tokens, then every ``chunk_tokens``, 20 ms
-    crossfade) while the T3 backbone advances them together.
+    crossfade) while the T3 backbone advances active requests together.
+    ``admit(req)`` adds a compatible request to the running session.
     """
 
     def __init__(
@@ -544,38 +723,58 @@ class ChatterboxBatchStream:
             raise ValueError("chunk token counts must be positive")
         from polyglot_tts.model.synth import StreamEmitter
 
+        self._synth = synth
+        self._first_chunk_tokens = first_chunk_tokens
+        self._chunk_tokens = chunk_tokens
         self._decoder = BatchedDecoder(synth, requests)
-        self._emitters = [
-            StreamEmitter(
-                synth,
-                self._decoder.gen_ref_for(index),
-                first_chunk_tokens,
-                chunk_tokens,
-                seed=self._decoder.requests[index].seed,
-            )
-            for index in range(len(self._decoder.requests))
-        ]
+        self._emitters: dict[int, StreamEmitter] = {}
+        for slot in self._decoder.slot_ids:
+            self._emitters[slot] = self._new_emitter(slot)
         self._closed = False
+
+    def _new_emitter(self, slot: int) -> Any:
+        from polyglot_tts.model.synth import StreamEmitter
+
+        return StreamEmitter(
+            self._synth,
+            self._decoder.gen_ref_for(slot),
+            self._first_chunk_tokens,
+            self._chunk_tokens,
+            seed=self._decoder.request_for(slot).seed,
+        )
+
+    @property
+    def slot_ids(self) -> list[int]:
+        return sorted(self._emitters)
 
     @property
     def has_active(self) -> bool:
         return not self._closed and self._decoder.has_active
 
+    def _process_item(self, item: StepToken) -> BatchUpdate:
+        emitter = self._emitters[item.index]
+        chunks: list[FloatArray] = []
+        if item.token is not None:
+            chunk = emitter.push_token(item.token)
+            if chunk is not None:
+                chunks.append(chunk)
+        if item.finished:
+            chunks.extend(emitter.finish())
+        return BatchUpdate(item.index, tuple(chunks), item.finished)
+
+    def admit(self, request: SynthRequest) -> BatchUpdate:
+        """Admit a compatible request into the running session."""
+        if self._closed:
+            raise RuntimeError("batch stream is closed")
+        item = self._decoder.admit(request)
+        self._emitters[item.index] = self._new_emitter(item.index)
+        return self._process_item(item)
+
     def step(self) -> list[BatchUpdate]:
         """Advance one decoding step and return updates with any ready chunks."""
         if self._closed:
             return []
-        updates: list[BatchUpdate] = []
-        for item in self._decoder.step():
-            emitter = self._emitters[item.index]
-            chunks: list[FloatArray] = []
-            if item.token is not None:
-                chunk = emitter.push_token(item.token)
-                if chunk is not None:
-                    chunks.append(chunk)
-            if item.finished:
-                chunks.extend(emitter.finish())
-            updates.append(BatchUpdate(item.index, tuple(chunks), item.finished))
+        updates = [self._process_item(item) for item in self._decoder.step()]
         if not self._decoder.has_active:
             self.close()
         return updates
@@ -583,6 +782,7 @@ class ChatterboxBatchStream:
     def cancel(self, index: int) -> None:
         """Cancel one member without affecting the rest of the batch."""
         self._decoder.cancel(index)
+        self._emitters.pop(index, None)
 
     def close(self) -> None:
         if self._closed:

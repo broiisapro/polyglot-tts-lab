@@ -4,7 +4,8 @@
 subclass keeps its deterministic tone and exact chunk schedule but exposes
 `start_batch`, so the micro-batching worker can advance up to N requests per
 step and tests can inspect the formed batches, exercise cancellation of one
-member and verify FIFO fairness across languages.
+member, verify FIFO fairness across languages and test continuous admission of
+compatible requests into a running batch.
 """
 
 from __future__ import annotations
@@ -15,6 +16,8 @@ from dataclasses import dataclass
 
 from polyglot_tts.fakes import SAMPLES_PER_TOKEN, FakeSynthesizer
 from polyglot_tts.types import FloatArray, SynthRequest
+
+MAX_FAKE_BATCH_SIZE = 4
 
 
 @dataclass(frozen=True)
@@ -46,29 +49,56 @@ class _FakeBatchSession:
         requests: Sequence[SynthRequest],
         first_chunk_tokens: int,
         chunk_tokens: int,
+        *,
+        batch_record: list[SynthRequest] | None = None,
     ) -> None:
         if first_chunk_tokens <= 0 or chunk_tokens <= 0:
             raise ValueError("chunk token counts must be positive")
         self.synth = synth
-        self.states: list[_FakeRequestState] = []
+        self.first_chunk_tokens = first_chunk_tokens
+        self.chunk_tokens = chunk_tokens
+        self.batch_record = batch_record if batch_record is not None else list(requests)
+        self.states: dict[int, _FakeRequestState] = {}
         for index, request in enumerate(requests):
-            synth._register(request)
-            n_tokens = synth._n_speech_tokens(request.text)
-            samples = synth._render(request, n_tokens)
-            self.states.append(
-                _FakeRequestState(
-                    index=index,
-                    request=request,
-                    samples=samples,
-                    n_tokens=n_tokens,
-                    chunk_tokens=chunk_tokens,
-                    next_emit_at=min(first_chunk_tokens, n_tokens),
-                )
-            )
+            self.states[index] = self._new_state(index, request)
+
+    def _new_state(self, index: int, request: SynthRequest) -> _FakeRequestState:
+        self.synth._register(request)
+        n_tokens = self.synth._n_speech_tokens(request.text)
+        samples = self.synth._render(request, n_tokens)
+        return _FakeRequestState(
+            index=index,
+            request=request,
+            samples=samples,
+            n_tokens=n_tokens,
+            chunk_tokens=self.chunk_tokens,
+            next_emit_at=min(self.first_chunk_tokens, n_tokens),
+        )
+
+    @property
+    def slot_ids(self) -> list[int]:
+        return sorted(self.states)
 
     @property
     def has_active(self) -> bool:
-        return any(not state.finished for state in self.states)
+        return any(not state.finished for state in self.states.values())
+
+    def _free_slot(self) -> int | None:
+        for slot, state in sorted(self.states.items()):
+            if state.finished:
+                return slot
+        for slot in range(MAX_FAKE_BATCH_SIZE):
+            if slot not in self.states:
+                return slot
+        return None
+
+    def admit(self, request: SynthRequest) -> FakeBatchUpdate:
+        slot = self._free_slot()
+        if slot is None:
+            raise ValueError(f"decode batch is full (maximum {MAX_FAKE_BATCH_SIZE})")
+        self.states[slot] = self._new_state(slot, request)
+        self.batch_record.append(request)
+        return FakeBatchUpdate(slot, (), False)
 
     def step(self) -> list[FakeBatchUpdate]:
         if not self.has_active:
@@ -76,7 +106,8 @@ class _FakeBatchSession:
         if self.synth.token_delay_s > 0:
             time.sleep(self.synth.token_delay_s)
         updates: list[FakeBatchUpdate] = []
-        for state in self.states:
+        for slot in sorted(self.states):
+            state = self.states[slot]
             if state.finished:
                 continue
             state.decoded += 1
@@ -91,14 +122,17 @@ class _FakeBatchSession:
                 if state.decoded >= state.n_tokens:
                     state.finished = True
                     finished = True
-            updates.append(FakeBatchUpdate(state.index, tuple(chunks), finished))
+            updates.append(FakeBatchUpdate(slot, tuple(chunks), finished))
         return updates
 
     def cancel(self, index: int) -> None:
-        self.states[index].finished = True
+        state = self.states.get(index)
+        if state is None:
+            raise IndexError(index)
+        state.finished = True
 
     def close(self) -> None:
-        for state in self.states:
+        for state in self.states.values():
             state.finished = True
 
 
@@ -117,5 +151,12 @@ class BatchingFakeSynthesizer(FakeSynthesizer):
         chunk_tokens: int = 50,
     ) -> _FakeBatchSession:
         """Start a batched session for ``requests`` and record the batch."""
-        self.batches.append(list(requests))
-        return _FakeBatchSession(self, requests, first_chunk_tokens, chunk_tokens)
+        record = list(requests)
+        self.batches.append(record)
+        return _FakeBatchSession(
+            self,
+            requests,
+            first_chunk_tokens,
+            chunk_tokens,
+            batch_record=record,
+        )

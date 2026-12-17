@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from typing import Any
 
 import gradio as gr
@@ -17,8 +18,8 @@ import torch
 from polyglot_tts import config as server_config
 from polyglot_tts.fakes import FakeSynthesizer
 from polyglot_tts.model import adapters as hub_adapters
+from polyglot_tts.model import synth as synth_module
 from polyglot_tts.model.adapters import AdapterLocation
-from polyglot_tts.model.synth import ChatterboxSynth
 from polyglot_tts.types import SynthRequest
 
 SPACE_DIR = Path(__file__).resolve().parents[1]
@@ -209,23 +210,72 @@ def test_hub_adapter_sources_cover_all_languages(monkeypatch) -> None:
 def test_load_real_engine_uses_hub_adapters_and_cuda_or_cpu(monkeypatch) -> None:
     recorded: dict[str, Any] = {}
 
-    def fake_from_config(cls: type[ChatterboxSynth], **kwargs: Any) -> FakeSynthesizer:
-        recorded.update(kwargs)
-        return FakeSynthesizer()
+    class FakeSynth:
+        def __init__(self, model_config: Any, **kwargs: Any) -> None:
+            recorded["model_config"] = model_config
+            recorded.update(kwargs)
 
+    monkeypatch.setattr(synth_module, "ChatterboxSynth", FakeSynth)
     monkeypatch.setattr(space, "resolve_hub_adapters", lambda: (Path("/snap"), Path("/tok")))
-    monkeypatch.setattr(ChatterboxSynth, "from_config", classmethod(fake_from_config))
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    space.load_real_engine()
+    assert isinstance(space.load_real_engine(), FakeSynth)
     assert recorded["device"] == "cuda"
     assert recorded["adapter_dir"] == Path("/snap")
     assert recorded["tokenizer_dir"] == Path("/tok")
     assert recorded["voices_path"] == space.VOICES_PATH
+    assert recorded["model_config"].repo == "ResembleAI/chatterbox"
+    assert set(recorded["language_configs"]) == set(server_config.LANGUAGES)
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     space.load_real_engine()
     assert recorded["device"] == "cpu"
+
+
+def test_real_engine_loader_works_from_space_only_layout(monkeypatch, tmp_path) -> None:
+    """The Space has only space/ files; configs must load from the Space, not the repo."""
+    copied_space = tmp_path / "space"
+    copied_space.mkdir()
+    for name in ("app.py", "README.md", "requirements.txt", "configs", "voices"):
+        source = SPACE_DIR / name
+        target = copied_space / name
+        if source.is_dir():
+            shutil.copytree(source, target)
+        else:
+            shutil.copy2(source, target)
+    workdir = tmp_path / "work"
+    workdir.mkdir()
+    monkeypatch.chdir(workdir)
+
+    name = "polyglot_space_app_layout"
+    spec = importlib.util.spec_from_file_location(name, copied_space / "app.py")
+    assert spec is not None and spec.loader is not None
+    copied_app = importlib.util.module_from_spec(spec)
+    sys.modules[name] = copied_app
+    spec.loader.exec_module(copied_app)
+
+    def fail_repo_lookup(relative: Path) -> Path:
+        raise FileNotFoundError(f"repo lookup is unavailable in a Space: {relative}")
+
+    monkeypatch.setattr(synth_module, "_find_repo_file", fail_repo_lookup)
+    fake_bundle = SimpleNamespace(
+        t3=SimpleNamespace(),
+        s3gen=SimpleNamespace(),
+        ve=SimpleNamespace(),
+        device="cpu",
+        tokenizer=SimpleNamespace(tokenizer=SimpleNamespace()),
+    )
+    monkeypatch.setattr(synth_module, "load_chatterbox", lambda source, device=None: fake_bundle)
+    import perth
+
+    monkeypatch.setattr(perth, "PerthImplicitWatermarker", lambda: SimpleNamespace())
+    monkeypatch.setattr(
+        copied_app, "resolve_hub_adapters", lambda: (tmp_path / "adapters", tmp_path / "tokenizer")
+    )
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+
+    engine = copied_app.load_real_engine()
+    assert engine.base_only is True
 
 
 def test_check_cli_uses_fake_engine_and_prints_space_ok() -> None:

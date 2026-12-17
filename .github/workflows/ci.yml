@@ -50,7 +50,7 @@ jobs:
       - name: Space tests
         run: uv run pytest space/tests -q
       - name: Core ML export tests
-        run: uv run pytest tests/model/test_export.py -q
+        run: uv run python -c 'import coremltools' && uv run pytest tests/model/test_export.py -q -rs
 
   integrations:
     runs-on: ubuntu-latest

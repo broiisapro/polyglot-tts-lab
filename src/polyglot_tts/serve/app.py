@@ -23,6 +23,7 @@ from fastapi import FastAPI, Request, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from starlette.types import ASGIApp, Receive, Scope, Send
 
 from polyglot_tts.errors import (
     PolyglotTTSError,
@@ -33,7 +34,13 @@ from polyglot_tts.errors import (
 from polyglot_tts.serve import sysinfo
 from polyglot_tts.serve.engine import BusyError, Engine
 from polyglot_tts.serve.protocol import (
+    MAX_LANGUAGE_CHARS,
+    MAX_REQUEST_BYTES,
+    MAX_REQUEST_ID_CHARS,
     MAX_TEXT_CHARS,
+    MAX_VOICE_ID_CHARS,
+    MAX_WS_MESSAGE_BYTES,
+    VOICE_ID_PATTERN,
     EndMessage,
     ErrorCode,
     ErrorMessage,
@@ -45,6 +52,11 @@ from polyglot_tts.serve.protocol import (
 from polyglot_tts.serve.streaming import float32_to_pcm16le
 from polyglot_tts.types import SynthRequest
 
+DEFAULT_WS_IDLE_TIMEOUT_S = 60.0
+MAX_ERROR_FIELD_CHARS = 64
+MAX_ERROR_MESSAGE_CHARS = 200
+MAX_ERROR_TOTAL_CHARS = 240
+
 
 class SynthBody(BaseModel):
     """JSON body of ``POST /v1/tts``: the ``SynthRequest`` fields."""
@@ -52,12 +64,91 @@ class SynthBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     text: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
-    language: str
-    voice_id: str = "default"
+    language: str = Field(max_length=MAX_LANGUAGE_CHARS)
+    voice_id: str = Field(
+        default="default", max_length=MAX_VOICE_ID_CHARS, pattern=VOICE_ID_PATTERN
+    )
     system: Literal["base", "ft"] = "ft"
     seed: int = 1337
     temperature: float = 0.8
     cfg_weight: float = 0.5
+
+
+class BodySizeLimitMiddleware:
+    """Reject oversized HTTP request bodies before JSON parsing."""
+
+    def __init__(self, app: ASGIApp, max_bytes: int = MAX_REQUEST_BYTES) -> None:
+        self.app = app
+        self.max_bytes = max_bytes
+
+    @staticmethod
+    async def _reject(
+        scope: Scope,
+        receive: Receive,
+        send: Send,
+        status_code: int,
+        message: str,
+    ) -> None:
+        response = JSONResponse(
+            status_code=status_code, content={"code": "internal", "message": message}
+        )
+        await response(scope, receive, send)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        headers = scope.get("headers", [])
+        declared: str | None = None
+        for raw_name, raw_value in headers:
+            if raw_name.lower() == b"content-length":
+                declared = raw_value.decode("latin-1")
+                break
+        if declared is not None:
+            try:
+                content_length = int(declared)
+            except ValueError:
+                await self._reject(scope, receive, send, 400, "invalid content-length")
+                return
+            if content_length > self.max_bytes:
+                await self._reject(scope, receive, send, 413, "request body too large")
+                return
+        method = str(scope.get("method", "GET")).upper()
+        header_names = {name.lower() for name, _ in headers}
+        has_body = (
+            method in ("POST", "PUT", "PATCH")
+            or b"content-length" in header_names
+            or b"transfer-encoding" in header_names
+        )
+        if not has_body:
+            await self.app(scope, receive, send)
+            return
+        body = bytearray()
+        while True:
+            message = await receive()
+            if message.get("type") == "http.disconnect":
+                await self._reject(scope, receive, send, 400, "incomplete request body")
+                return
+            if message.get("type") != "http.request":
+                continue
+            chunk = message.get("body", b"") or b""
+            body.extend(chunk)
+            if len(body) > self.max_bytes:
+                await self._reject(scope, receive, send, 413, "request body too large")
+                return
+            if not message.get("more_body", False):
+                break
+        sent = False
+        captured = bytes(body)
+
+        async def replay_receive() -> Any:
+            nonlocal sent
+            if not sent:
+                sent = True
+                return {"type": "http.request", "body": captured, "more_body": False}
+            return await receive()
+
+        await self.app(scope, replay_receive, send)
 
 
 class _HttpError(Exception):
@@ -88,10 +179,19 @@ def error_code_for(exc: BaseException) -> ErrorCode:
 
 
 def _validation_error_code(exc: ValidationError | RequestValidationError) -> ErrorCode:
-    for error in exc.errors():
+    errors = exc.errors()
+    for error in errors:
         location = [str(part) for part in error.get("loc", ())]
         if error.get("type") == "string_too_long" and "text" in location:
             return "text_too_long"
+    for error in errors:
+        location = [str(part) for part in error.get("loc", ())]
+        if "voice_id" in location:
+            return "unknown_voice"
+    for error in errors:
+        location = [str(part) for part in error.get("loc", ())]
+        if "language" in location:
+            return "unsupported_language"
     return "internal"
 
 
@@ -100,14 +200,24 @@ def _validation_error_message(exc: ValidationError | RequestValidationError) -> 
     if not errors:
         return "invalid request"
     first = errors[0]
-    location = ".".join(str(part) for part in first.get("loc", ()) if part != "body")
+    parts = [
+        str(part) if len(str(part)) <= MAX_ERROR_FIELD_CHARS else "<field>"
+        for part in first.get("loc", ())
+        if part != "body"
+    ]
+    location = ".".join(parts)
     message = str(first.get("msg", "invalid request"))
-    return f"{location}: {message}" if location else message
+    if len(message) > MAX_ERROR_MESSAGE_CHARS:
+        message = message[: MAX_ERROR_MESSAGE_CHARS - 3] + "..."
+    full = f"{location}: {message}" if location else message
+    if len(full) > MAX_ERROR_TOTAL_CHARS:
+        full = full[: MAX_ERROR_TOTAL_CHARS - 3] + "..."
+    return full
 
 
 def _request_id(message: dict[str, Any]) -> str:
     value = message.get("request_id")
-    return value if isinstance(value, str) else ""
+    return value[:MAX_REQUEST_ID_CHARS] if isinstance(value, str) else ""
 
 
 def _wav_bytes(pcm16le: bytes, sample_rate: int) -> bytes:
@@ -157,6 +267,9 @@ async def _read_messages(websocket: WebSocket, inbox: asyncio.Queue[dict[str, An
             text = message.get("text")
             if text is None:
                 continue
+            if len(text) > MAX_WS_MESSAGE_BYTES or len(text.encode("utf-8")) > MAX_WS_MESSAGE_BYTES:
+                await inbox.put({"type": "_too_large"})
+                continue
             try:
                 payload = json.loads(text)
             except json.JSONDecodeError:
@@ -193,6 +306,9 @@ async def _handle_control(
         return None
     if kind == "_invalid_json":
         await _send_error(websocket, "", "internal", "messages must be JSON objects")
+        return None
+    if kind == "_too_large":
+        await _send_error(websocket, "", "internal", "message too large")
         return None
     await _send_error(websocket, _request_id(item), "internal", "unrecognised message type")
     return None
@@ -282,7 +398,7 @@ async def _serve_request(
     finally:
         job.cancel()
 
-    if cancelled:
+    if cancelled or job.stats is None:
         await _send_error(websocket, message.request_id, "cancelled", "request cancelled")
         return True
     stats = job.stats
@@ -314,8 +430,13 @@ def create_app(
     on_ready: Callable[[], None] | None = None,
     vocoder: str = "torch",
     batching: int = 1,
+    ws_idle_timeout_s: float | None = DEFAULT_WS_IDLE_TIMEOUT_S,
 ) -> FastAPI:
     """Build the ASGI app around one engine instance."""
+    if ws_idle_timeout_s is not None and ws_idle_timeout_s < 0:
+        raise ValueError("ws_idle_timeout_s must not be negative")
+    if ws_idle_timeout_s == 0:
+        ws_idle_timeout_s = None
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> AsyncIterator[None]:
@@ -333,6 +454,7 @@ def create_app(
         description="Streaming WebSocket TTS with preset voices only.",
         lifespan=lifespan,
     )
+    app.add_middleware(BodySizeLimitMiddleware, max_bytes=MAX_REQUEST_BYTES)
 
     @app.exception_handler(_HttpError)
     async def _on_http_error(_: Request, exc: _HttpError) -> JSONResponse:
@@ -403,7 +525,15 @@ def create_app(
         reader = asyncio.create_task(_read_messages(websocket, inbox))
         try:
             while True:
-                message = await inbox.get()
+                try:
+                    if ws_idle_timeout_s is None:
+                        message = await inbox.get()
+                    else:
+                        message = await asyncio.wait_for(inbox.get(), timeout=ws_idle_timeout_s)
+                except TimeoutError:
+                    with contextlib.suppress(Exception):
+                        await websocket.close(code=1000, reason="idle timeout")
+                    break
                 if message is None:
                     break
                 kind = message.get("type")
@@ -432,6 +562,8 @@ def create_app(
                     continue
                 elif kind == "_invalid_json":
                     await _send_error(websocket, "", "internal", "messages must be JSON objects")
+                elif kind == "_too_large":
+                    await _send_error(websocket, "", "internal", "message too large")
                 else:
                     await _send_error(
                         websocket,

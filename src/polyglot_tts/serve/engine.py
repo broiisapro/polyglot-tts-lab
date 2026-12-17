@@ -183,6 +183,15 @@ class _JobQueue:
             self._items.append(None)
             self._condition.notify()
 
+    def close(self) -> list[EngineJob]:
+        """Clear queued work, append the shutdown sentinel and return queued jobs."""
+        with self._condition:
+            queued = [item for item in self._items if isinstance(item, EngineJob)]
+            self._items.clear()
+            self._items.append(None)
+            self._condition.notify_all()
+        return queued
+
     def get(self) -> EngineJob | None:
         with self._condition:
             while not self._items:
@@ -265,6 +274,9 @@ class Engine:
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
         self._stopped = threading.Event()
+        self._stopping = threading.Event()
+        self._active_lock = threading.Lock()
+        self._active_jobs: set[EngineJob] = set()
         self._error: BaseException | None = None
         self._languages: tuple[str, ...] = ()
         self._voices: tuple[str, ...] = ()
@@ -303,6 +315,10 @@ class Engine:
             raise RuntimeError("engine already started")
         self._loop = asyncio.get_running_loop()
         self._jobs = _JobQueue(self._queue_depth)
+        self._stopped.clear()
+        self._stopping.clear()
+        with self._active_lock:
+            self._active_jobs.clear()
         self._thread = threading.Thread(target=self._run, name=WORKER_THREAD_NAME, daemon=True)
         self._thread.start()
         ready = await asyncio.to_thread(self._ready.wait, self._start_timeout_s)
@@ -312,11 +328,22 @@ class Engine:
             raise self._error
 
     async def stop(self) -> None:
-        """Stop the worker thread once queued work is drained or cancelled."""
+        """Stop the worker thread, cancelling queued and in-flight jobs."""
         jobs = self._jobs
         if jobs is None or self._thread is None:
             return
-        jobs.put_sentinel()
+        queued = jobs.close()
+        with self._active_lock:
+            self._stopping.set()
+            active = list(self._active_jobs)
+        for job in queued:
+            job.cancel()
+            if isinstance(job, SynthJob):
+                job._fail(RuntimeError("engine stopped"))
+            else:
+                job._complete(None)
+        for job in active:
+            job.cancel()
         await asyncio.to_thread(self._stopped.wait, self._stop_timeout_s)
         self._jobs = None
         self._loop = None
@@ -365,6 +392,27 @@ class Engine:
                 self._error = exc
         self._stopped.set()
 
+    def _claim(self, jobs: Sequence[EngineJob]) -> bool:
+        """Mark jobs active unless shutdown has already begun."""
+        with self._active_lock:
+            if self._stopping.is_set():
+                return False
+            self._active_jobs.update(jobs)
+            return True
+
+    def _release(self, jobs: Sequence[EngineJob]) -> None:
+        with self._active_lock:
+            for job in jobs:
+                self._active_jobs.discard(job)
+
+    def _abort_claimed(self, job: EngineJob) -> None:
+        """Finish a job that was queued when shutdown started."""
+        job.cancel()
+        if isinstance(job, SynthJob):
+            self._post(job._fail, RuntimeError("engine stopped"))
+        else:
+            self._post(job._complete, None)
+
     def _work(self) -> None:
         loop = self._loop
         jobs = self._jobs
@@ -382,11 +430,30 @@ class Engine:
                         job,
                         *jobs.take_compatible(job, self._batching - 1, key=_batch_key),
                     ]
-                    self._run_batch(batch)
+                    if not self._claim(batch):
+                        for member in batch:
+                            self._abort_claimed(member)
+                        continue
+                    try:
+                        self._run_batch(batch)
+                    finally:
+                        self._release(batch)
                 else:
-                    self._run_stream(job)
+                    if not self._claim([job]):
+                        self._abort_claimed(job)
+                        continue
+                    try:
+                        self._run_stream(job)
+                    finally:
+                        self._release([job])
             elif isinstance(job, SynthJob):
-                self._run_synth(job)
+                if not self._claim([job]):
+                    self._abort_claimed(job)
+                    continue
+                try:
+                    self._run_synth(job)
+                finally:
+                    self._release([job])
             else:  # pragma: no cover - guarded by construction
                 raise RuntimeError(f"unsupported job type: {type(job).__name__}")
 

@@ -218,6 +218,7 @@ class BuildReport:
     clips: int
     out: Path
     empty: bool = False
+    empty_audio: bool = False
     dialogue: int = 0
 
 
@@ -528,6 +529,7 @@ def build_site(
     out = Path(out)
     manifest_path = audio / "sentences.json"
     empty = False
+    empty_audio = False
     sentences: SiteSentences | None = None
     if manifest_path.is_file():
         sentences = load_sentences(manifest_path)
@@ -540,12 +542,10 @@ def build_site(
         if not summaries:
             empty = True
         else:
-            raise FileNotFoundError(
-                f"no sentence manifest at {manifest_path}; run `ptl site render-audio` first"
-            )
+            empty_audio = True
     bench_tables = [_bench_view(report) for report, _raw in load_bench_reports(results)]
     language_configs = load_language_configs(languages_dir)
-    if empty:
+    if empty or empty_audio:
         grid: list[LanguageGrid] = []
     else:
         assert sentences is not None
@@ -589,6 +589,7 @@ def build_site(
     payload = template.render(
         grid=grid,
         empty=empty,
+        empty_audio=empty_audio,
         n_languages=len(grid),
         n_systems=2,
         n_sentences=len(grid[0].sentences) if grid else 0,
@@ -611,5 +612,6 @@ def build_site(
         clips=clips,
         out=out,
         empty=empty,
+        empty_audio=empty_audio,
         dialogue=len(dialogue_clips),
     )

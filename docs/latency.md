@@ -290,3 +290,40 @@ vocoder export, and then prototype a Core ML stateful (`mlstate`) decoder with
 explicit cache state plus an exportable top-p/min-p sampler and a host-side
 alignment analyzer; gate it on a tiny-model S4a-style spectral/token check and a
 real-weight TTFA/RTF comparison.
+
+## Streaming first-chunk latency audit
+
+Profile target: tiny randomly initialised T3 (2 layers, hidden size 64, CPU),
+`FakeS3Gen` test vocoder, real Perth watermarker, `system="ft"`, Punjabi text
+`ਸਤ ਸ੍ਰੀ ਅਕਾਲ ਜੀ`, `first_chunk_tokens=25`, `chunk_tokens=50`, decode cap 40
+tokens. Measurements are warm requests (after two warm-ups), median of 15
+requests per process, two consecutive runs averaged; times are milliseconds.
+"WebSocket send" is the server-side duration of the first binary frame's
+`send_bytes` call on a live `Engine` + `create_app` server (client-observed
+TTFA is about 3–4 ms higher with event-loop/transport scheduling noise of
+~1–3 ms). Prefill is the first backbone forward; "first 25 tokens" is the
+decode/sampling/analyzer loop after the prefill forward up to the 25th token;
+vocoder and watermark are the first chunk's passes.
+
+| Stage | Before (ms) | After (ms) | Note |
+|---|---:|---:|---|
+| Text tokenisation | 0.038 | 0.005 | Cached text-token tensor by `(system, language, text)` (LRU 256); returns a clone |
+| Conditioning / request prep | 1.180 | 0.163 | Voice registry read once per synth; adapter rows and LoRA controller reused; active same-language fast path; T3 conditioning embedding computed once per voice |
+| T3 prefill | 0.526 | 0.546 | Unchanged (noise) |
+| First 25 tokens (decode/sampling/analyzer) | 20.660 | 20.843 | Tiny CPU unchanged; removed per-token `cfg` tensor creation, second host copy on yield, and analyzer `.item()` sync |
+| Vocoder (fake tiny vocoder) | 0.084 | 0.092 | Unchanged (noise); real S3Gen/export timings belong to bench results |
+| Watermark (Perth) | 2.745 | 2.920 | Unchanged (noise) |
+| First-chunk synth total (build + decode + vocode + watermark) | 25.150 | 24.794 | Stream build alone: 1.27 → 0.17 ms |
+| WebSocket send (first frame) | 1.207 | 1.291 | Unchanged within noise |
+
+Before the audit, every streaming request rebuilt a fresh `T3Cond` clone,
+ran `prepare_conditioning` through the conditioner, re-tokenised the text,
+re-read the voice registry YAML twice (`_validate` and `_conditionals`), and
+on each `ft` request re-activated the adapter and re-loaded
+`text_rows.safetensors` from disk. Those caches only remove duplicate work:
+cold first requests still compute each value once, and all decoding maths,
+sampling order, crossfade and watermarking are unchanged. Bit-identical output
+golden tests (exact token sequences, chunk lengths and float32 audio SHA-256
+for base, ft and multilingual tiny streams) live in
+`tests/model/test_ttfa_audit.py`, alongside tests that tokenisation,
+conditioning, adapter-row loading and registry loading each happen once.

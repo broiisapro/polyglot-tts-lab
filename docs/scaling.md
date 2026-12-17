@@ -179,10 +179,14 @@ config and prints the upload/download lists without contacting Modal.
 
 `ptl cloud run` builds a job payload (validated by tests) and calls the Modal
 app in `src/polyglot_tts/cloud/modal_app.py` (`App("polyglot-tts-scale")`,
-GPU `A100-40GB`). The job uploads one language's processed manifests
-(`data/processed/<lang>/{train,val}.jsonl`), precompute cache
-(`data/cache/<lang>`), tokenizer assets, the scale config, the CUDA-permitting
-model config, eval items/audio, and the source tree/lockfile; inside the GPU
+GPU `A100-40GB`). The Modal image bakes in the project directory with
+`Image.add_local_dir(..., remote_path="/app")` (covering every path in the
+job's upload list: one language's processed manifests
+`data/processed/<lang>/{train,val}.jsonl`, precompute cache
+`data/cache/<lang>`, tokenizer assets, the scale config, the CUDA-permitting
+model config, eval items/audio, and the source tree/lockfile), installs the
+project with `uv sync --frozen` inside the image, and mounts a
+`modal.Volume` at `/app/vol` for data/outputs persistence. Inside the GPU
 container it runs three commands in order:
 
 1. `ptl train precompute --lang <lang> --device cuda ...`;
@@ -191,7 +195,9 @@ container it runs three commands in order:
 3. `ptl eval --lang <lang> --engine chatterbox --asr faster-whisper
    --model-config <cloud model config> ...`.
 
-The run downloads `artifacts/adapters/<lang>/` and writes
+The remote function returns the adapter files (base64 in the outcome) plus
+the evaluation summary; the local CLI materialises every path in the job's
+download list — `artifacts/adapters/<lang>/` and
 `results/scaling/<lang>-<hours>h.json` (`ScalingPoint` schema above, with the
 provider, GPU, cost and embedded evaluation summary), which the report picks
 up as described in the report section.

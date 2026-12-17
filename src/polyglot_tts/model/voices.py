@@ -7,11 +7,12 @@ No public API, CLI flag or endpoint accepts reference audio from a user.
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 
 from polyglot_tts.audio import load_audio, save_wav
 from polyglot_tts.errors import UnknownVoiceError
@@ -22,6 +23,7 @@ ANCHOR_DIR = Path("artifacts") / "voices"
 ANCHOR_SENTENCE = "The quick brown fox jumps over the lazy dog."
 ANCHOR_LANGUAGE = "en"
 ANCHOR_SEED = 1337
+VOICE_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
 
 
 class Voice(BaseModel):
@@ -53,6 +55,16 @@ class VoiceRegistry(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     voices: dict[str, Voice]
+
+    @field_validator("voices")
+    @classmethod
+    def _check_voice_ids(cls, value: dict[str, Voice]) -> dict[str, Voice]:
+        for voice_id in value:
+            if not VOICE_ID_PATTERN.fullmatch(voice_id):
+                raise ValueError(
+                    "voice ids must be 1-64 characters of letters, digits, '.', '_' or '-'"
+                )
+        return value
 
     @model_validator(mode="after")
     def _check_default_present(self) -> VoiceRegistry:

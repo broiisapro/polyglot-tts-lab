@@ -13,6 +13,12 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 MAX_TEXT_CHARS = 400
+MAX_REQUEST_BYTES = 16 * 1024
+MAX_WS_MESSAGE_BYTES = 16 * 1024
+MAX_REQUEST_ID_CHARS = 128
+MAX_VOICE_ID_CHARS = 64
+MAX_LANGUAGE_CHARS = 32
+VOICE_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._-]*$"
 SAMPLE_RATE = 24000
 ENCODING = "pcm_s16le"
 CHANNELS = 1
@@ -37,10 +43,12 @@ class SynthesizeMessage(_Message):
     """Client request to synthesise one utterance on this connection."""
 
     type: Literal["synthesize"]
-    request_id: str
+    request_id: str = Field(max_length=MAX_REQUEST_ID_CHARS)
     text: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
-    language: str
-    voice_id: str = "default"
+    language: str = Field(max_length=MAX_LANGUAGE_CHARS)
+    voice_id: str = Field(
+        default="default", max_length=MAX_VOICE_ID_CHARS, pattern=VOICE_ID_PATTERN
+    )
     system: Literal["base", "ft"] = "ft"
     seed: int = 1337
 
@@ -49,7 +57,7 @@ class CancelMessage(_Message):
     """Client request to stop the active synthesis on this connection."""
 
     type: Literal["cancel"]
-    request_id: str
+    request_id: str = Field(max_length=MAX_REQUEST_ID_CHARS)
 
 
 type ClientMessage = Annotated[SynthesizeMessage | CancelMessage, Field(discriminator="type")]

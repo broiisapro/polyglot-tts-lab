@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections import OrderedDict
 from collections.abc import Iterator, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -37,10 +38,11 @@ from polyglot_tts.config import (
     load_language_configs,
     load_model_config,
 )
-from polyglot_tts.errors import TextTooLongError, UnsupportedLanguageError
+from polyglot_tts.errors import TextTooLongError, UnknownVoiceError, UnsupportedLanguageError
 from polyglot_tts.model import attention, generate, lora, rows, tokenizer_ext, warmstart
+from polyglot_tts.model import voices as voice_registry
 from polyglot_tts.model.loader import ChatterboxV3, load_chatterbox
-from polyglot_tts.model.voices import ANCHOR_LANGUAGE, get_voice
+from polyglot_tts.model.voices import ANCHOR_LANGUAGE, Voice
 from polyglot_tts.types import Audio, FloatArray, SynthRequest, SynthResult
 
 if TYPE_CHECKING:
@@ -57,6 +59,7 @@ WATERMARK_SAMPLE_RATE = 24000
 # that minimum and for any resampling around it.
 WATERMARK_MIN_SECONDS = 0.25
 WATERMARK_MIN_SAMPLES = int(SAMPLE_RATE * WATERMARK_MIN_SECONDS)
+TOKEN_CACHE_SIZE = 256
 
 logger = logging.getLogger(__name__)
 
@@ -196,7 +199,7 @@ class ChatterboxStream(Iterator[FloatArray]):
         self.req = req
         self.first_chunk_tokens = first_chunk_tokens
         self.chunk_tokens = chunk_tokens
-        self._text_tokens, self._cond, self._gen_ref = synth._prepare(req)
+        self._text_tokens, self._cond, self._gen_ref = synth._prepare_stream(req)
         self._decoder: Any = synth._decode_tokens(self._text_tokens, self._cond, req)
         self._emitter = StreamEmitter(synth, self._gen_ref, first_chunk_tokens, chunk_tokens)
         self._decoder_done = False
@@ -338,6 +341,11 @@ class ChatterboxSynth:
         self._injected: list[str] = []
         self._active_language: str | None = None
         self._voice_conditionals: dict[str, tuple[Any, dict[str, Any]]] = {}
+        self._stream_conditionals: dict[str, tuple[torch.Tensor, dict[str, Any]]] = {}
+        self._voice_registry: voice_registry.VoiceRegistry | None = None
+        self._token_cache: OrderedDict[tuple[str, str, str], torch.Tensor] = OrderedDict()
+        self._adapter_rows: dict[str, rows.TextRows] = {}
+        self._lora_controller: lora.LoraController | None = None
         if watermarker is not None:
             self._watermarker = watermarker
         else:
@@ -376,19 +384,34 @@ class ChatterboxSynth:
     def languages(self) -> list[str]:
         return list(LANGUAGES)
 
+    def _loaded_registry(self) -> voice_registry.VoiceRegistry:
+        if self._voice_registry is None:
+            self._voice_registry = voice_registry.load_registry(self._voices_path)
+        return self._voice_registry
+
+    def _voice(self, voice_id: str) -> Voice:
+        registry = self._loaded_registry()
+        try:
+            return registry.voices[voice_id]
+        except KeyError:
+            raise UnknownVoiceError(f"unknown voice_id: {voice_id!r}") from None
+
     def voices(self) -> list[str]:
-        from polyglot_tts.model.voices import voice_ids
+        ids = sorted(self._loaded_registry().voices)
+        if voice_registry.DEFAULT_VOICE in ids:
+            ids.remove(voice_registry.DEFAULT_VOICE)
+            ids.insert(0, voice_registry.DEFAULT_VOICE)
+        return ids
 
-        return voice_ids(self._voices_path)
-
-    def _validate(self, req: SynthRequest) -> None:
+    def _validate(self, req: SynthRequest) -> Voice:
         if req.language not in LANGUAGES:
             raise UnsupportedLanguageError(f"unsupported language: {req.language!r}")
-        get_voice(req.voice_id, self._voices_path)
+        voice = self._voice(req.voice_id)
         if len(req.text) > MAX_TEXT_CHARS:
             raise TextTooLongError(
                 f"text is {len(req.text)} characters; the limit is {MAX_TEXT_CHARS}"
             )
+        return voice
 
     def _ensure_adapter(self, language: str) -> None:
         if language in self._injected:
@@ -397,6 +420,7 @@ class ChatterboxSynth:
             raise UnsupportedLanguageError(f"no fine-tuned adapter for {language}")
         if language in getattr(self.t3.tfmr, "peft_config", {}):
             self._injected.append(language)
+            self._lora_controller = None
             return
         if self._adapter_dir is None:
             raise UnsupportedLanguageError(f"no fine-tuned adapter for {language}")
@@ -405,35 +429,48 @@ class ChatterboxSynth:
             raise UnsupportedLanguageError(f"no fine-tuned adapter for {language}")
         lora.inject_saved_adapter(self.t3.tfmr, language, lora_dir)
         self._injected.append(language)
+        self._lora_controller = None
 
     def _controller(self) -> lora.LoraController:
-        return lora.LoraController(self.t3.tfmr, list(self._injected))
+        if self._lora_controller is None:
+            self._lora_controller = lora.LoraController(self.t3.tfmr, list(self._injected))
+        return self._lora_controller
 
     def _activate_language(self, language: str) -> None:
+        if self._active_language == language:
+            return
         self._ensure_adapter(language)
         self._controller().activate(language)
         if self._adapter_dir is not None and self.row_table is not None:
-            self.row_table.activate_rows(lora.load_adapter_rows(self._adapter_dir / language))
+            adapter_rows = self._adapter_rows.get(language)
+            if adapter_rows is None:
+                adapter_rows = lora.load_adapter_rows(self._adapter_dir / language)
+                self._adapter_rows[language] = adapter_rows
+            self.row_table.activate_rows(adapter_rows)
         self._active_language = language
 
     def _deactivate(self) -> None:
+        if self._active_language is None:
+            return
         if self._injected:
             self._controller().deactivate()
         if self.row_table is not None:
             self.row_table.restore_pristine()
         self._active_language = None
 
-    def _conditionals(self, voice_id: str) -> tuple[Any, dict[str, Any]]:
-        voice = get_voice(voice_id, self._voices_path)
-        if voice.source == "bundled":
+    def _conditionals(
+        self, voice_id: str, *, voice: Voice | None = None
+    ) -> tuple[Any, dict[str, Any]]:
+        resolved = self._voice(voice_id) if voice is None else voice
+        if resolved.source == "bundled":
             return self._bundle.conds.t3, self._bundle.conds.gen
         if voice_id in self._voice_conditionals:
             return self._voice_conditionals[voice_id]
-        if not voice.audio:
+        if not resolved.audio:
             raise FileNotFoundError(f"the recording voice {voice_id!r} has no audio path")
         from chatterbox.models.t3.modules.cond_enc import T3Cond
 
-        audio = load_audio(voice.audio, target_sr=SAMPLE_RATE)
+        audio = load_audio(resolved.audio, target_sr=SAMPLE_RATE)
         ref_16k = resample(audio, 16000).samples
         gen_ref = self.s3gen.embed_ref(
             torch.from_numpy(np.ascontiguousarray(audio.samples, dtype=np.float32)),
@@ -467,12 +504,17 @@ class ChatterboxSynth:
         )
 
     def _text_tokens(self, req: SynthRequest) -> torch.Tensor:
+        key = (req.system, req.language, req.text)
+        cached = self._token_cache.get(key)
+        if cached is not None:
+            self._token_cache.move_to_end(key)
+            return cached.clone()
         start = self.t3.hp.start_text_token
         stop = self.t3.hp.stop_text_token
         if req.system == "ft":
             if self._extended is None:
                 raise UnsupportedLanguageError(f"no fine-tuned adapter for {req.language}")
-            return generate.text_tokens_for_inference(
+            tokens = generate.text_tokens_for_inference(
                 self._extended.tokenizer,
                 req.text,
                 req.language,
@@ -480,19 +522,76 @@ class ChatterboxSynth:
                 stop,
                 nfkd_normalize=False,
             )
-        proxy = self._language_configs[req.language].proxy_lang
-        return generate.text_tokens_for_inference(
-            self._base_raw, req.text, proxy, start, stop, nfkd_normalize=True
-        )
+        else:
+            proxy = self._language_configs[req.language].proxy_lang
+            tokens = generate.text_tokens_for_inference(
+                self._base_raw, req.text, proxy, start, stop, nfkd_normalize=True
+            )
+        self._token_cache[key] = tokens
+        while len(self._token_cache) > TOKEN_CACHE_SIZE:
+            self._token_cache.popitem(last=False)
+        return tokens.clone()
 
-    def _prepare(self, req: SynthRequest) -> tuple[torch.Tensor, Any, dict[str, Any]]:
-        self._validate(req)
+    def _select_system(self, req: SynthRequest) -> None:
         if req.system == "ft":
             self._activate_language(req.language)
         else:
             self._deactivate()
-        cond, gen_ref = self._conditionals(req.voice_id)
+
+    def _stream_conditioning(
+        self, voice_id: str, *, voice: Voice
+    ) -> tuple[torch.Tensor, dict[str, Any]]:
+        cached = self._stream_conditionals.get(voice_id)
+        if cached is not None:
+            return cached
+        cond, gen_ref = self._conditionals(voice_id, voice=voice)
+        fresh = self._fresh_cond(cond)
+        with torch.no_grad():
+            cond_emb = self.t3.prepare_conditioning(fresh).detach()
+        pair = (cond_emb, gen_ref)
+        self._stream_conditionals[voice_id] = pair
+        return pair
+
+    def _prefill_embeds(
+        self,
+        cond_emb: torch.Tensor,
+        text_tokens: torch.Tensor,
+        speech_tokens: torch.Tensor,
+        cfg_weight: float,
+    ) -> tuple[torch.Tensor, int]:
+        """Build prefill embeddings with a cached conditioning embedding."""
+        t3 = self.t3
+        text_emb = t3.text_emb(text_tokens)
+        if cfg_weight > 0.0 and not t3.is_gpt:
+            text_emb[1].zero_()
+        speech_emb = t3.speech_emb(speech_tokens)
+        if t3.hp.input_pos_emb == "learned":
+            text_emb = text_emb + t3.text_pos_emb(text_tokens)
+            speech_emb = speech_emb + t3.speech_pos_emb(speech_tokens)
+        len_cond = cond_emb.size(1)
+        if cond_emb.size(0) != text_emb.size(0):
+            cond_emb = cond_emb.expand(text_emb.size(0), -1, -1)
+        embeds = torch.stack(
+            [
+                torch.cat((ce, te, se))
+                for ce, te, se in zip(cond_emb, text_emb, speech_emb, strict=True)
+            ]
+        )
+        return embeds, int(len_cond)
+
+    def _prepare(self, req: SynthRequest) -> tuple[torch.Tensor, Any, dict[str, Any]]:
+        voice = self._validate(req)
+        self._select_system(req)
+        cond, gen_ref = self._conditionals(req.voice_id, voice=voice)
         return self._text_tokens(req), self._fresh_cond(cond), gen_ref
+
+    def _prepare_stream(
+        self, req: SynthRequest
+    ) -> tuple[torch.Tensor, torch.Tensor, dict[str, Any]]:
+        voice = self._validate(req)
+        self._select_system(req)
+        cond_emb, gen_ref = self._stream_conditioning(req.voice_id, voice=voice)
+        return self._text_tokens(req), cond_emb, gen_ref
 
     def _watermark(self, samples: FloatArray) -> FloatArray:
         """Watermark one chunk, padding tiny tails for the watermarker.
@@ -539,9 +638,9 @@ class ChatterboxSynth:
     ) -> SynthResult:
         """A fixed English sentence from the base model in one preset voice."""
         started = time.perf_counter()
-        get_voice(voice_id, self._voices_path)
+        voice = self._voice(voice_id)
         self._deactivate()
-        cond, gen_ref = self._conditionals(voice_id)
+        cond, gen_ref = self._conditionals(voice_id, voice=voice)
         text_tokens = generate.text_tokens_for_inference(
             self._base_raw,
             text,
@@ -589,7 +688,7 @@ class ChatterboxSynth:
         )
 
     def _decode_tokens(
-        self, text_tokens: torch.Tensor, cond: Any, req: SynthRequest
+        self, text_tokens: torch.Tensor, cond_emb: torch.Tensor, req: SynthRequest
     ) -> Iterator[torch.Tensor]:
         """The incremental T3 decoding loop, adapted from upstream `T3.inference`.
 
@@ -600,10 +699,10 @@ class ChatterboxSynth:
         generator exits: completion, `close()`, or an exception.
         """
         with attention.restore_attention_state(self.t3.tfmr):
-            yield from self._decode_tokens_with_alignment(text_tokens, cond, req)
+            yield from self._decode_tokens_with_alignment(text_tokens, cond_emb, req)
 
     def _decode_tokens_with_alignment(
-        self, text_tokens: torch.Tensor, cond: Any, req: SynthRequest
+        self, text_tokens: torch.Tensor, cond_emb: torch.Tensor, req: SynthRequest
     ) -> Iterator[torch.Tensor]:
         from chatterbox.models.t3.inference.alignment_stream_analyzer import (
             AlignmentStreamAnalyzer,
@@ -618,12 +717,7 @@ class ChatterboxSynth:
         t3 = self.t3
         text_tokens = text_tokens.to(t3.device)
         initial = t3.hp.start_speech_token * torch.ones_like(text_tokens[:, :1])
-        embeds, len_cond = t3.prepare_input_embeds(
-            t3_cond=cond,
-            text_tokens=text_tokens,
-            speech_tokens=initial,
-            cfg_weight=req.cfg_weight,
-        )
+        embeds, len_cond = self._prefill_embeds(cond_emb, text_tokens, initial, req.cfg_weight)
         analyzer = None
         if t3.hp.is_multilingual:
             analyzer = AlignmentStreamAnalyzer(
@@ -660,17 +754,17 @@ class ChatterboxSynth:
                 return_dict=True,
             )
             past = output.past_key_values
+            cfg = torch.as_tensor(req.cfg_weight, device=device, dtype=output.logits.dtype)
+            last_sampled = int(t3.hp.start_speech_token)
             for _ in range(generate.MAX_NEW_TOKENS):
                 logits_step = output.logits[:, -1, :]
                 cond_logits = logits_step[0:1, :]
                 uncond_logits = logits_step[1:2, :]
-                cfg = torch.as_tensor(req.cfg_weight, device=device, dtype=cond_logits.dtype)
                 logits = cond_logits + cfg * (cond_logits - uncond_logits)
                 if analyzer is not None:
                     if logits.dim() == 1:
                         logits = logits.unsqueeze(0)
-                    last = generated_ids[0, -1].item() if generated_ids.size(1) else None
-                    logits = analyzer.step(logits, next_token=last)
+                    logits = analyzer.step(logits, next_token=last_sampled)
                 ids_for_proc = cast(torch.LongTensor, generated_ids[:1, ...])
                 logits = repetition_penalty(ids_for_proc, logits)
                 if req.temperature != 1.0:
@@ -680,9 +774,12 @@ class ChatterboxSynth:
                 probs = torch.softmax(logits, dim=-1)
                 next_token = torch.multinomial(probs, num_samples=1)
                 generated_ids = torch.cat([generated_ids, next_token], dim=1)
-                if int(next_token.view(-1)[0].item()) == t3.hp.stop_speech_token:
+                token_scalar = next_token.view(-1)[0]
+                token_id = int(token_scalar)
+                if token_id == t3.hp.stop_speech_token:
                     return
-                yield next_token.view(-1)[0].detach().cpu()
+                yield torch.tensor(token_id, dtype=token_scalar.dtype)
+                last_sampled = token_id
                 next_embed = t3.speech_emb(next_token) + t3.speech_pos_emb.get_fixed_embedding(
                     generated_ids.size(1) - 1
                 )

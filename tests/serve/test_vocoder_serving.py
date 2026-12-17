@@ -37,7 +37,7 @@ runner = CliRunner()
 class DeterministicVocoderModule(ExportableVocoder):
     """Token-only deterministic vocoder that is exportable and serve-able."""
 
-    def __init__(self, *, vocab_size: int = 64, samples_per_token: int = 16, seed: int = 5):
+    def __init__(self, *, vocab_size: int = 8194, samples_per_token: int = 16, seed: int = 5):
         super().__init__()
         self.samples_per_token = samples_per_token
         generator = torch.Generator().manual_seed(seed)
@@ -149,9 +149,7 @@ def test_exported_vocoder_serves_stream_and_offline(
     request = SynthRequest(text="hello world", language="pa", system="base", seed=11)
     with caplog.at_level(logging.WARNING, logger="polyglot_tts.model.vocoder"):
         torch_chunks = list(torch_synth.stream(request, first_chunk_tokens=5, chunk_tokens=5))
-        exported_chunks = list(
-            exported_synth.stream(request, first_chunk_tokens=5, chunk_tokens=5)
-        )
+        exported_chunks = list(exported_synth.stream(request, first_chunk_tokens=5, chunk_tokens=5))
     assert len(exported_chunks) == len(torch_chunks)
     assert [len(chunk) for chunk in exported_chunks] == [len(chunk) for chunk in torch_chunks]
     streamed_distance = spectral_distance_db(
@@ -166,7 +164,9 @@ def test_exported_vocoder_serves_stream_and_offline(
         torch_offline.audio.samples, exported_offline.audio.samples
     )
     assert offline_distance <= -40.0
-    assert not [record for record in caplog.records if "falling back to torch" in record.getMessage()]
+    assert not [
+        record for record in caplog.records if "falling back to torch" in record.getMessage()
+    ]
 
 
 def test_missing_artifact_falls_back_to_torch_with_warning(
@@ -194,9 +194,7 @@ def test_shape_mismatch_falls_back_to_torch_with_warning(
     monkeypatch.setattr(generate, "MAX_NEW_TOKENS", 12)
     module = DeterministicVocoderModule(seed=5)
     export_dir = tmp_path / "export"
-    export_vocoder(
-        module, export_dir, target="coreml", token_lengths=(2,), precisions=("fp32",)
-    )
+    export_vocoder(module, export_dir, target="coreml", token_lengths=(2,), precisions=("fp32",))
     torch_synth = make_synth(tmp_path / "torch", module)
     synth = make_synth(tmp_path / "exported", module)
     assert attach_exported_vocoder(synth, "coreml", export_dir=export_dir) == "coreml"
@@ -218,9 +216,7 @@ def test_serve_cli_passes_the_effective_vocoder_to_the_server(
     pytest.importorskip("coremltools")
     module = DeterministicVocoderModule(seed=5)
     export_dir = tmp_path / "export"
-    export_vocoder(
-        module, export_dir, target="coreml", token_lengths=(2,), precisions=("fp32",)
-    )
+    export_vocoder(module, export_dir, target="coreml", token_lengths=(2,), precisions=("fp32",))
     synth = make_synth(tmp_path / "synth", module)
     captured: dict[str, Any] = {}
 

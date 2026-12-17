@@ -27,19 +27,24 @@ app = typer.Typer(help="Streaming server, client and latency benchmark.")
 
 _MODEL_CONFIG_PATH = Path("configs/model.yaml")
 VOCODERS = ("torch", "coreml", "onnx")
-BUILT_VOCODERS = ("torch",)
+DEFAULT_EXPORT_DIR = Path("artifacts/export")
 LOCAL_SERVER_START_TIMEOUT_S = 60.0
 LOCAL_SERVER_STOP_TIMEOUT_S = 30.0
 
 
 def validate_vocoder(vocoder: str) -> None:
-    """Reject unknown vocoder names and backends that are not built yet."""
+    """Reject unknown vocoder names."""
     if vocoder not in VOCODERS:
         raise typer.BadParameter(f"unknown vocoder {vocoder!r}; choose torch, coreml or onnx")
-    if vocoder not in BUILT_VOCODERS:
-        raise typer.BadParameter(
-            f"vocoder {vocoder!r} is not built yet; only --vocoder torch is available"
-        )
+
+
+def _attach_vocoder(synthesizer: StreamingSynthesizer, vocoder: str, export_dir: Path) -> str:
+    """Attach the exported vocoder when requested; returns the effective name."""
+    if vocoder == "torch":
+        return "torch"
+    from polyglot_tts.model.vocoder import attach_exported_vocoder
+
+    return attach_exported_vocoder(synthesizer, vocoder, export_dir=export_dir)
 
 
 def validate_batching(batching: int) -> None:
@@ -72,6 +77,11 @@ def serve(
         "torch", "--vocoder", help="Vocoder backend: torch, coreml or onnx."
     ),
     batching: int = typer.Option(1, "--batching", help="Micro-batch size (1 to 4)."),
+    export_dir: Path = typer.Option(
+        DEFAULT_EXPORT_DIR,
+        "--export-dir",
+        help="Directory holding exported vocoder artifacts.",
+    ),
     token_delay_ms: int = typer.Option(
         0, "--token-delay-ms", help="Per-token delay for the fake engine, in milliseconds."
     ),
@@ -85,13 +95,14 @@ def serve(
         raise typer.BadParameter("--token-delay-ms must not be negative")
     synthesizer, device = _build_synthesizer(engine, token_delay_ms)
     synthesizer = _ensure_batching(synthesizer, batching, token_delay_ms / 1000.0)
+    effective_vocoder = _attach_vocoder(synthesizer, vocoder, export_dir)
     run_server(
         synthesizer,
         device=device,
         engine_name=engine,
         host=host,
         port=port,
-        vocoder=vocoder,
+        vocoder=effective_vocoder,
         batching=batching,
     )
 
@@ -201,9 +212,16 @@ def say(
 class _LocalBenchServer:
     """A uvicorn server on an ephemeral local port in a background thread."""
 
-    def __init__(self, *, vocoder: str, batching: int) -> None:
+    def __init__(
+        self,
+        *,
+        vocoder: str,
+        batching: int,
+        export_dir: Path = DEFAULT_EXPORT_DIR,
+    ) -> None:
         self.vocoder = vocoder
         self.batching = batching
+        self.export_dir = export_dir
         self._server: Any = None
         self._thread: threading.Thread | None = None
 
@@ -215,12 +233,13 @@ class _LocalBenchServer:
         validate_batching(self.batching)
         synthesizer, device = _build_synthesizer("chatterbox", 0)
         synthesizer = _ensure_batching(synthesizer, self.batching)
+        effective_vocoder = _attach_vocoder(synthesizer, self.vocoder, self.export_dir)
         engine = Engine(synthesizer, batching=self.batching)
         application = create_app(
             engine,
             device=device,
             engine_name="chatterbox",
-            vocoder=self.vocoder,
+            vocoder=effective_vocoder,
             batching=self.batching,
         )
         config = uvicorn.Config(
@@ -259,9 +278,11 @@ class _LocalBenchServer:
 
 
 @contextmanager
-def _local_server(*, vocoder: str, batching: int) -> Iterator[str]:
+def _local_server(
+    *, vocoder: str, batching: int, export_dir: Path = DEFAULT_EXPORT_DIR
+) -> Iterator[str]:
     """Run a local server for one benchmark and yield its WebSocket URL."""
-    server = _LocalBenchServer(vocoder=vocoder, batching=batching)
+    server = _LocalBenchServer(vocoder=vocoder, batching=batching, export_dir=export_dir)
     url = server.start()
     try:
         yield url
@@ -279,6 +300,7 @@ def bench(
     engine: str = "torch",
     batching: int = 1,
     compare: Path | None = None,
+    export_dir: Path = DEFAULT_EXPORT_DIR,
 ) -> None:
     """Concurrent WebSocket benchmark; delegated to by `ptl bench`.
 
@@ -305,7 +327,9 @@ def bench(
         baseline = bench_mod.load_report(compare) if compare is not None else None
         target_url = url
         if target_url is None:
-            with _local_server(vocoder=engine, batching=batching) as local_url:
+            with _local_server(
+                vocoder=engine, batching=batching, export_dir=export_dir
+            ) as local_url:
                 report = asyncio.run(
                     _run_bench(
                         local_url,

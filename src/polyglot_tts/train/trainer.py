@@ -274,10 +274,13 @@ class Trainer:
     def _empty_cache() -> None:
         if torch.backends.mps.is_available():
             torch.mps.empty_cache()
+        if torch.cuda.is_available():
+            torch.cuda.empty_cache()
 
     def _autocast(self) -> Any:
         if self.config.dtype == "bf16":
-            device_type = "mps" if self.model.device == "mps" else "cpu"
+            device = self.model.device
+            device_type = "mps" if device == "mps" else "cuda" if device == "cuda" else "cpu"
             return torch.autocast(device_type=device_type, dtype=torch.bfloat16)
         return contextlib.nullcontext()
 

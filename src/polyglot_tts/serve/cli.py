@@ -56,14 +56,23 @@ def validate_batching(batching: int) -> None:
 
 
 def _ensure_batching(
-    synthesizer: StreamingSynthesizer, batching: int, token_delay_s: float = 0.0
+    synthesizer: StreamingSynthesizer,
+    batching: int,
+    token_delay_s: float = 0.0,
+    *,
+    engine_name: str = "fake",
 ) -> StreamingSynthesizer:
-    """Use the batching fake when batching is requested without a batch synth."""
-    if batching > 1 and not callable(getattr(synthesizer, "start_batch", None)):
+    """Use the batching fake only for the fake engine; real engines must batch."""
+    if batching <= 1 or callable(getattr(synthesizer, "start_batch", None)):
+        return synthesizer
+    if engine_name == "fake":
         from polyglot_tts.serve.batch_fake import BatchingFakeSynthesizer
 
         return BatchingFakeSynthesizer(token_delay_s=token_delay_s)
-    return synthesizer
+    raise typer.BadParameter(
+        f"--batching > 1 requires the {engine_name!r} engine synthesizer to provide "
+        "start_batch support"
+    )
 
 
 @app.callback(invoke_without_command=True)
@@ -106,7 +115,9 @@ def serve(
     if ws_idle_timeout_s < 0:
         raise typer.BadParameter("--ws-idle-timeout-s must not be negative")
     synthesizer, device = _build_synthesizer(engine, token_delay_ms, adapter=adapter)
-    synthesizer = _ensure_batching(synthesizer, batching, token_delay_ms / 1000.0)
+    synthesizer = _ensure_batching(
+        synthesizer, batching, token_delay_ms / 1000.0, engine_name=engine
+    )
     effective_vocoder = _attach_vocoder(synthesizer, vocoder, export_dir)
     run_server(
         synthesizer,
@@ -251,7 +262,7 @@ class _LocalBenchServer:
         validate_vocoder(self.vocoder)
         validate_batching(self.batching)
         synthesizer, device = _build_synthesizer("chatterbox", 0)
-        synthesizer = _ensure_batching(synthesizer, self.batching)
+        synthesizer = _ensure_batching(synthesizer, self.batching, engine_name="chatterbox")
         effective_vocoder = _attach_vocoder(synthesizer, self.vocoder, self.export_dir)
         engine = Engine(synthesizer, batching=self.batching)
         application = create_app(

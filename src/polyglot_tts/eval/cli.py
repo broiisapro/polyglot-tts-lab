@@ -24,6 +24,11 @@ from polyglot_tts.config import (
 )
 from polyglot_tts.errors import PolyglotTTSError
 from polyglot_tts.eval.asr import AsrBackend, build_asr_backend
+from polyglot_tts.eval.codeswitch import (
+    DEFAULT_CODESWITCH_DIR,
+    load_codeswitch_set,
+    run_codeswitch,
+)
 from polyglot_tts.eval.report import (
     check_readme,
     check_report,
@@ -327,6 +332,109 @@ def evaluate_language(
     return 0
 
 
+def evaluate_codeswitch(
+    *,
+    lang: str,
+    systems: str,
+    asr: str | None = None,
+    items: Path | None = None,
+    out: Path | None = None,
+    engine: str = "chatterbox",
+    voice: str = DEFAULT_VOICE,
+    recorded_asr: Path = DEFAULT_RECORDED_ASR,
+    config: Path = DEFAULT_EVAL_CONFIG,
+    model_config: Path = DEFAULT_MODEL_CONFIG,
+    audio_root: Path = DEFAULT_AUDIO_ROOT,
+    results_dir: Path = DEFAULT_RESULTS_DIR,
+    allow_unreviewed: bool = False,
+) -> int:
+    """Evaluate the code-switch set for one language (FR-2.4)."""
+    if engine not in ("chatterbox", "fake"):
+        return _fail(f"unknown engine {engine!r}; expected chatterbox or fake", USAGE_EXIT)
+    try:
+        eval_config = load_eval_config(config)
+        model_settings = load_model_config(model_config)
+        language_configs = load_language_configs(DEFAULT_LANGUAGES_DIR)
+    except (OSError, ValueError) as error:
+        return _fail(f"failed to load configs: {error}", USAGE_EXIT)
+    if lang not in language_configs:
+        return _fail(f"unknown language {lang!r}", USAGE_EXIT)
+    language = language_configs[lang]
+    try:
+        requested = [system for system in parse_systems(systems) if system != "gt"]
+    except ValueError as error:
+        return _fail(str(error), USAGE_EXIT)
+    if not requested:
+        return _fail(
+            "code-switching evaluation has no ground-truth audio; request base and/or ft",
+            USAGE_EXIT,
+        )
+    items_file = items if items is not None else DEFAULT_CODESWITCH_DIR / f"{lang}.jsonl"
+    if not items_file.is_file():
+        return _fail(
+            f"no code-switch set at {items_file}; expected data/eval/codeswitch/<code>.jsonl",
+            USAGE_EXIT,
+        )
+    try:
+        rows = load_codeswitch_set(items_file)
+    except (OSError, ValueError) as error:
+        return _fail(str(error), USAGE_EXIT)
+    unreviewed = [row.utt_id for row in rows if row.status == "needs_review"]
+    if unreviewed and not allow_unreviewed:
+        return _fail(
+            f"{items_file} has {len(unreviewed)} needs_review row(s); "
+            "pass --allow-unreviewed to evaluate an unreviewed set",
+            1,
+        )
+    try:
+        factory = build_synthesizer_factory(engine, model_config_path=model_config)
+    except (AttributeError, ImportError) as error:
+        return _fail(f"the chatterbox engine is unavailable: {error}", RUNTIME_EXIT)
+    backend = build_asr_backend(
+        str(asr or eval_config.asr.backend), eval_config.asr, recorded_path=recorded_asr
+    )
+    try:
+        adapter = build_adapter_info(
+            language, engine, DEFAULT_ADAPTERS_DIR, needs_metadata="ft" in requested
+        )
+    except (OSError, ValueError) as error:
+        return _fail(str(error), RUNTIME_EXIT)
+    result_out = out if out is not None else results_dir / "codeswitch" / f"{lang}.json"
+    try:
+        result, _scores = run_codeswitch(
+            rows,
+            lang=lang,
+            whisper_code=language.whisper_code,
+            synthesizer_factory=factory,
+            asr=backend,
+            systems=requested,
+            voice_id=voice,
+            audio_root=audio_root,
+            allow_unreviewed=allow_unreviewed,
+            adapter=adapter,
+            base_model=BaseModelInfo(
+                repo=model_settings.repo,
+                revision=model_settings.revision,
+                t3=model_settings.t3_model,
+            ),
+            git_sha=git_sha(),
+        )
+    except (KeyError, OSError, PolyglotTTSError, ValueError) as error:
+        return _fail(str(error), RUNTIME_EXIT)
+    result_out.parent.mkdir(parents=True, exist_ok=True)
+    result_out.write_text(result.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    metrics = " ".join(
+        f"{system}_cer={entry.cer:.4f} {system}_english_cer={entry.english_cer:.4f}"
+        for system, entry in result.systems.items()
+    )
+    typer.echo(
+        f"CODESWITCH {lang} n_utts={result.n_utts} unreviewed={result.n_unreviewed} "
+        f"allow_unreviewed={int(result.allow_unreviewed)} {metrics}"
+    )
+    typer.echo(f"wrote {result_out}")
+    return 0
+
+
 @app.callback(invoke_without_command=True)
 def evaluate(
     ctx: typer.Context,
@@ -361,12 +469,41 @@ def evaluate(
     seeds: int = typer.Option(
         1, "--seeds", help="Number of synthesis seeds per system (base and ft share each)."
     ),
+    eval_set: str = typer.Option("fleurs", "--set", help="Evaluation set: fleurs or codeswitch."),
+    allow_unreviewed: bool = typer.Option(
+        False,
+        "--allow-unreviewed",
+        help="Evaluate a code-switch set that still has needs_review rows.",
+    ),
 ) -> None:
     """Evaluate the selected systems for one language."""
     if ctx.invoked_subcommand is not None:
         return
     if lang is None:
         typer.echo("error: --lang is required", err=True)
+        raise typer.Exit(code=USAGE_EXIT)
+    if eval_set == "codeswitch":
+        cs_code = evaluate_codeswitch(
+            lang=lang,
+            systems=systems,
+            asr=asr,
+            items=items,
+            out=out,
+            engine=engine,
+            voice=voice,
+            recorded_asr=recorded_asr,
+            config=config,
+            model_config=model_config,
+            audio_root=audio_root,
+            results_dir=results_dir,
+            allow_unreviewed=allow_unreviewed,
+        )
+        raise typer.Exit(code=cs_code)
+    if eval_set != "fleurs":
+        typer.echo(
+            f"error: unknown eval set {eval_set!r}; expected fleurs or codeswitch",
+            err=True,
+        )
         raise typer.Exit(code=USAGE_EXIT)
     code = evaluate_language(
         lang=lang,

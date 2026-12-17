@@ -52,3 +52,54 @@ scaling files exist the section is omitted entirely. Rows are ordered by the
 project language order and then ascending training hours. `ptl report --check`
 covers the section: editing a scaling file without regenerating `REPORT.md`
 fails the check.
+
+## Nested training subsets and available hours
+
+For the curve to compare like with like, each larger training budget must
+contain the smaller budget's data. `ptl data prep-cv --train-hours <hours>`
+builds that nested subset for a Common Voice language:
+
+- **Same val set for every budget.** Whole val speakers are chosen once from
+  all cheap-filtered candidates by the seeded few-clips-first rule
+  (`max(20, round(0.02 × candidates))` clips, leaving at least one candidate
+  for train) and their clips are scored first, so the UTMOS-filtered val rows
+  are identical no matter which `--train-hours` value is requested. Train never
+  contains a val speaker.
+- **Nested train sets.** Main candidates are ordered in a fixed round-robin
+  sequence: round 0 holds every train speaker's first clip, round 1 every
+  speaker's second clip, and so on (speakers ordered by seeded shuffle then
+  clip count, clips within a speaker in seeded candidate order). UTMOS scores
+  this sequence in order until the passing clips cover twice the requested
+  hours (`2 × train_hours`), so a larger budget's passing list extends the
+  smaller budget's list as a prefix. The per-speaker cap is the same rule at
+  every budget, `max(1, floor(max_speaker_share × clips_needed))` with
+  `clips_needed` based on the mean cheap-filtered candidate duration; a clip in
+  round `r` is eligible only while `r < cap`, and the cap grows monotonically
+  with hours. The trained set is the duration prefix of the passing list ending
+  at the requested hours, so for `3 ≤ 10 ≤ 20` the train sets satisfy
+  `train(3 h) ⊂ train(10 h) ⊂ train(20 h)` deterministically (same seed and
+  salt give byte-identical manifests), and the per-speaker cap holds in every
+  subset.
+- When the archive does not hold enough clips to reach the requested hours,
+  train takes every eligible clip and reports the actual `hours` (capped at
+  what is available).
+
+Without `--train-hours`, `ptl data prep-cv` keeps its original single-budget
+behaviour and output format.
+
+For FLEURS-source languages (`pa`, `ta`, `bn`, `ur`, `fa`, `vi`), FLEURS train
+holds only about 5–10 h, so larger budgets are capped at the available hours.
+`ptl data build --train-hours <hours>` accepts a budget, never exceeds the
+available filtered clips, writes the actual train/val manifests plus an
+`available_hours.json` sidecar in `data/processed/<lang>/`, and prints
+`available_hours=<h>` on its result line. `ptl data stats --available` reports
+the maximum available training hours per language:
+
+```
+pa available_hours=6.1200 source=fleurs-train
+uk available_hours=2.0500 source=manifests
+```
+
+The sidecar is preferred; otherwise a FLEURS-source language can be scanned
+from a FLEURS train parquet, and every language falls back to the total hours
+of its built manifests (`source=manifests`).

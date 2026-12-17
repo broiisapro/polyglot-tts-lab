@@ -7,7 +7,7 @@ import os
 from dataclasses import dataclass
 from pathlib import Path
 
-from huggingface_hub import HfApi
+from huggingface_hub import CommitOperationAdd, HfApi
 
 from polyglot_tts.publish.card import (
     DEFAULT_LANGUAGES_DIR,
@@ -99,17 +99,17 @@ def publish_adapters(
     assert token is not None
     api = HfApi(token=token)
     api.create_repo(repo_id=resolved_repo, repo_type="model", exist_ok=True)
-    for item in plan.items:
-        api.upload_file(
-            path_or_fileobj=str(item.source),
-            path_in_repo=item.repo_path,
-            repo_id=resolved_repo,
-            repo_type="model",
-        )
-    api.upload_file(
-        path_or_fileobj=card.encode("utf-8"),
-        path_in_repo=CARD_FILENAME,
+    operations = [
+        CommitOperationAdd(path_in_repo=item.repo_path, path_or_fileobj=str(item.source))
+        for item in plan.items
+    ]
+    operations.append(
+        CommitOperationAdd(path_in_repo=CARD_FILENAME, path_or_fileobj=card.encode("utf-8"))
+    )
+    api.create_commit(
         repo_id=resolved_repo,
         repo_type="model",
+        operations=operations,
+        commit_message="Publish adapters, tokenizer and model card",
     )
     return PublishResult(repo_id=resolved_repo, plan=plan, card=card, dry_run=False, out=None)

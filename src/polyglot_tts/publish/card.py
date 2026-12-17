@@ -141,7 +141,16 @@ def render_model_card(
         if uploaded_languages
         else "none in this bundle"
     )
+    language_lines = [f"  - {code}" for code in ordered_languages(list(language_configs))]
     lines = [
+        "---",
+        "license: mit",
+        f"base_model: {model_config.repo}",
+        "library_name: peft",
+        "language:",
+        *language_lines,
+        "---",
+        "",
         "# Polyglot TTS Lab — LoRA adapters",
         "",
         "Per-language LoRA adapters for eight languages fine-tuned from "
@@ -203,14 +212,15 @@ def render_model_card(
         "## How to load",
         "",
         "Download `<lang>/**` and `tokenizer/**` from this repository with "
-        "`huggingface_hub.snapshot_download` and point the CLI at the Hub path:",
+        "`huggingface_hub.snapshot_download` and point `ptl serve` at the Hub path:",
         "",
         "```bash",
-        f"uv run ptl eval --lang pa --adapter hf://{repo_id}/pa --out /tmp/pa.json",
+        f"uv run ptl serve --adapter hf://{repo_id}/pa --port 8000",
         "```",
         "",
         "Append `@<revision>` to the language path to pin a snapshot, for example "
-        f"`hf://{repo_id}/pa@<revision>`.",
+        f"`hf://{repo_id}/pa@<revision>`. In Python, "
+        f'`ChatterboxSynth.from_config(adapter_dir="hf://{repo_id}/pa")` loads the same source.',
         "",
         "## Voice policy and watermark",
         "",

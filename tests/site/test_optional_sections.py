@@ -130,9 +130,7 @@ def add_scaling(results: Path, lang: str, hours: float, cer: float) -> Path:
     return path
 
 
-def test_optional_sections_are_omitted_without_files(
-    base_audio: Path, tmp_path: Path
-) -> None:
+def test_optional_sections_are_omitted_without_files(base_audio: Path, tmp_path: Path) -> None:
     results = copy_results(tmp_path)
     dist = tmp_path / "dist"
     html = build_html(results, base_audio, dist)
@@ -166,9 +164,7 @@ def test_seed_mean_and_std_shown_next_to_each_cer(base_audio: Path, tmp_path: Pa
     assert checked.ok, checked.problems
 
 
-def test_codeswitch_section_rendered_when_result_exists(
-    base_audio: Path, tmp_path: Path
-) -> None:
+def test_codeswitch_section_rendered_when_result_exists(base_audio: Path, tmp_path: Path) -> None:
     results = copy_results(tmp_path)
     write_codeswitch(results, "pa")
     dist = tmp_path / "dist"
@@ -182,9 +178,7 @@ def test_codeswitch_section_rendered_when_result_exists(
     assert checked.grid == "8x2x5"
 
 
-def test_watermark_section_rendered_when_result_exists(
-    base_audio: Path, tmp_path: Path
-) -> None:
+def test_watermark_section_rendered_when_result_exists(base_audio: Path, tmp_path: Path) -> None:
     results = copy_results(tmp_path)
     write_watermark(results)
     dist = tmp_path / "dist"

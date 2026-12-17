@@ -75,6 +75,39 @@ last request, or an exception during a forward.
 - `docs/latency.md` will gain the ONNX export notes and the streaming
   first-chunk profile table as those tasks land.
 
+## Micro-batching worker (FR-2.7)
+
+`Engine(synthesizer, batching=N)` with `ptl serve --batching N` (1 to 4)
+groups queued streaming requests. The worker thread uses a thread-safe bounded
+FIFO job queue with the same queue depth and `busy` semantics as before. The
+oldest queued request anchors a batch; the worker scans the queue in FIFO
+order and takes up to `N - 1` later requests with the same
+`(language, system)` and chunk schedule, leaving incompatible requests in
+place. The next batch always starts from the oldest remaining request, so
+other languages cannot be starved. Requests are never delayed to fill a batch:
+batching only combines requests already queued when the anchor is picked.
+
+- The batch runs through `ChatterboxSynth.start_batch(...)`, which wraps
+  `BatchedDecoder` and one `StreamEmitter` per request. `StreamEmitter` is the
+  chunk emission logic shared with `ChatterboxStream`: first chunk after 25
+  tokens, then every 50, 25 tokens of left context, 20 ms crossfade and
+  per-chunk watermark. Each request's chunk sizes and concatenated audio match
+  the single-request stream.
+- The worker advances the session one decoding step at a time, posts each
+  request's chunks independently to its own job queue, and reports the usual
+  per-job TTFA/RTF/audio statistics on completion.
+- Cancelling a job or losing its client calls `session.cancel(index)`; its
+  rows become dummy rows in the batch and the remaining requests continue with
+  unchanged output. If batch construction fails, the worker falls back to the
+  single-request path per job so validation/adapter errors stay per request.
+- `serve/batch_fake.py` provides `BatchingFakeSynthesizer` (the frozen
+  `fakes.py` is untouched) with the same deterministic tones and chunk sizes as
+  `FakeSynthesizer`, used by serving tests to exercise batching,
+  cancel-one-of-batch, fairness and bounded-queue semantics.
+- `--batching` values outside 1 to 4 are rejected; `/healthz` reports the
+  configured batching. Mixed-language and mixed-system batches are refused by
+  both the scheduler and `BatchedDecoder`.
+
 ## Vocoder export (FR-2.6)
 
 ### Export boundary and artifacts

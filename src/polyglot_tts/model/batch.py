@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any
 import torch
 
 from polyglot_tts.model import attention, generate
-from polyglot_tts.types import SynthRequest
+from polyglot_tts.types import FloatArray, SynthRequest
 
 if TYPE_CHECKING:
     from polyglot_tts.model.synth import ChatterboxSynth
@@ -43,6 +43,15 @@ class StepToken:
 
     index: int
     token: int | None
+    finished: bool
+
+
+@dataclass(frozen=True)
+class BatchUpdate:
+    """One streaming step's chunks and completion flag for one request."""
+
+    index: int
+    chunks: tuple[FloatArray, ...]
     finished: bool
 
 
@@ -145,15 +154,21 @@ class BatchedDecoder:
         self._single_decoder: Iterator[torch.Tensor] | None = None
         self._single_tokens: list[int] = []
         self._single_done = False
+        self._gen_refs: list[dict[str, Any]] = []
         if len(self.requests) == 1:
             self._init_single()
         else:
             self._init_batched()
 
+    def gen_ref_for(self, index: int) -> dict[str, Any]:
+        """The S3Gen conditioning for request ``index``."""
+        return self._gen_refs[index]
+
     def _init_single(self) -> None:
         req = self.requests[0]
         torch.manual_seed(req.seed)
-        text_tokens, cond, _ = self.synth._prepare(req)
+        text_tokens, cond, gen_ref = self.synth._prepare(req)
+        self._gen_refs.append(gen_ref)
         self._single_decoder = self.synth._decode_tokens(text_tokens, cond, req)
 
     def _init_batched(self) -> None:
@@ -174,7 +189,8 @@ class BatchedDecoder:
             )
         with torch.inference_mode():
             for index, req in enumerate(self.requests):
-                text_tokens, cond, _ = self.synth._prepare(req)
+                text_tokens, cond, gen_ref = self.synth._prepare(req)
+                self._gen_refs.append(gen_ref)
                 text_tokens = text_tokens.to(t3.device)
                 initial = t3.hp.start_speech_token * torch.ones_like(text_tokens[:, :1])
                 embeds, len_cond = t3.prepare_input_embeds(
@@ -508,3 +524,70 @@ class BatchedDecoder:
             self.close()
         except Exception:  # pragma: no cover - best-effort cleanup at teardown
             pass
+
+
+class ChatterboxBatchStream:
+    """Micro-batched streaming session with per-request chunk emission.
+
+    Wraps one :class:`BatchedDecoder` and one chunk emitter per request, so
+    every request keeps the single-request chunk schedule (first chunk after
+    ``first_chunk_tokens`` tokens, then every ``chunk_tokens``, 20 ms
+    crossfade) while the T3 backbone advances them together.
+    """
+
+    def __init__(
+        self,
+        synth: ChatterboxSynth,
+        requests: Sequence[SynthRequest],
+        *,
+        first_chunk_tokens: int = 25,
+        chunk_tokens: int = 50,
+    ) -> None:
+        if first_chunk_tokens <= 0 or chunk_tokens <= 0:
+            raise ValueError("chunk token counts must be positive")
+        from polyglot_tts.model.synth import StreamEmitter
+
+        self._decoder = BatchedDecoder(synth, requests)
+        self._emitters = [
+            StreamEmitter(
+                synth,
+                self._decoder.gen_ref_for(index),
+                first_chunk_tokens,
+                chunk_tokens,
+            )
+            for index in range(len(self._decoder.requests))
+        ]
+        self._closed = False
+
+    @property
+    def has_active(self) -> bool:
+        return not self._closed and self._decoder.has_active
+
+    def step(self) -> list[BatchUpdate]:
+        """Advance one decoding step and return updates with any ready chunks."""
+        if self._closed:
+            return []
+        updates: list[BatchUpdate] = []
+        for item in self._decoder.step():
+            emitter = self._emitters[item.index]
+            chunks: list[FloatArray] = []
+            if item.token is not None:
+                chunk = emitter.push_token(item.token)
+                if chunk is not None:
+                    chunks.append(chunk)
+            if item.finished:
+                chunks.extend(emitter.finish())
+            updates.append(BatchUpdate(item.index, tuple(chunks), item.finished))
+        if not self._decoder.has_active:
+            self.close()
+        return updates
+
+    def cancel(self, index: int) -> None:
+        """Cancel one member without affecting the rest of the batch."""
+        self._decoder.cancel(index)
+
+    def close(self) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._decoder.close()

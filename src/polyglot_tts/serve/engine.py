@@ -16,14 +16,17 @@ import concurrent.futures
 import contextlib
 import threading
 import time
-from collections.abc import AsyncGenerator, Callable
+from collections import deque
+from collections.abc import AsyncGenerator, Callable, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
 from polyglot_tts.errors import PolyglotTTSError
 from polyglot_tts.types import FloatArray, StreamingSynthesizer, SynthRequest, SynthResult
 
 DEFAULT_QUEUE_DEPTH = 32
+DEFAULT_BATCHING = 1
+MAX_BATCHING = 4
 DEFAULT_FIRST_CHUNK_TOKENS = 25
 DEFAULT_CHUNK_TOKENS = 50
 DEFAULT_START_TIMEOUT_S = 60.0
@@ -138,6 +141,99 @@ class SynthJob(EngineJob):
         return item
 
 
+class BatchUpdateLike(Protocol):
+    """One update returned by a batch-capable synthesizer session."""
+
+    index: int
+    chunks: tuple[FloatArray, ...]
+    finished: bool
+
+
+class BatchSessionLike(Protocol):
+    """A batch-capable streaming session returned by ``start_batch``."""
+
+    @property
+    def has_active(self) -> bool: ...
+
+    def step(self) -> list[BatchUpdateLike]: ...
+
+    def cancel(self, index: int) -> None: ...
+
+    def close(self) -> None: ...
+
+
+class _JobQueue:
+    """Thread-safe bounded FIFO shared by the event loop and worker thread."""
+
+    def __init__(self, maxsize: int) -> None:
+        self._maxsize = maxsize
+        self._items: deque[EngineJob | None] = deque()
+        self._condition = threading.Condition()
+
+    def put_nowait(self, job: EngineJob) -> bool:
+        with self._condition:
+            if len(self._items) >= self._maxsize:
+                return False
+            self._items.append(job)
+            self._condition.notify()
+            return True
+
+    def put_sentinel(self) -> None:
+        with self._condition:
+            self._items.append(None)
+            self._condition.notify()
+
+    def get(self) -> EngineJob | None:
+        with self._condition:
+            while not self._items:
+                self._condition.wait()
+            return self._items.popleft()
+
+    def take_compatible(
+        self,
+        anchor: StreamJob,
+        limit: int,
+        *,
+        key: Callable[[StreamJob], Any],
+    ) -> list[StreamJob]:
+        """Remove up to ``limit`` queued jobs compatible with ``anchor``.
+
+        Jobs keep FIFO order: the anchor is always the oldest job, scanning
+        stops at a shutdown sentinel, and incompatible jobs stay queued at the
+        front for the next batch, so no language can be starved.
+        """
+        if limit <= 0:
+            return []
+        anchor_key = key(anchor)
+        selected: list[StreamJob] = []
+        remaining: deque[EngineJob | None] = deque()
+        stopped = False
+        with self._condition:
+            for item in self._items:
+                if (
+                    not stopped
+                    and len(selected) < limit
+                    and isinstance(item, StreamJob)
+                    and key(item) == anchor_key
+                ):
+                    selected.append(item)
+                    continue
+                remaining.append(item)
+                if item is None:
+                    stopped = True
+            self._items = remaining
+        return selected
+
+
+def _batch_key(job: StreamJob) -> tuple[str, str, int, int]:
+    return (
+        job.request.language,
+        job.request.system,
+        job.first_chunk_tokens,
+        job.chunk_tokens,
+    )
+
+
 class Engine:
     """A bounded-queue, single-worker wrapper around one synthesizer."""
 
@@ -146,17 +242,25 @@ class Engine:
         synthesizer: StreamingSynthesizer,
         *,
         queue_depth: int = DEFAULT_QUEUE_DEPTH,
+        batching: int = DEFAULT_BATCHING,
         start_timeout_s: float = DEFAULT_START_TIMEOUT_S,
         stop_timeout_s: float = DEFAULT_STOP_TIMEOUT_S,
     ) -> None:
         if queue_depth < 1:
             raise ValueError("queue_depth must be positive")
+        if batching < 1 or batching > MAX_BATCHING:
+            raise ValueError(f"batching must be between 1 and {MAX_BATCHING}")
         self._synth = synthesizer
         self._queue_depth = queue_depth
+        self._batching = int(batching)
+        start_batch = getattr(synthesizer, "start_batch", None)
+        self._start_batch: Callable[..., Any] | None = (
+            start_batch if callable(start_batch) else None
+        )
         self._start_timeout_s = start_timeout_s
         self._stop_timeout_s = stop_timeout_s
         self._sample_rate = int(synthesizer.sample_rate)
-        self._jobs: asyncio.Queue[EngineJob | None] | None = None
+        self._jobs: _JobQueue | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._thread: threading.Thread | None = None
         self._ready = threading.Event()
@@ -169,6 +273,11 @@ class Engine:
     def sample_rate(self) -> int:
         """Output sample rate; read from the synthesizer at construction."""
         return self._sample_rate
+
+    @property
+    def batching(self) -> int:
+        """Maximum compatible requests advanced together per decoding step."""
+        return self._batching
 
     @property
     def watermarked(self) -> bool:
@@ -193,7 +302,7 @@ class Engine:
         if self._thread is not None:
             raise RuntimeError("engine already started")
         self._loop = asyncio.get_running_loop()
-        self._jobs = asyncio.Queue(maxsize=self._queue_depth)
+        self._jobs = _JobQueue(self._queue_depth)
         self._thread = threading.Thread(target=self._run, name=WORKER_THREAD_NAME, daemon=True)
         self._thread.start()
         ready = await asyncio.to_thread(self._ready.wait, self._start_timeout_s)
@@ -207,7 +316,7 @@ class Engine:
         jobs = self._jobs
         if jobs is None or self._thread is None:
             return
-        await jobs.put(None)
+        jobs.put_sentinel()
         await asyncio.to_thread(self._stopped.wait, self._stop_timeout_s)
         self._jobs = None
         self._loop = None
@@ -236,10 +345,8 @@ class Engine:
         if jobs is None or self._thread is None:
             raise RuntimeError("engine is not running")
         job.enqueued_at = time.perf_counter()
-        try:
-            jobs.put_nowait(job)
-        except asyncio.QueueFull as exc:
-            raise BusyError(f"engine queue is full (depth {self._queue_depth})") from exc
+        if not jobs.put_nowait(job):
+            raise BusyError(f"engine queue is full (depth {self._queue_depth})")
 
     # --- worker thread only from here on ---
 
@@ -264,17 +371,123 @@ class Engine:
         assert loop is not None and jobs is not None
         while True:
             try:
-                job = asyncio.run_coroutine_threadsafe(jobs.get(), loop).result()
+                job = jobs.get()
             except (RuntimeError, concurrent.futures.CancelledError):
                 break
             if job is None:
                 break
             if isinstance(job, StreamJob):
-                self._run_stream(job)
+                if self._batching > 1 and self._start_batch is not None:
+                    batch = [
+                        job,
+                        *jobs.take_compatible(job, self._batching - 1, key=_batch_key),
+                    ]
+                    self._run_batch(batch)
+                else:
+                    self._run_stream(job)
             elif isinstance(job, SynthJob):
                 self._run_synth(job)
             else:  # pragma: no cover - guarded by construction
                 raise RuntimeError(f"unsupported job type: {type(job).__name__}")
+
+    def _run_batch(self, jobs: Sequence[StreamJob]) -> None:
+        for job in jobs:
+            job.started.set()
+        pending: list[StreamJob] = []
+        for job in jobs:
+            if job.cancelled:
+                self._post(job._complete, None)
+            else:
+                pending.append(job)
+        if not pending:
+            return
+        assert self._start_batch is not None
+        started = time.perf_counter()
+        try:
+            session: Any = self._start_batch(
+                [job.request for job in pending],
+                first_chunk_tokens=pending[0].first_chunk_tokens,
+                chunk_tokens=pending[0].chunk_tokens,
+            )
+        except Exception:
+            # Isolate per-request validation/adapter errors by running each
+            # request through the single-request path.
+            for job in pending:
+                if job.cancelled:
+                    self._post(job._complete, None)
+                else:
+                    self._run_stream(job)
+            return
+        count = len(pending)
+        first_chunk_at: list[float | None] = [None] * count
+        samples = [0] * count
+        finished = [False] * count
+        cancelled = [False] * count
+        try:
+            while True:
+                any_active = False
+                for index, job in enumerate(pending):
+                    if finished[index] or cancelled[index]:
+                        continue
+                    if job.cancelled:
+                        cancelled[index] = True
+                        session.cancel(index)
+                        self._post(job._complete, None)
+                        continue
+                    any_active = True
+                if not any_active or not session.has_active:
+                    break
+                updates = session.step()
+                for update in updates:
+                    index = int(update.index)
+                    job = pending[index]
+                    if finished[index] or cancelled[index]:
+                        continue
+                    if job.cancelled:
+                        cancelled[index] = True
+                        session.cancel(index)
+                        self._post(job._complete, None)
+                        continue
+                    for chunk in update.chunks:
+                        if first_chunk_at[index] is None:
+                            first_chunk_at[index] = time.perf_counter()
+                        samples[index] += int(chunk.shape[0])
+                        self._post(job._deliver, chunk)
+                    if update.finished:
+                        finished[index] = True
+                        finished_at = time.perf_counter()
+                        compute_s = finished_at - started
+                        audio_s = samples[index] / self._sample_rate if self._sample_rate else 0.0
+                        first = first_chunk_at[index]
+                        stats = JobStats(
+                            ttfa_ms=(
+                                0
+                                if first is None
+                                else max(
+                                    0,
+                                    int(round((first - job.enqueued_at) * 1000.0)),
+                                )
+                            ),
+                            rtf=(compute_s / audio_s) if audio_s > 0 else 0.0,
+                            audio_s=audio_s,
+                            compute_s=compute_s,
+                        )
+                        self._post(job._complete, stats)
+        except BaseException as exc:  # noqa: BLE001 - forwarded to every active job
+            for index, job in enumerate(pending):
+                if not finished[index] and not cancelled[index]:
+                    finished[index] = True
+                    self._post(job._fail, exc)
+        finally:
+            with contextlib.suppress(Exception):
+                session.close()
+            for index, job in enumerate(pending):
+                if not finished[index] and not cancelled[index]:
+                    cancelled[index] = True
+                    self._post(
+                        job._fail,
+                        RuntimeError("batch ended before the request finished"),
+                    )
 
     def _run_stream(self, job: StreamJob) -> None:
         job.started.set()

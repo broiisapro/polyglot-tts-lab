@@ -205,14 +205,14 @@ def test_bench_cli_local_server_rejects_unbuilt_vocoder_and_batching(
             texts=FIXTURE_TEXTS,
             engine="coreml",
         )
-    with pytest.raises(typer.BadParameter, match="not built"):
+    with pytest.raises(typer.BadParameter, match="at most 4"):
         serve_cli.bench(
             concurrency="1",
             requests=1,
             out=tmp_path / "batch.json",
             url=None,
             texts=FIXTURE_TEXTS,
-            batching=2,
+            batching=5,
         )
 
 
@@ -299,7 +299,7 @@ def test_serve_cli_rejects_unbuilt_vocoder_and_batching() -> None:
         (["--vocoder", "coreml"], "not built"),
         (["--vocoder", "onnx"], "not built"),
         (["--vocoder", "bogus"], "unknown vocoder"),
-        (["--batching", "2"], "not built"),
+        (["--batching", "5"], "at most 4"),
         (["--batching", "0"], "at least 1"),
     ):
         result = runner.invoke(app, ["serve", "--engine", "fake", *args])

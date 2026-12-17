@@ -20,7 +20,7 @@ from polyglot_tts.schemas import BenchReport
 from polyglot_tts.serve import bench as bench_mod
 from polyglot_tts.serve import client
 from polyglot_tts.serve.app import create_app
-from polyglot_tts.serve.engine import Engine
+from polyglot_tts.serve.engine import MAX_BATCHING, Engine
 from polyglot_tts.types import StreamingSynthesizer
 
 app = typer.Typer(help="Streaming server, client and latency benchmark.")
@@ -28,7 +28,6 @@ app = typer.Typer(help="Streaming server, client and latency benchmark.")
 _MODEL_CONFIG_PATH = Path("configs/model.yaml")
 VOCODERS = ("torch", "coreml", "onnx")
 BUILT_VOCODERS = ("torch",)
-BUILT_BATCHING = 1
 LOCAL_SERVER_START_TIMEOUT_S = 60.0
 LOCAL_SERVER_STOP_TIMEOUT_S = 30.0
 
@@ -44,13 +43,22 @@ def validate_vocoder(vocoder: str) -> None:
 
 
 def validate_batching(batching: int) -> None:
-    """Reject non-positive batch sizes and sizes that are not built yet."""
+    """Reject non-positive batch sizes or sizes above the batching limit."""
     if batching < 1:
         raise typer.BadParameter(f"--batching must be at least 1, got {batching}")
-    if batching != BUILT_BATCHING:
-        raise typer.BadParameter(
-            f"--batching {batching} is not built yet; only --batching 1 is available"
-        )
+    if batching > MAX_BATCHING:
+        raise typer.BadParameter(f"--batching must be at most {MAX_BATCHING}, got {batching}")
+
+
+def _ensure_batching(
+    synthesizer: StreamingSynthesizer, batching: int, token_delay_s: float = 0.0
+) -> StreamingSynthesizer:
+    """Use the batching fake when batching is requested without a batch synth."""
+    if batching > 1 and not callable(getattr(synthesizer, "start_batch", None)):
+        from polyglot_tts.serve.batch_fake import BatchingFakeSynthesizer
+
+        return BatchingFakeSynthesizer(token_delay_s=token_delay_s)
+    return synthesizer
 
 
 @app.callback(invoke_without_command=True)
@@ -63,7 +71,7 @@ def serve(
     vocoder: str = typer.Option(
         "torch", "--vocoder", help="Vocoder backend: torch, coreml or onnx."
     ),
-    batching: int = typer.Option(1, "--batching", help="Micro-batch size (only 1 is built)."),
+    batching: int = typer.Option(1, "--batching", help="Micro-batch size (1 to 4)."),
     token_delay_ms: int = typer.Option(
         0, "--token-delay-ms", help="Per-token delay for the fake engine, in milliseconds."
     ),
@@ -76,6 +84,7 @@ def serve(
     if token_delay_ms < 0:
         raise typer.BadParameter("--token-delay-ms must not be negative")
     synthesizer, device = _build_synthesizer(engine, token_delay_ms)
+    synthesizer = _ensure_batching(synthesizer, batching, token_delay_ms / 1000.0)
     run_server(
         synthesizer,
         device=device,
@@ -100,7 +109,7 @@ def run_server(
     """Serve one synthesizer until interrupted; logs READY once loaded."""
     import uvicorn
 
-    engine = Engine(synthesizer)
+    engine = Engine(synthesizer, batching=batching)
     ready_logger = logging.getLogger("uvicorn.error")
 
     def on_ready() -> None:
@@ -205,7 +214,8 @@ class _LocalBenchServer:
         validate_vocoder(self.vocoder)
         validate_batching(self.batching)
         synthesizer, device = _build_synthesizer("chatterbox", 0)
-        engine = Engine(synthesizer)
+        synthesizer = _ensure_batching(synthesizer, self.batching)
+        engine = Engine(synthesizer, batching=self.batching)
         application = create_app(
             engine,
             device=device,

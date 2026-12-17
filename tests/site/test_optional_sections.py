@@ -228,3 +228,113 @@ def test_dialogue_player_rendered_when_mp3s_exist(base_audio: Path, tmp_path: Pa
     broken = site_check.check_site(dist)
     assert not broken.ok
     assert any("line_01.mp3" in problem for problem in broken.problems)
+
+
+def _rewrite(dist: Path, old: str, new: str) -> None:
+    index = dist / "index.html"
+    html = index.read_text(encoding="utf-8")
+    assert old in html
+    index.write_text(html.replace(old, new, 1), encoding="utf-8")
+
+
+def test_scaling_points_cite_their_source_files(base_audio: Path, tmp_path: Path) -> None:
+    results = copy_results(tmp_path)
+    add_scaling(results, "pa", 10.0, 0.12)
+    dist = tmp_path / "dist"
+    html = build_html(results, base_audio, dist)
+    assert 'data-source="eval/pa.json"' in html
+    assert 'data-source="scaling/pa-10h.json"' in html
+    assert "eval/pa.json" in html
+    assert "scaling/pa-10h.json" in html
+
+
+def test_check_rejects_an_empty_codeswitch_table(base_audio: Path, tmp_path: Path) -> None:
+    results = copy_results(tmp_path)
+    write_codeswitch(results, "pa")
+    dist = tmp_path / "dist"
+    build_html(results, base_audio, dist)
+    index = dist / "index.html"
+    html = index.read_text(encoding="utf-8")
+    start = html.index('<section class="codeswitch"')
+    end = html.index("</section>", start) + len("</section>")
+    section = html[start:end]
+    empty = (
+        section[: section.index("<tbody>")]
+        + "<tbody>\n      </tbody>"
+        + section[section.index("</tbody>") + len("</tbody>") :]
+    )
+    index.write_text(html[:start] + empty + html[end:], encoding="utf-8")
+    checked = site_check.check_site(dist)
+    assert not checked.ok
+    assert any("code-switch table is empty" in problem for problem in checked.problems)
+
+
+def test_check_rejects_an_empty_watermark_table(base_audio: Path, tmp_path: Path) -> None:
+    results = copy_results(tmp_path)
+    write_watermark(results)
+    dist = tmp_path / "dist"
+    build_html(results, base_audio, dist)
+    index = dist / "index.html"
+    html = index.read_text(encoding="utf-8")
+    start = html.index('<section class="watermark"')
+    end = html.index("</section>", start) + len("</section>")
+    section = html[start:end]
+    empty = (
+        section[: section.index("<tbody>")]
+        + "<tbody>\n      </tbody>"
+        + section[section.index("</tbody>") + len("</tbody>") :]
+    )
+    index.write_text(html[:start] + empty + html[end:], encoding="utf-8")
+    checked = site_check.check_site(dist)
+    assert not checked.ok
+    assert any("watermark table is empty" in problem for problem in checked.problems)
+
+
+def test_check_rejects_a_scaling_point_without_a_source(base_audio: Path, tmp_path: Path) -> None:
+    results = copy_results(tmp_path)
+    add_scaling(results, "pa", 10.0, 0.12)
+    dist = tmp_path / "dist"
+    build_html(results, base_audio, dist)
+    index = dist / "index.html"
+    html = index.read_text(encoding="utf-8")
+    start = html.index("<circle")
+    end = html.index(">", start) + 1
+    broken_circle = html[start:end].replace(' data-source="eval/pa.json"', "")
+    index.write_text(html[:start] + broken_circle + html[end:], encoding="utf-8")
+    checked = site_check.check_site(dist)
+    assert not checked.ok
+    assert any("does not cite its source file" in problem for problem in checked.problems)
+
+
+def test_check_rejects_dialogue_count_mismatch(base_audio: Path, tmp_path: Path) -> None:
+    results = copy_results(tmp_path)
+    audio = tmp_path / "audio"
+    shutil.copytree(base_audio, audio)
+    dialogue = audio / "dialogue"
+    dialogue.mkdir(parents=True)
+    (dialogue / "line_01.mp3").write_bytes(b"ID3fake-mp3-bytes")
+    dist = tmp_path / "dist"
+    build_html(results, audio, dist)
+    (dist / "audio" / "dialogue" / "orphan.mp3").write_bytes(b"ID3orphan")
+    checked = site_check.check_site(dist)
+    assert not checked.ok
+    assert any(
+        "dialogue clip" in problem and "do not match" in problem for problem in checked.problems
+    )
+
+
+def test_check_rejects_an_oversized_dialogue_mp3(base_audio: Path, tmp_path: Path) -> None:
+    results = copy_results(tmp_path)
+    audio = tmp_path / "audio"
+    shutil.copytree(base_audio, audio)
+    dialogue = audio / "dialogue"
+    dialogue.mkdir(parents=True)
+    (dialogue / "line_01.mp3").write_bytes(b"ID3fake-mp3-bytes")
+    dist = tmp_path / "dist"
+    build_html(results, audio, dist)
+    victim = dist / "audio" / "dialogue" / "line_01.mp3"
+    with victim.open("ab") as handle:
+        handle.write(b"\0" * (site_check.MAX_ASSET_BYTES + 1))
+    checked = site_check.check_site(dist)
+    assert not checked.ok
+    assert any("line_01.mp3" in problem and "oversized" in problem for problem in checked.problems)

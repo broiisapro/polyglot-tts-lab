@@ -141,3 +141,21 @@ watermarkers, lazy clip synthesis from the normal factory, SNR math, MP3 and
 resampling round-trip lengths, the JSON schema and report table, and a small
 real-Perth CPU run on a 2 s 1000 Hz sine (watermarked score ≥ 0.5, clean score
 < 0.5).
+
+## Planted-bug audit of the Phase 2 evaluation pipeline
+
+Each bug below was planted temporarily in the working tree, the relevant test
+files were run to confirm a named test fails, and the mutation was reverted
+before committing. This repeats the Epic 01 planted-bug audit for the Phase 2
+evaluation additions (multi-seed evaluation, code-switching, watermark study
+and full-set leakage coverage).
+
+| # | Planted bug | Mutation | Test that caught it |
+| --- | --- | --- | --- |
+| a | `base` and `ft` no longer share the per-utterance seed | in `eval/runner.py::synthesize_systems`, increment `seed` by 1 when `system == "ft"` before building the `SynthRequest` | `tests/eval/test_runner.py::test_base_and_ft_share_text_voice_seed` (fails on differing `seed`: `1916695486 != 1916695487`, both 3-seed and single-seed request pairs checked) |
+| b | English spans scored against the whole-sentence alignment instead of their aligned span region | in `eval/codeswitch.py::score_utterance`, use `columns` (the full alignment) as `region_columns` for every span | `tests/eval/test_codeswitch.py::test_score_utterance_scores_span_against_aligned_region` (fails with `span_edits == 7` instead of `0` for a prefix insertion outside the span) |
+| c | watermark attack applied after detection instead of before | in `eval/watermark.py::run_watermark_study`, call `watermarker.detect(marked)` before `apply_attack` for every attack | **No existing test caught this**: all 8 watermark tests passed with the bug planted because the fake watermarker returned a constant score regardless of audio. Added `tests/eval/test_watermark.py::test_attack_is_applied_before_detection` (`MarkerWatermarker` only detects the untouched constant mark; with the bug planted the `noise_10db_snr` cell scored a 1.0 detection rate instead of 0.0 and failed; after reverting it passes) |
+| d | full FLEURS test-set overlap no longer checked by the leakage gate | in `data/leakage.py::load_sources`, iterate only `EVAL_DIRNAME` and skip `FULL_EVAL_DIRNAME` | `tests/data/test_leakage.py::test_full_eval_sentence_in_train_is_detected` (fails: `leakage-check` prints `LEAKAGE 0` and exits 0 instead of 1) |
+
+The new test in (c) closes the only gap the audit found; all four planted bugs
+are now caught by explicitly named tests.

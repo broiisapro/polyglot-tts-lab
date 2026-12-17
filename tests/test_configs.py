@@ -63,7 +63,7 @@ def test_every_config_yaml_loads_through_its_model() -> None:
             load_site_config(path)
         elif relative.parts[0] == "languages":
             load_language_config(path)
-        elif relative.parts[0] == "train":
+        elif relative.parts[0] in ("train", "scale"):
             load_train_config(path)
         else:
             pytest.fail(f"no loader registered for configs/{relative}")

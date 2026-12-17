@@ -6,6 +6,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import AsyncGenerator
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
@@ -394,14 +395,25 @@ class PolyglotTTSService(WebsocketTTSService):
 
             request = _Request(request_id=uuid.uuid4().hex, context_id=context_id)
             self._active_request = request
+            sent = False
             try:
                 await self._send_json(self._payload(request.request_id, text))
+                sent = True
                 await self.start_tts_usage_metrics(text)
+            except asyncio.CancelledError:
+                self._finish_request(request)
+                if sent and self._is_websocket_open():
+                    request.cancelled = True
+                    with suppress(Exception, asyncio.CancelledError):
+                        await asyncio.wait_for(
+                            self._send_json({"type": "cancel", "request_id": request.request_id}),
+                            timeout=0.5,
+                        )
+                raise
             except Exception as e:  # noqa: BLE001 - surface transport failures as errors
                 self._finish_request(request)
                 await self._close_context(context_id)
                 await self.push_error(error_msg=f"{self}: send error: {e}", exception=e)
-                yield ErrorFrame(error=f"{self}: send error: {e}")
                 return
             yield None
         except asyncio.CancelledError:
@@ -487,6 +499,8 @@ class PolyglotTTSService(WebsocketTTSService):
         message = str(payload.get("message", "server error"))
         request = self._match_request(request_id)
         if request is None:
+            if code == "cancelled":
+                return
             await self.push_error(error_msg=f"{self}: server error {code}: {message}")
             return
         if code == "cancelled" or request.cancelled:

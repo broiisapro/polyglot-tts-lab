@@ -1,0 +1,132 @@
+# pipecat-polyglot-tts
+
+A [Pipecat](https://github.com/pipecat-ai/pipecat) community integration for
+the Polyglot TTS Lab streaming server. `PolyglotTTSService` connects to the
+server's `/v1/stream` WebSocket endpoint and streams 24 kHz mono PCM16LE audio
+into a Pipecat pipeline as `TTSAudioRawFrame`s.
+
+The server is a local or self-hosted TTS service for eight languages
+(`pa`, `ta`, `bn`, `ur`, `fa`, `uk`, `vi`, `ro`) with preset voices only and
+Perth-watermarked output. It accepts text of up to 400 characters per request.
+
+**Tested with Pipecat 1.18.0** (`pipecat-ai>=1.18,<1.19`).
+
+## Installation
+
+From this repository:
+
+```bash
+uv add ./integrations/pipecat
+```
+
+or with pip:
+
+```bash
+pip install ./integrations/pipecat
+```
+
+The package depends on `pipecat-ai>=1.18,<1.19` and `websockets>=13.1`.
+
+## Usage
+
+Start a Polyglot TTS Lab server, for example the real engine:
+
+```bash
+ptl serve --host 127.0.0.1 --port 8000
+```
+
+or the deterministic fake engine for local development:
+
+```bash
+ptl serve --engine fake --host 127.0.0.1 --port 8000
+```
+
+Then add the service to a Pipecat pipeline:
+
+```python
+from pipecat.pipeline.pipeline import Pipeline
+from pipecat.services.tts_service import TTSService
+from pipecat.transcriptions.language import Language
+
+from pipecat_polyglot_tts import PolyglotTTSService
+
+tts = PolyglotTTSService(
+    url="ws://127.0.0.1:8000",
+    settings=PolyglotTTSService.Settings(
+        voice="default",
+        language=Language.PA,
+        system="ft",
+        seed=1337,
+    ),
+)
+
+pipeline = Pipeline([..., tts, ...])
+```
+
+`url` accepts `ws://`, `wss://`, `http://` and `https://` bases, with or
+without the `/v1/stream` path.
+
+### Settings
+
+`PolyglotTTSService.Settings` extends Pipecat's `TTSSettings`:
+
+| Field | Default | Meaning |
+|---|---|---|
+| `model` | `polyglot-tts-lab` | Model identifier reported in metrics |
+| `voice` | `default` | Preset voice id (the server has no voice cloning or audio input) |
+| `language` | `pa` | One of `pa`, `ta`, `bn`, `ur`, `fa`, `uk`, `vi`, `ro` |
+| `system` | `ft` | `ft` for the fine-tuned adapters, `base` for the base model |
+| `seed` | `1337` | Sampling seed |
+
+All fields can be changed at runtime with
+`TTSUpdateSettingsFrame(delta=PolyglotTTSService.Settings(...))`; changes take
+effect on the next synthesis request. `language_to_service_language` maps
+Pipecat `Language` members such as `Language.UK_UA` or `Language.PA_IN` to the
+server's two-letter codes.
+
+### Audio and sample rate
+
+The server streams 24 kHz mono signed 16-bit little-endian PCM and announces
+the rate in its `start` message. The service tags each `TTSAudioRawFrame` with
+the announced rate; Pipecat's `TTSService` resamples it to the pipeline's
+output sample rate when they differ. Word or character timestamps are not
+available from the server.
+
+### Interruption
+
+When a TTS audio context is interrupted, the service sends
+`{"type": "cancel", "request_id": ...}` for the active request, drops late
+audio chunks for it, and ignores the server's `cancelled` acknowledgement. The
+WebSocket connection stays open for the next request. Because the server
+handles one active request per connection, sentences in a turn are sent one
+after another.
+
+### Errors
+
+Server error codes are surfaced as Pipecat `ErrorFrame`s (pushed upstream) and
+close the affected audio context with `TTSStoppedFrame`:
+
+| Server error | Meaning |
+|---|---|
+| `unknown_voice` | The configured voice id is not on the server |
+| `unsupported_language` | The configured language is not one of the eight |
+| `text_too_long` | A request exceeded 400 characters |
+| `busy` | Another request is already active on the connection |
+| `internal` | Other server-side validation or request failures |
+| `cancelled` | Expected acknowledgement of a client cancel (not an error frame) |
+
+Connection failures are reported as `ErrorFrame`s and the service reconnects
+with Pipecat's websocket backoff when a connection drops.
+
+## Running the tests
+
+The tests start the repository's fake-engine server in-process on an ephemeral
+port and load no model weights:
+
+```bash
+uv run --project integrations/pipecat pytest integrations/pipecat
+```
+
+## Licence
+
+BSD-2-Clause. See `LICENSE`.

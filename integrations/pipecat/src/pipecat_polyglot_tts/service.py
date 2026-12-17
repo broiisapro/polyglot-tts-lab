@@ -1,0 +1,498 @@
+"""Pipecat TTS service for the Polyglot TTS Lab ``/v1/stream`` endpoint."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import uuid
+from collections.abc import AsyncGenerator
+from dataclasses import dataclass, field
+from typing import Any, Literal, cast
+
+from loguru import logger
+from pipecat.frames.frames import (
+    ErrorFrame,
+    Frame,
+    TTSAudioRawFrame,
+    TTSStoppedFrame,
+)
+from pipecat.services.settings import TTSSettings
+from pipecat.services.tts_service import WebsocketTTSService
+from pipecat.transcriptions.language import Language
+from pipecat.utils.tracing.service_decorators import traced_tts
+from pipecat.utils.types import NOT_GIVEN, NotGiven
+from websockets.protocol import State
+
+LANGUAGES: tuple[str, ...] = ("pa", "ta", "bn", "ur", "fa", "uk", "vi", "ro")
+DEFAULT_URL = "ws://127.0.0.1:8000"
+DEFAULT_MODEL = "polyglot-tts-lab"
+DEFAULT_VOICE = "default"
+DEFAULT_LANGUAGE = "pa"
+DEFAULT_SYSTEM = "ft"
+DEFAULT_SEED = 1337
+DEFAULT_SAMPLE_RATE = 24000
+
+STREAM_PATH = "/v1/stream"
+
+
+def _websocket_url(url: str) -> str:
+    """Return the ``/v1/stream`` WebSocket URL for a server base URL."""
+    base = url.strip().rstrip("/")
+    if not base:
+        raise ValueError("url must not be empty")
+    if base.startswith("http://"):
+        base = "ws://" + base[len("http://") :]
+    elif base.startswith("https://"):
+        base = "wss://" + base[len("https://") :]
+    elif "://" not in base:
+        base = "ws://" + base
+    if base.endswith(STREAM_PATH):
+        return base
+    return base + STREAM_PATH
+
+
+def _language_code(language: object) -> str | None:
+    """Map a Pipecat ``Language`` or a language string to a server language code."""
+    if isinstance(language, Language):
+        raw = language.value
+    elif isinstance(language, str):
+        raw = language
+    else:
+        return None
+    normalized = raw.strip().replace("_", "-")
+    if not normalized:
+        return None
+    primary = normalized.split("-")[0].lower()
+    if primary in LANGUAGES:
+        return primary
+    lowered = normalized.lower()
+    if lowered in LANGUAGES:
+        return lowered
+    return None
+
+
+def _server_language(language: object) -> str:
+    """Return the language value sent to the server, keeping unsupported codes as given."""
+    mapped = _language_code(language)
+    if mapped is not None:
+        return mapped
+    if isinstance(language, Language):
+        return language.value
+    if isinstance(language, str) and language.strip():
+        return language.strip()
+    return DEFAULT_LANGUAGE
+
+
+@dataclass
+class PolyglotTTSSettings(TTSSettings):
+    """Runtime-updatable settings for :class:`PolyglotTTSService`.
+
+    Parameters:
+        system: Which system to synthesise with: ``"ft"`` (fine-tuned) or
+            ``"base"``.
+        seed: Sampling seed forwarded to the server.
+    """
+
+    system: Literal["base", "ft"] | None | NotGiven = field(default_factory=lambda: NOT_GIVEN)
+    seed: int | None | NotGiven = field(default_factory=lambda: NOT_GIVEN)
+
+
+@dataclass
+class _Request:
+    """One in-flight ``synthesize`` request on the active connection."""
+
+    request_id: str
+    context_id: str
+    sample_rate: int = DEFAULT_SAMPLE_RATE
+    done: asyncio.Event = field(default_factory=asyncio.Event)
+    cancelled: bool = False
+    received_audio: bool = False
+
+
+class PolyglotTTSService(WebsocketTTSService):
+    """Streaming text-to-speech service backed by the Polyglot TTS Lab server.
+
+    The service connects to the server's ``/v1/stream`` WebSocket endpoint and
+    sends one ``synthesize`` message per :meth:`run_tts` call. Audio arrives as
+    binary PCM16LE frames and is pushed downstream as
+    :class:`~pipecat.frames.frames.TTSAudioRawFrame` with the sample rate the
+    server announces in its ``start`` message; the base class resamples those
+    frames to the pipeline's output sample rate when they differ.
+
+    The server accepts one active request per connection, so requests are
+    serialized: a sentence waits for the previous request on the connection to
+    end before it is sent. An interruption sends ``{"type": "cancel"}`` for the
+    active request, drops late audio chunks for it, and keeps the connection
+    open for the next request.
+
+    The server's voices are preset only; text is limited to 400 characters.
+
+    Example::
+
+        tts = PolyglotTTSService(
+            url="ws://127.0.0.1:8000",
+            settings=PolyglotTTSService.Settings(
+                voice="default",
+                language=Language.PA,
+                system="ft",
+                seed=1337,
+            ),
+        )
+    """
+
+    Settings = PolyglotTTSSettings
+    _settings: PolyglotTTSSettings
+
+    def __init__(
+        self,
+        *,
+        url: str = DEFAULT_URL,
+        settings: PolyglotTTSSettings | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """Initialize the Polyglot TTS service.
+
+        Args:
+            url: Base URL of the Polyglot TTS server. ``ws://``, ``wss://``,
+                ``http://`` and ``https://`` bases are accepted, with or without
+                the ``/v1/stream`` path.
+            settings: Runtime-updatable settings. Unset fields keep their
+                defaults: model ``polyglot-tts-lab``, voice ``default``,
+                language ``pa``, system ``ft``, seed ``1337``.
+            **kwargs: Additional arguments passed to
+                :class:`~pipecat.services.tts_service.WebsocketTTSService`.
+        """
+        default_settings = self.Settings(
+            model=DEFAULT_MODEL,
+            voice=DEFAULT_VOICE,
+            language=DEFAULT_LANGUAGE,
+            system=DEFAULT_SYSTEM,
+            seed=DEFAULT_SEED,
+        )
+        if settings is not None:
+            default_settings.apply_update(settings)
+
+        if default_settings.voice is None or not isinstance(default_settings.voice, str):
+            default_settings.voice = DEFAULT_VOICE
+        if default_settings.language is None:
+            default_settings.language = DEFAULT_LANGUAGE
+        if default_settings.system not in ("base", "ft"):
+            raise ValueError(f"system must be 'base' or 'ft', got {default_settings.system!r}")
+        seed = default_settings.seed
+        if isinstance(seed, bool) or not isinstance(seed, int):
+            raise ValueError(f"seed must be an integer, got {seed!r}")
+
+        super().__init__(
+            push_start_frame=True,
+            settings=default_settings,
+            **kwargs,
+        )
+
+        self._url = _websocket_url(url)
+        self._receive_task: asyncio.Task[None] | None = None
+        self._connect_lock = asyncio.Lock()
+        self._active_request: _Request | None = None
+        self._flushed_contexts: set[str] = set()
+
+    def can_generate_metrics(self) -> bool:
+        """Check whether this service can generate processing metrics.
+
+        Returns:
+            True, as this service reports TTFB and usage metrics.
+        """
+        return True
+
+    def language_to_service_language(self, language: Language | str) -> str | None:
+        """Map a Pipecat language to a Polyglot TTS server language code.
+
+        Args:
+            language: A Pipecat ``Language`` member or a language code string.
+
+        Returns:
+            One of ``pa``, ``ta``, ``bn``, ``ur``, ``fa``, ``uk``, ``vi``,
+            ``ro``, or ``None`` when the language is not supported.
+        """
+        return _language_code(language)
+
+    # -- Data helpers -------------------------------------------------------
+
+    def _payload(self, request_id: str, text: str) -> dict[str, object]:
+        """Build the ``synthesize`` message for the current settings."""
+        settings = self._settings
+        voice = settings.voice if isinstance(settings.voice, str) and settings.voice else ""
+        return {
+            "type": "synthesize",
+            "request_id": request_id,
+            "text": text,
+            "language": _server_language(settings.language),
+            "voice_id": voice or DEFAULT_VOICE,
+            "system": settings.system,
+            "seed": int(cast(int, settings.seed)),
+        }
+
+    def _is_websocket_open(self) -> bool:
+        """Whether the service's websocket is currently open."""
+        return self._websocket is not None and self._websocket.state is State.OPEN
+
+    def _get_websocket(self) -> Any:
+        """Return the active websocket connection or raise if there is none."""
+        if self._websocket is None:
+            raise ConnectionError("websocket not connected")
+        return self._websocket
+
+    async def _send_json(self, payload: dict[str, object]) -> None:
+        """Send one JSON protocol message on the active connection."""
+        await self._get_websocket().send(json.dumps(payload))
+
+    # -- Connection lifecycle ----------------------------------------------
+
+    async def _connect(self) -> None:
+        """Connect to the server and start the receive task if needed."""
+        await super()._connect()
+        await self._connect_websocket()
+        if self._websocket is not None and self._receive_task is None:
+            self._receive_task = self.create_task(self._receive_task_handler(self._report_error))
+
+    async def _disconnect(self) -> None:
+        """Stop the receive task and close the websocket."""
+        await super()._disconnect()
+        if self._receive_task is not None:
+            await self.cancel_task(self._receive_task)
+            self._receive_task = None
+        await self._disconnect_websocket()
+
+    async def _connect_websocket(self) -> None:
+        """Open the server websocket."""
+        async with self._connect_lock:
+            if self._is_websocket_open():
+                return
+            try:
+                logger.debug(f"{self}: connecting to {self._url}")
+                self._websocket = await self._websocket_connect(self._url)
+                await self._call_event_handler("on_connected")
+            except Exception as e:
+                self._websocket = None
+                await self.push_error(error_msg=f"{self}: connection error: {e}", exception=e)
+                await self._call_event_handler("on_connection_error", str(e))
+
+    async def _disconnect_websocket(self) -> None:
+        """Close the server websocket and clear per-connection state."""
+        try:
+            await self.stop_all_metrics()
+            if self._websocket is not None:
+                logger.debug(f"{self}: disconnecting from {self._url}")
+                try:
+                    await self._websocket.close()
+                except Exception:  # noqa: BLE001 - closing a dead socket is cleanup
+                    pass
+        finally:
+            self._websocket = None
+            self._flushed_contexts.clear()
+            active = self._active_request
+            if active is not None and not active.done.is_set():
+                self._active_request = None
+                active.done.set()
+            await self._call_event_handler("on_disconnected")
+
+    # -- Request serialization and contexts --------------------------------
+
+    def _match_request(self, request_id: str) -> _Request | None:
+        """Return the active request when ``request_id`` matches it."""
+        active = self._active_request
+        if active is not None and active.request_id == request_id:
+            return active
+        return None
+
+    def _finish_request(self, request: _Request) -> None:
+        """Mark a request complete and release the connection slot."""
+        if not request.done.is_set():
+            request.done.set()
+        if self._active_request is request:
+            self._active_request = None
+
+    async def _wait_for_request_slot(self) -> None:
+        """Wait until no other request is active on the connection."""
+        while self._active_request is not None:
+            await self._active_request.done.wait()
+
+    async def _close_context(self, context_id: str) -> None:
+        """Queue a TTSStoppedFrame for the context and mark it for removal."""
+        self._flushed_contexts.discard(context_id)
+        if self.audio_context_available(context_id):
+            await self.append_to_audio_context(context_id, TTSStoppedFrame(context_id=context_id))
+            await self.remove_audio_context(context_id)
+
+    async def flush_audio(self, context_id: str | None = None) -> None:
+        """Close the audio context once its last request has ended.
+
+        Args:
+            context_id: The context to flush, or None for the active context.
+        """
+        flush_id = context_id or self.get_active_audio_context_id()
+        if not flush_id:
+            return
+        self._flushed_contexts.add(flush_id)
+        active = self._active_request
+        if active is not None and active.context_id == flush_id and not active.done.is_set():
+            return
+        await self._close_context(flush_id)
+
+    async def on_audio_context_interrupted(self, context_id: str) -> None:
+        """Cancel the server request for an interrupted context.
+
+        Args:
+            context_id: The audio context that was interrupted.
+        """
+        await self.stop_all_metrics()
+        self._flushed_contexts.discard(context_id)
+        active = self._active_request
+        if active is not None and active.context_id == context_id and not active.done.is_set():
+            active.cancelled = True
+            if self._is_websocket_open():
+                try:
+                    await self._send_json({"type": "cancel", "request_id": active.request_id})
+                except Exception as e:  # noqa: BLE001 - a dead socket drops the request
+                    logger.warning(f"{self}: error sending cancel: {e}")
+                    self._finish_request(active)
+            else:
+                self._finish_request(active)
+        await super().on_audio_context_interrupted(context_id)
+
+    async def on_audio_context_completed(self, context_id: str) -> None:
+        """Forget per-context bookkeeping after playback completes.
+
+        Args:
+            context_id: The audio context that finished playing.
+        """
+        self._flushed_contexts.discard(context_id)
+        await super().on_audio_context_completed(context_id)
+
+    # -- Synthesis ----------------------------------------------------------
+
+    @traced_tts
+    async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
+        """Send one synthesis request and let the receive loop stream its audio.
+
+        Args:
+            text: The text to synthesize.
+            context_id: The audio context the audio belongs to.
+
+        Yields:
+            None: Audio arrives from the websocket receive loop.
+        """
+        try:
+            await self._wait_for_request_slot()
+            if not self.audio_context_available(context_id):
+                yield None
+                return
+            if not self._is_websocket_open():
+                await self._connect()
+            if not self._is_websocket_open():
+                await self._close_context(context_id)
+                yield ErrorFrame(error=f"{self}: unable to connect to {self._url}")
+                return
+
+            request = _Request(request_id=uuid.uuid4().hex, context_id=context_id)
+            self._active_request = request
+            try:
+                await self._send_json(self._payload(request.request_id, text))
+                await self.start_tts_usage_metrics(text)
+            except Exception as e:  # noqa: BLE001 - surface transport failures as errors
+                self._finish_request(request)
+                await self._close_context(context_id)
+                await self.push_error(error_msg=f"{self}: send error: {e}", exception=e)
+                yield ErrorFrame(error=f"{self}: send error: {e}")
+                return
+            yield None
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 - never leave the context open on failure
+            await self.push_error(error_msg=f"{self}: TTS error: {e}", exception=e)
+            await self._close_context(context_id)
+            yield ErrorFrame(error=f"{self}: TTS error: {e}")
+
+    # -- Receive loop -------------------------------------------------------
+
+    async def _receive_messages(self) -> None:
+        """Dispatch server JSON messages and binary audio chunks."""
+        async for message in self._get_websocket():
+            if isinstance(message, bytes):
+                await self._handle_audio_chunk(message)
+            else:
+                await self._handle_server_message(message)
+
+    async def _handle_audio_chunk(self, chunk: bytes) -> None:
+        """Push a binary PCM16LE chunk into the active request's audio context."""
+        if not chunk:
+            return
+        request = self._active_request
+        if request is None or request.cancelled:
+            return
+        if not self.audio_context_available(request.context_id):
+            return
+        if not request.received_audio:
+            request.received_audio = True
+            await self.stop_ttfb_metrics()
+        frame = TTSAudioRawFrame(
+            audio=chunk,
+            sample_rate=request.sample_rate,
+            num_channels=1,
+            context_id=request.context_id,
+        )
+        await self.append_to_audio_context(request.context_id, frame)
+
+    async def _handle_server_message(self, raw: str) -> None:
+        """Handle one JSON message from the server."""
+        try:
+            payload = json.loads(raw)
+        except json.JSONDecodeError:
+            await self.push_error(error_msg=f"{self}: invalid JSON from server: {raw!r}")
+            return
+        if not isinstance(payload, dict):
+            await self.push_error(error_msg=f"{self}: server message is not an object: {raw!r}")
+            return
+
+        kind = payload.get("type")
+        request_id = str(payload.get("request_id", ""))
+        if kind == "start":
+            request = self._match_request(request_id)
+            if request is not None:
+                sample_rate = payload.get("sample_rate", DEFAULT_SAMPLE_RATE)
+                if isinstance(sample_rate, int) and sample_rate > 0:
+                    request.sample_rate = sample_rate
+        elif kind == "end":
+            await self._handle_end(request_id)
+        elif kind == "error":
+            await self._handle_error_message(payload, request_id)
+        else:
+            logger.warning(f"{self}: unknown server message type: {kind!r}")
+
+    async def _handle_end(self, request_id: str) -> None:
+        """Finish the request that ended cleanly."""
+        request = self._match_request(request_id)
+        if request is None:
+            return
+        if request.received_audio:
+            await self.stop_ttfb_metrics()
+        if request.cancelled or not self.audio_context_available(request.context_id):
+            self._finish_request(request)
+            return
+        if request.context_id in self._flushed_contexts:
+            await self._close_context(request.context_id)
+        self._finish_request(request)
+
+    async def _handle_error_message(self, payload: dict[str, Any], request_id: str) -> None:
+        """Map a server ``error`` message onto a Pipecat error frame."""
+        code = str(payload.get("code", "internal"))
+        message = str(payload.get("message", "server error"))
+        request = self._match_request(request_id)
+        if request is None:
+            await self.push_error(error_msg=f"{self}: server error {code}: {message}")
+            return
+        if code == "cancelled" or request.cancelled:
+            self._finish_request(request)
+            return
+        await self.stop_all_metrics()
+        await self._close_context(request.context_id)
+        self._finish_request(request)
+        await self.push_error(error_msg=f"{self}: server error {code}: {message}")

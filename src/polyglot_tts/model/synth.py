@@ -22,9 +22,9 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import numpy as np
 import torch
@@ -42,6 +42,9 @@ from polyglot_tts.model import attention, generate, lora, rows, tokenizer_ext, w
 from polyglot_tts.model.loader import ChatterboxV3, load_chatterbox
 from polyglot_tts.model.voices import ANCHOR_LANGUAGE, get_voice
 from polyglot_tts.types import Audio, FloatArray, SynthRequest, SynthResult
+
+if TYPE_CHECKING:
+    from polyglot_tts.model.batch import ChatterboxBatchStream
 
 SAMPLE_RATE = 24000
 MAX_TEXT_CHARS = 400
@@ -86,6 +89,92 @@ def _resolve_assets_dir(tokenizer_dir: str | Path) -> Path | None:
     return found if (found / tokenizer_ext.ADDED_TOKENS_FILE).is_file() else None
 
 
+class StreamEmitter:
+    """Turn decoded speech tokens into watermarked, crossfaded audio chunks."""
+
+    def __init__(
+        self,
+        synth: ChatterboxSynth,
+        gen_ref: dict[str, Any],
+        first_chunk_tokens: int,
+        chunk_tokens: int,
+    ) -> None:
+        if first_chunk_tokens <= 0 or chunk_tokens <= 0:
+            raise ValueError("chunk token counts must be positive")
+        self.synth = synth
+        self.gen_ref = gen_ref
+        self.first_chunk_tokens = first_chunk_tokens
+        self.chunk_tokens = chunk_tokens
+        self.tokens: list[int] = []
+        self.emitted_tokens = 0
+        self.next_emit_at = first_chunk_tokens
+        self.pending = np.zeros(0, dtype=np.float32)
+        self.fade_samples = int(SAMPLE_RATE * FADE_MS / 1000)
+
+    def push_token(self, token: int) -> FloatArray | None:
+        """Add one speech token; return a chunk when an emission point is hit."""
+        self.tokens.append(int(token))
+        if len(self.tokens) >= self.next_emit_at:
+            chunk = self._emit(self.next_emit_at, final=False)
+            self.next_emit_at += self.chunk_tokens
+            return chunk
+        return None
+
+    def finish(self) -> list[FloatArray]:
+        """Emit the remaining tokens and held crossfade tail, if any."""
+        chunks: list[FloatArray] = []
+        if self.emitted_tokens < len(self.tokens):
+            chunks.append(self._emit(len(self.tokens), final=True))
+        if len(self.pending) > 0:
+            chunks.append(self._flush())
+        return chunks
+
+    def _flush(self) -> FloatArray:
+        """Emit the held-back crossfade tail as the final chunk."""
+        chunk, self.pending = self.pending, np.zeros(0, dtype=np.float32)
+        return self.synth._watermark(chunk)
+
+    def _merge(self, wav: FloatArray) -> FloatArray:
+        """Join the held tail and the new segment with a 20 ms crossfade."""
+        fade = self.fade_samples
+        if len(self.pending) >= fade and len(wav) >= fade:
+            ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
+            blended = self.pending[-fade:] * (1.0 - ramp) + wav[:fade] * ramp
+            return np.concatenate([blended, wav[fade:]])
+        return np.concatenate([self.pending, wav])
+
+    def _emit(self, tokens_until: int, *, final: bool) -> FloatArray:
+        # Vocoding draws from the global RNG (the S3Gen flow samples noise);
+        # snapshotting around it keeps the decoding stream identical to the
+        # offline path, where all tokens are decoded before any vocoding.
+        rng_state = torch.get_rng_state()
+        try:
+            start = self.emitted_tokens
+            context_start = max(0, start - LEFT_CONTEXT_TOKENS)
+            segment = torch.tensor(self.tokens[context_start:tokens_until], dtype=torch.int64)
+            wav = generate.vocode_speech_tokens(self.synth.s3gen, segment, self.gen_ref)
+            if context_start < start:
+                context_share = (start - context_start) / (tokens_until - context_start)
+                context_samples = int(round(len(wav) * context_share))
+                # The crossfade consumes the held tail, which covers exactly the
+                # last `fade` samples before `start`; keeping them in the new
+                # segment makes the concatenated chunks match the offline length.
+                compensate = min(len(self.pending), self.fade_samples)
+                wav = wav[max(0, context_samples - compensate) :]
+            combined = self._merge(np.asarray(wav, dtype=np.float32))
+            if final:
+                chunk, self.pending = combined, np.zeros(0, dtype=np.float32)
+            else:
+                chunk, self.pending = (
+                    combined[: -self.fade_samples],
+                    combined[-self.fade_samples :],
+                )
+            self.emitted_tokens = tokens_until
+            return self.synth._watermark(chunk)
+        finally:
+            torch.set_rng_state(rng_state)
+
+
 class ChatterboxStream(Iterator[FloatArray]):
     """A cancelable chunk iterator over incrementally decoded speech tokens.
 
@@ -109,13 +198,15 @@ class ChatterboxStream(Iterator[FloatArray]):
         self.chunk_tokens = chunk_tokens
         self._text_tokens, self._cond, self._gen_ref = synth._prepare(req)
         self._decoder: Any = synth._decode_tokens(self._text_tokens, self._cond, req)
-        self._tokens: list[int] = []
-        self._emitted_tokens = 0
-        self._next_emit_at = first_chunk_tokens
-        self._pending = np.zeros(0, dtype=np.float32)
+        self._emitter = StreamEmitter(synth, self._gen_ref, first_chunk_tokens, chunk_tokens)
         self._decoder_done = False
         self._closed = False
-        self._fade_samples = int(SAMPLE_RATE * FADE_MS / 1000)
+        self._finished = False
+        self._remaining: list[FloatArray] = []
+
+    @property
+    def _tokens(self) -> list[int]:
+        return self._emitter.tokens
 
     def __iter__(self) -> ChatterboxStream:
         return self
@@ -140,66 +231,22 @@ class ChatterboxStream(Iterator[FloatArray]):
         while True:
             if self._closed:
                 raise StopIteration
+            if self._remaining:
+                return self._remaining.pop(0)
             if self._decoder_done:
-                if self._emitted_tokens < len(self._tokens):
-                    return self._emit(len(self._tokens), final=True)
-                if len(self._pending) > 0:
-                    return self._flush()
+                if not self._finished:
+                    self._finished = True
+                    self._remaining = self._emitter.finish()
+                if self._remaining:
+                    return self._remaining.pop(0)
                 raise StopIteration
             token = next(self._decoder, None)
             if token is None:
                 self._decoder_done = True
                 continue
-            self._tokens.append(int(token))
-            if len(self._tokens) >= self._next_emit_at:
-                chunk = self._emit(self._next_emit_at, final=False)
-                self._next_emit_at += self.chunk_tokens
+            chunk = self._emitter.push_token(int(token))
+            if chunk is not None:
                 return chunk
-
-    def _flush(self) -> FloatArray:
-        """Emit the held-back crossfade tail as the final chunk."""
-        chunk, self._pending = self._pending, np.zeros(0, dtype=np.float32)
-        return self.synth._watermark(chunk)
-
-    def _merge(self, wav: FloatArray) -> FloatArray:
-        """Join the held tail and the new segment with a 20 ms crossfade."""
-        fade = self._fade_samples
-        if len(self._pending) >= fade and len(wav) >= fade:
-            ramp = np.linspace(0.0, 1.0, fade, dtype=np.float32)
-            blended = self._pending[-fade:] * (1.0 - ramp) + wav[:fade] * ramp
-            return np.concatenate([blended, wav[fade:]])
-        return np.concatenate([self._pending, wav])
-
-    def _emit(self, tokens_until: int, *, final: bool) -> FloatArray:
-        # Vocoding draws from the global RNG (the S3Gen flow samples noise);
-        # snapshotting around it keeps the decoding stream identical to the
-        # offline path, where all tokens are decoded before any vocoding.
-        rng_state = torch.get_rng_state()
-        try:
-            start = self._emitted_tokens
-            context_start = max(0, start - LEFT_CONTEXT_TOKENS)
-            segment = torch.tensor(self._tokens[context_start:tokens_until], dtype=torch.int64)
-            wav = generate.vocode_speech_tokens(self.synth.s3gen, segment, self._gen_ref)
-            if context_start < start:
-                context_share = (start - context_start) / (tokens_until - context_start)
-                context_samples = int(round(len(wav) * context_share))
-                # The crossfade consumes the held tail, which covers exactly the
-                # last `fade` samples before `start`; keeping them in the new
-                # segment makes the concatenated chunks match the offline length.
-                compensate = min(len(self._pending), self._fade_samples)
-                wav = wav[max(0, context_samples - compensate) :]
-            combined = self._merge(np.asarray(wav, dtype=np.float32))
-            if final:
-                chunk, self._pending = combined, np.zeros(0, dtype=np.float32)
-            else:
-                chunk, self._pending = (
-                    combined[: -self._fade_samples],
-                    combined[-self._fade_samples :],
-                )
-            self._emitted_tokens = tokens_until
-            return self.synth._watermark(chunk)
-        finally:
-            torch.set_rng_state(rng_state)
 
 
 class ChatterboxSynth:
@@ -516,6 +563,23 @@ class ChatterboxSynth:
         """Chunked synthesis following D-43; `close()` cancels the producer."""
         torch.manual_seed(req.seed)
         return ChatterboxStream(self, req, first_chunk_tokens, chunk_tokens)
+
+    def start_batch(
+        self,
+        requests: Sequence[SynthRequest],
+        *,
+        first_chunk_tokens: int = 25,
+        chunk_tokens: int = 50,
+    ) -> ChatterboxBatchStream:
+        """Start one micro-batched streaming session for compatible requests."""
+        from polyglot_tts.model.batch import ChatterboxBatchStream
+
+        return ChatterboxBatchStream(
+            self,
+            requests,
+            first_chunk_tokens=first_chunk_tokens,
+            chunk_tokens=chunk_tokens,
+        )
 
     def _decode_tokens(
         self, text_tokens: torch.Tensor, cond: Any, req: SynthRequest

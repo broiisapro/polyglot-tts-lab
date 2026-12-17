@@ -54,8 +54,8 @@ def batch_key(req: SynthRequest) -> tuple[str, str]:
     return (req.language, req.system)
 
 
-def collect_chunks(session: Any, count: int) -> list[list[np.ndarray]]:
-    chunks: list[list[np.ndarray]] = [[] for _ in range(count)]
+def collect_chunks(session: Any, count: int) -> list[list[np.ndarray[Any, Any]]]:
+    chunks: list[list[np.ndarray[Any, Any]]] = [[] for _ in range(count)]
     while session.has_active:
         for update in session.step():
             chunks[update.index].extend(update.chunks)
@@ -71,25 +71,17 @@ def test_tiny_batched_stream_matches_solo_chunks(
         SynthRequest(text="hello world", language="pa", system="base", seed=11),
         SynthRequest(text="hello streaming world", language="pa", system="base", seed=22),
     ]
-    solo = [
-        list(synth.stream(req, first_chunk_tokens=5, chunk_tokens=5)) for req in requests
-    ]
+    solo = [list(synth.stream(req, first_chunk_tokens=5, chunk_tokens=5)) for req in requests]
 
     session = synth.start_batch(requests, first_chunk_tokens=5, chunk_tokens=5)
     batched = collect_chunks(session, len(requests))
 
     for index, request in enumerate(requests):
-        assert [len(chunk) for chunk in batched[index]] == [
-            len(chunk) for chunk in solo[index]
-        ]
-        np.testing.assert_array_equal(
-            np.concatenate(batched[index]), np.concatenate(solo[index])
-        )
+        assert [len(chunk) for chunk in batched[index]] == [len(chunk) for chunk in solo[index]]
+        np.testing.assert_array_equal(np.concatenate(batched[index]), np.concatenate(solo[index]))
         offline = synth.synthesize(request)
         streamed = np.concatenate(batched[index])
-        relative = abs(len(streamed) - len(offline.audio.samples)) / len(
-            offline.audio.samples
-        )
+        relative = abs(len(streamed) - len(offline.audio.samples)) / len(offline.audio.samples)
         assert relative <= 0.02
 
 
@@ -110,9 +102,7 @@ async def test_concurrent_batched_streams_do_not_interleave() -> None:
 
         batches = await asyncio.gather(*(consume(job) for job in jobs))
         for request, pcm in zip(requests, batches, strict=True):
-            assert pcm == float32_to_pcm16le(
-                FakeSynthesizer().synthesize(request).audio.samples
-            )
+            assert pcm == float32_to_pcm16le(FakeSynthesizer().synthesize(request).audio.samples)
     finally:
         await engine.stop()
 
@@ -124,9 +114,7 @@ def test_fairness_across_languages() -> None:
     async def run() -> None:
         await engine.start()
         try:
-            blocker = await engine.submit(
-                SynthRequest(text="blocker", language="pa")
-            )
+            blocker = await engine.submit(SynthRequest(text="blocker", language="pa"))
             assert await asyncio.to_thread(synth.entered.wait, 5.0)
             queued = [
                 SynthRequest(text="pa1", language="pa"),
@@ -139,12 +127,10 @@ def test_fairness_across_languages() -> None:
             jobs = [await engine.submit(request) for request in queued]
             synth.release.set()
 
-            async def consume(job: Any) -> list[np.ndarray]:
+            async def consume(job: Any) -> list[np.ndarray[Any, Any]]:
                 return [chunk async for chunk in job.stream()]
 
-            results = await asyncio.gather(
-                consume(blocker), *(consume(job) for job in jobs)
-            )
+            results = await asyncio.gather(consume(blocker), *(consume(job) for job in jobs))
             assert all(result for result in results)
         finally:
             await engine.stop()
@@ -179,9 +165,7 @@ async def test_cancel_one_of_batch_leaves_the_other_intact() -> None:
         await first_stream.aclose()
 
         second_chunks = [chunk async for chunk in second.stream()]
-        expected = float32_to_pcm16le(
-            FakeSynthesizer().synthesize(second.request).audio.samples
-        )
+        expected = float32_to_pcm16le(FakeSynthesizer().synthesize(second.request).audio.samples)
         assert float32_to_pcm16le(np.concatenate(second_chunks)) == expected
         assert blocker_chunks
         assert first.stats is None
@@ -192,9 +176,7 @@ async def test_cancel_one_of_batch_leaves_the_other_intact() -> None:
         assert follow_chunks
     finally:
         await engine.stop()
-    assert any(
-        [req.text for req in batch] == ["a" * 60, "b" * 40] for batch in synth.batches
-    )
+    assert any([req.text for req in batch] == ["a" * 60, "b" * 40] for batch in synth.batches)
 
 
 async def test_bounded_queue_and_busy_semantics_with_batching() -> None:

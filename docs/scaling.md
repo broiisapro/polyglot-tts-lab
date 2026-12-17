@@ -103,3 +103,90 @@ uk available_hours=2.0500 source=manifests
 The sidecar is preferred; otherwise a FLEURS-source language can be scanned
 from a FLEURS train parquet, and every language falls back to the total hours
 of its built manifests (`source=manifests`).
+
+## Cloud-GPU runner
+
+Phase 3 runs the larger budgets on a cloud GPU (Modal by default). The runner
+lives in `src/polyglot_tts/cloud/` and is only ever active with an explicit
+budget approval; local training defaults remain MPS/CPU.
+
+### Measuring and planning
+
+`configs/scale/throughput.json` holds the throughput assumptions used for
+planning and step budgets:
+
+```json
+{"schema_version": 1, "provider": "modal", "gpu": "A100 40GB", "steps_per_s": 0.55, "tokens_per_step": 34500}
+```
+
+`steps_per_s` is the measured cloud-GPU training speed (update it from the
+calibration run) and `tokens_per_step` is the mean token count of one
+optimizer step. `ptl cloud plan --langs <codes> --hours 10,20 --gpu-usd-per-hour X`
+prints, per language and budget:
+
+- `steps` from the scale config formula: baseline `max_steps × hours ÷
+  configured train_hours`, rounded to the nearest 250 steps (minimum 250);
+- `gpu_hours = steps ÷ steps_per_s ÷ 3600`;
+- `cost_usd = gpu_hours × gpu-usd-per-hour`;
+- `tokens = steps × tokens_per_step`;
+
+followed by a `TOTAL` line. FLEURS-source languages (`pa`, `ta`, `bn`, `ur`,
+`fa`, `vi`) are capped at their available hours reported by
+`ptl data stats --available` (`available_hours.json` sidecars) and the capped
+hours are noted in the output.
+
+### Scale configs
+
+`configs/scale/<lang>-<hours>h.yaml` is a regular train config that extends
+`configs/train/_base.yaml` and raises the budget for a cloud run:
+
+```yaml
+extends: ../train/_base.yaml
+lang: uk
+train_hours: 10.0
+max_steps: 10000
+device: cuda
+dtype: bf16
+```
+
+`ptl cloud run` (re)generates the requested config from the baseline
+`configs/languages/<lang>.yaml` and `configs/train/<lang>.yaml`; the committed
+configs cover 10 h and 20 h for all eight languages. `device: cuda` is only
+valid in the device policy through the cloud model config
+(`configs/scale/model_cuda.json`, devices `["cuda", "cpu"]`); the local
+`configs/model.yaml` and train configs keep `mps`/`cpu`.
+
+### Spend guard and approval
+
+`ptl cloud run --lang <code> --hours <hours> --gpu-usd-per-hour <X>` refuses to
+spend money unless **both** conditions hold:
+
+1. `--confirm-spend` is passed;
+2. the approvals file (default `.orchestration/lanes/APPROVALS.md`, override
+   with `--approvals`) contains a line `APPROVED cloud-spend <max USD>` whose
+   amount is at least the estimated cost for that language and budget.
+
+The guard runs before any Modal import or cloud call; refusals exit with code 1
+and write nothing. `--dry-run` runs the plan and guard, generates the scale
+config and prints the upload/download lists without contacting Modal.
+
+### Run flow
+
+`ptl cloud run` builds a job payload (validated by tests) and calls the Modal
+app in `src/polyglot_tts/cloud/modal_app.py` (`App("polyglot-tts-scale")`,
+GPU `A100-40GB`). The job uploads one language's processed manifests
+(`data/processed/<lang>/{train,val}.jsonl`), precompute cache
+(`data/cache/<lang>`), tokenizer assets, the scale config, the CUDA-permitting
+model config, eval items/audio, and the source tree/lockfile; inside the GPU
+container it runs three commands in order:
+
+1. `ptl train precompute --lang <lang> --device cuda ...`;
+2. `ptl train --config configs/scale/<lang>-<hours>h.yaml --device cuda ...`
+   (trains on CUDA with the raised `train_hours`/`max_steps`);
+3. `ptl eval --lang <lang> --engine chatterbox --asr faster-whisper
+   --model-config <cloud model config> ...`.
+
+The run downloads `artifacts/adapters/<lang>/` and writes
+`results/scaling/<lang>-<hours>h.json` (`ScalingPoint` schema above, with the
+provider, GPU, cost and embedded evaluation summary), which the report picks
+up as described in the report section.

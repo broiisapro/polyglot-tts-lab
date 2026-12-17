@@ -1,0 +1,204 @@
+"""`ptl cloud` commands: plan the scaling curve and run one cloud job."""
+
+from __future__ import annotations
+
+import importlib
+import json
+import math
+from pathlib import Path
+from typing import Any
+
+import typer
+
+from polyglot_tts.cloud.guard import (
+    DEFAULT_APPROVALS_PATH,
+    SpendGuardError,
+    require_spend_approval,
+)
+from polyglot_tts.cloud.pipeline import build_job_payload
+from polyglot_tts.cloud.plan import (
+    DEFAULT_THROUGHPUT_CONFIG,
+    estimate_plan,
+    format_plan,
+    known_available_hours,
+    load_throughput_config,
+)
+from polyglot_tts.cloud.results import build_scaling_point, write_scaling_point
+from polyglot_tts.cloud.scale import (
+    DEFAULT_SCALE_DIR,
+    format_hours,
+    write_cloud_model_config,
+    write_scale_config,
+)
+from polyglot_tts.config import LANGUAGES
+
+app = typer.Typer(help="Plan and run the Phase 3 cloud-GPU scaling curve.")
+USAGE_EXIT = 2
+RUNTIME_EXIT = 1
+
+
+def _parse_langs(raw: str) -> list[str]:
+    langs = [part.strip() for part in raw.split(",") if part.strip()]
+    if not langs:
+        raise ValueError("--langs must list at least one language")
+    for lang in langs:
+        if lang not in LANGUAGES:
+            raise ValueError(f"unknown language {lang!r}")
+    if len(set(langs)) != len(langs):
+        raise ValueError("duplicate language in --langs")
+    return langs
+
+
+def _parse_hours(raw: str) -> list[float]:
+    hours: list[float] = []
+    for part in raw.split(","):
+        text = part.strip()
+        if not text:
+            continue
+        try:
+            value = float(text)
+        except ValueError as error:
+            raise ValueError(f"invalid hours value {text!r}") from error
+        if not math.isfinite(value) or value <= 0.0:
+            raise ValueError(f"hours must be positive, got {text!r}")
+        hours.append(value)
+    if not hours:
+        raise ValueError("--hours must list at least one positive number")
+    return hours
+
+
+@app.command("plan")
+def plan_command(
+    langs: str = typer.Option(
+        ",".join(LANGUAGES), "--langs", help="Comma-separated language codes."
+    ),
+    hours: str = typer.Option("10,20", "--hours", help="Comma-separated training-hour budgets."),
+    gpu_usd_per_hour: float = typer.Option(
+        ..., "--gpu-usd-per-hour", help="Cloud GPU price in USD per hour."
+    ),
+    throughput_config: Path = typer.Option(
+        DEFAULT_THROUGHPUT_CONFIG,
+        "--throughput-config",
+        help="Measured throughput JSON (default configs/scale/throughput.json).",
+    ),
+) -> None:
+    """Estimate steps, tokens and cost for the scaling curve."""
+    try:
+        parsed_langs = _parse_langs(langs)
+        parsed_hours = _parse_hours(hours)
+        throughput = load_throughput_config(throughput_config)
+        plan = estimate_plan(
+            parsed_langs,
+            parsed_hours,
+            gpu_usd_per_hour=gpu_usd_per_hour,
+            throughput=throughput,
+            available_hours=known_available_hours(),
+        )
+    except (OSError, ValueError) as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(code=USAGE_EXIT) from error
+    typer.echo(format_plan(plan))
+
+
+@app.command("run")
+def run_command(
+    lang: str = typer.Option(..., "--lang", help="Language code."),
+    hours: float = typer.Option(..., "--hours", help="Training-hour budget."),
+    gpu_usd_per_hour: float = typer.Option(
+        ..., "--gpu-usd-per-hour", help="Cloud GPU price in USD per hour."
+    ),
+    confirm_spend: bool = typer.Option(
+        False, "--confirm-spend", help="Confirm the spend once the budget is approved."
+    ),
+    approvals: Path | None = typer.Option(
+        None,
+        "--approvals",
+        help="Approvals file (default .orchestration/lanes/APPROVALS.md).",
+    ),
+    throughput_config: Path = typer.Option(
+        DEFAULT_THROUGHPUT_CONFIG,
+        "--throughput-config",
+        help="Measured throughput JSON (default configs/scale/throughput.json).",
+    ),
+    scale_dir: Path = typer.Option(
+        DEFAULT_SCALE_DIR, "--scale-dir", help="Directory for generated scale configs."
+    ),
+    dry_run: bool = typer.Option(
+        False, "--dry-run", help="Validate and print the plan without calling Modal."
+    ),
+) -> None:
+    """Run one language's scaled training and evaluation on a cloud GPU."""
+    if lang not in LANGUAGES:
+        raise typer.BadParameter(f"unknown language {lang!r}")
+    if not math.isfinite(hours) or hours <= 0.0:
+        typer.echo(f"error: --hours must be positive, got {hours}", err=True)
+        raise typer.Exit(code=USAGE_EXIT)
+    try:
+        throughput = load_throughput_config(throughput_config)
+        plan = estimate_plan(
+            [lang],
+            [hours],
+            gpu_usd_per_hour=gpu_usd_per_hour,
+            throughput=throughput,
+            available_hours=known_available_hours(),
+        )
+    except (OSError, ValueError) as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(code=USAGE_EXIT) from error
+    row = plan.rows[0]
+    approvals_file = approvals if approvals is not None else DEFAULT_APPROVALS_PATH
+    try:
+        budget = require_spend_approval(
+            row.cost_usd, confirm_spend=confirm_spend, approvals_path=approvals_file
+        )
+    except SpendGuardError as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(code=RUNTIME_EXIT) from error
+
+    scale_config = write_scale_config(lang, row.hours, out_dir=scale_dir)
+    model_config = write_cloud_model_config(scale_dir / "model_cuda.json")
+    job = build_job_payload(
+        lang,
+        row.hours,
+        steps=row.steps,
+        provider=plan.provider,
+        gpu=plan.gpu,
+        cost_usd=row.cost_usd,
+        scale_config=scale_config,
+        cloud_model_config=model_config,
+    )
+    approval_line = (
+        f"lang={lang} hours={format_hours(row.hours)} steps={row.steps} "
+        f"cost_usd={row.cost_usd:.2f} approved_budget_usd={budget:.2f}"
+    )
+    if dry_run:
+        typer.echo(f"CLOUD RUN DRY-RUN {approval_line} scale_config={scale_config}")
+        typer.echo("upload=" + ",".join(job["upload"]))
+        typer.echo("download=" + ",".join(job["download"]))
+        typer.echo(f"result={job['result_path']}")
+        return
+
+    try:
+        modal_app = importlib.import_module("polyglot_tts.cloud.modal_app")
+    except ImportError as error:
+        typer.echo(f"error: the cloud extra (modal) is not installed: {error}", err=True)
+        raise typer.Exit(code=RUNTIME_EXIT) from error
+    job_path = scale_dir / f"job-{lang}-{format_hours(row.hours)}h.json"
+    job_path.write_text(json.dumps(job, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    try:
+        with modal_app.app.run():
+            outcome: dict[str, Any] = modal_app.run_scaling_job.remote(job)
+        point = build_scaling_point(
+            lang,
+            row.hours,
+            steps=row.steps,
+            provider=plan.provider,
+            gpu=plan.gpu,
+            cost_usd=row.cost_usd,
+            eval_summary=outcome["eval_summary"],
+        )
+        written = write_scaling_point(point)
+    except (KeyError, OSError, ValueError, RuntimeError) as error:
+        typer.echo(f"error: cloud run failed: {error}", err=True)
+        raise typer.Exit(code=RUNTIME_EXIT) from error
+    typer.echo(f"CLOUD RUN {approval_line} -> {written} adapter={job['adapter_dir']}")

@@ -35,7 +35,7 @@ class ModelConfig(BaseModel):
     revision: str = DEFAULT_CHATTERBOX_REVISION
     t3_model: str = "v3"
     files: list[str]
-    devices: list[Literal["mps", "cpu"]] = ["mps", "cpu"]
+    devices: list[Literal["mps", "cpu", "cuda"]] = ["mps", "cpu"]
     dtype: Literal["fp32", "bf16"] = "fp32"
 
 
@@ -120,11 +120,12 @@ class TrainConfig(BaseModel):
     empty_cache_every: int = 50
     gradient_checkpointing: bool = True
     max_steps: int = 3000
+    train_hours: float | None = None
     ckpt_every: int = 250
     eval_every: int = 250
     seed: int = 1337
     loss: LossWeights = LossWeights()
-    device: Literal["mps", "cpu"] = "mps"
+    device: Literal["mps", "cpu", "cuda"] = "mps"
     dtype: Literal["fp32", "bf16"] = "fp32"
 
 

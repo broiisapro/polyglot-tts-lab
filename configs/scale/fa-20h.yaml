@@ -1,0 +1,6 @@
+extends: ../train/_base.yaml
+lang: fa
+train_hours: 20.0
+max_steps: 20000
+device: cuda
+dtype: bf16

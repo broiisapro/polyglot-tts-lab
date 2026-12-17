@@ -66,6 +66,7 @@ from polyglot_tts.eval.watermark import (
     run_watermark_study as run_watermark_engine,
 )
 from polyglot_tts.fakes import FakeSynthesizer
+from polyglot_tts.model.adapters import resolve_adapter_source
 from polyglot_tts.schemas import AdapterInfo, AsrInfo, BaseModelInfo, EvalSummary
 from polyglot_tts.types import Synthesizer, System
 
@@ -187,13 +188,17 @@ def build_adapter_info(
 
 
 def build_synthesizer_factory(
-    engine: str, *, model_config_path: Path = DEFAULT_MODEL_CONFIG
+    engine: str,
+    *,
+    model_config_path: Path = DEFAULT_MODEL_CONFIG,
+    adapter: str | None = None,
 ) -> Callable[[], Synthesizer]:
     """The fake engine is local; the chatterbox engine imports lazily.
 
     `ChatterboxSynth` needs a model config or a loaded bundle, so the factory
     goes through `ChatterboxSynth.from_config`; a bare constructor call raises
-    `TypeError`.
+    `TypeError`. When an adapter source (local path or `hf://...`) is given it
+    is passed through as `adapter_dir`.
     """
     if engine == "fake":
         return lambda: FakeSynthesizer()
@@ -201,7 +206,10 @@ def build_synthesizer_factory(
 
     module = importlib.import_module("polyglot_tts.model.synth")
     synth_cls = cast(Any, module.ChatterboxSynth)
-    return lambda: cast(Synthesizer, synth_cls.from_config(model_config_path=model_config_path))
+    kwargs: dict[str, Any] = {"model_config_path": model_config_path}
+    if adapter is not None:
+        kwargs["adapter_dir"] = adapter
+    return lambda: cast(Synthesizer, synth_cls.from_config(**kwargs))
 
 
 def _fail(message: str, code: int) -> int:
@@ -251,6 +259,7 @@ def evaluate_language(
     results_dir: Path = DEFAULT_RESULTS_DIR,
     seeds: int = 1,
     eval_set: str = "fleurs",
+    adapter: str | None = None,
 ) -> int:
     """Run one language end to end; returns the process exit code."""
     if engine not in ("chatterbox", "fake"):
@@ -295,8 +304,14 @@ def evaluate_language(
     if mismatched:
         return _fail(f"{items_file} contains items for {', '.join(mismatched)}", USAGE_EXIT)
 
+    adapter_root = DEFAULT_ADAPTERS_DIR
+    if adapter is not None:
+        try:
+            adapter_root = resolve_adapter_source(adapter, language=lang).root
+        except (OSError, ValueError) as error:
+            return _fail(str(error), RUNTIME_EXIT)
     try:
-        factory = build_synthesizer_factory(engine, model_config_path=model_config)
+        factory = build_synthesizer_factory(engine, model_config_path=model_config, adapter=adapter)
     except (AttributeError, ImportError) as error:
         return _fail(f"the chatterbox engine is unavailable: {error}", RUNTIME_EXIT)
 
@@ -314,8 +329,8 @@ def evaluate_language(
             return _fail(f"could not resolve the anchor clip: {error}", RUNTIME_EXIT)
 
     try:
-        adapter = build_adapter_info(
-            language, engine, DEFAULT_ADAPTERS_DIR, needs_metadata="ft" in requested
+        adapter_info = build_adapter_info(
+            language, engine, adapter_root, needs_metadata="ft" in requested
         )
     except (OSError, ValueError) as error:
         return _fail(str(error), RUNTIME_EXIT)
@@ -329,7 +344,7 @@ def evaluate_language(
             revision=backend.revision,
             language_forced=language.whisper_code,
         ),
-        adapter=adapter,
+        adapter=adapter_info,
         base_model=BaseModelInfo(
             repo=model_settings.repo,
             revision=model_settings.revision,
@@ -378,6 +393,7 @@ def evaluate_codeswitch(
     audio_root: Path = DEFAULT_AUDIO_ROOT,
     results_dir: Path = DEFAULT_RESULTS_DIR,
     allow_unreviewed: bool = False,
+    adapter: str | None = None,
 ) -> int:
     """Evaluate the code-switch set for one language (FR-2.4)."""
     if engine not in ("chatterbox", "fake"):
@@ -417,16 +433,22 @@ def evaluate_codeswitch(
             "pass --allow-unreviewed to evaluate an unreviewed set",
             1,
         )
+    adapter_root = DEFAULT_ADAPTERS_DIR
+    if adapter is not None:
+        try:
+            adapter_root = resolve_adapter_source(adapter, language=lang).root
+        except (OSError, ValueError) as error:
+            return _fail(str(error), RUNTIME_EXIT)
     try:
-        factory = build_synthesizer_factory(engine, model_config_path=model_config)
+        factory = build_synthesizer_factory(engine, model_config_path=model_config, adapter=adapter)
     except (AttributeError, ImportError) as error:
         return _fail(f"the chatterbox engine is unavailable: {error}", RUNTIME_EXIT)
     backend = build_asr_backend(
         str(asr or eval_config.asr.backend), eval_config.asr, recorded_path=recorded_asr
     )
     try:
-        adapter = build_adapter_info(
-            language, engine, DEFAULT_ADAPTERS_DIR, needs_metadata="ft" in requested
+        adapter_info = build_adapter_info(
+            language, engine, adapter_root, needs_metadata="ft" in requested
         )
     except (OSError, ValueError) as error:
         return _fail(str(error), RUNTIME_EXIT)
@@ -442,7 +464,7 @@ def evaluate_codeswitch(
             voice_id=voice,
             audio_root=audio_root,
             allow_unreviewed=allow_unreviewed,
-            adapter=adapter,
+            adapter=adapter_info,
             base_model=BaseModelInfo(
                 repo=model_settings.repo,
                 revision=model_settings.revision,
@@ -484,6 +506,11 @@ def evaluate(
     ),
     engine: str = typer.Option(
         "chatterbox", "--engine", help="Synthesizer engine: chatterbox or fake."
+    ),
+    adapter: str | None = typer.Option(
+        None,
+        "--adapter",
+        help="Adapter source path or hf://<user>/<repo>/<lang>[@<revision>].",
     ),
     voice: str = typer.Option(DEFAULT_VOICE, "--voice", help="Preset voice id."),
     recorded_asr: Path = typer.Option(
@@ -530,6 +557,7 @@ def evaluate(
             audio_root=audio_root,
             results_dir=results_dir,
             allow_unreviewed=allow_unreviewed,
+            adapter=adapter,
         )
         raise typer.Exit(code=cs_code)
     if eval_set not in VALID_EVAL_SETS:
@@ -553,6 +581,7 @@ def evaluate(
         results_dir=results_dir,
         seeds=seeds,
         eval_set=eval_set,
+        adapter=adapter,
     )
     raise typer.Exit(code=code)
 

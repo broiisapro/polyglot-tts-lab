@@ -33,7 +33,6 @@ from polyglot_tts.data.manifest import (
     FLEURS_SPEAKER_SALT,
     manifest_row,
     salted_id,
-    wav_path,
     write_manifest_rows,
     write_manifest_wav,
 )
@@ -157,13 +156,16 @@ def build_fleurs_manifests(
         split_of[clip.stem] = "train"
 
     out_dir = Path(out_dir)
+    language_dir = (
+        out_dir / code / f"h{train_hours:g}" if train_hours is not None else out_dir / code
+    )
     train_rows: list[ManifestRow] = []
     val_rows: list[ManifestRow] = []
     for clip in iter_fleurs_clips(train_parquet, with_audio=True, stems=set(split_of)):
         audio = decode_clip(clip)
         utt_id = eval_utt_id(lang_config.fleurs_config, clip.stem)
         split = split_of[clip.stem]
-        path = wav_path(out_dir, code, utt_id)
+        path = language_dir / "wav" / f"{utt_id}.wav"
         write_manifest_wav(audio, path)
         row = manifest_row(
             utt_id=utt_id,
@@ -179,8 +181,9 @@ def build_fleurs_manifests(
 
     train_rows.sort(key=lambda row: row.utt_id)
     val_rows.sort(key=lambda row: row.utt_id)
-    write_manifest_rows(train_rows, out_dir / code / "train.jsonl")
-    write_manifest_rows(val_rows, out_dir / code / "val.jsonl")
+    write_manifest_rows(train_rows, language_dir / "train.jsonl")
+    write_manifest_rows(val_rows, language_dir / "val.jsonl")
+    (out_dir / code).mkdir(parents=True, exist_ok=True)
     (out_dir / code / "available_hours.json").write_text(
         json.dumps(
             {"lang": code, "available_hours": available_hours, "source": "fleurs-train"},
@@ -194,7 +197,7 @@ def build_fleurs_manifests(
         delete_cached_file(downloaded)
     return FleursBuildResult(
         lang=code,
-        out_dir=out_dir,
+        out_dir=out_dir if train_hours is None else language_dir,
         train_rows=tuple(train_rows),
         val_rows=tuple(val_rows),
         train_hours=sum(row.duration_s for row in train_rows) / 3600.0,

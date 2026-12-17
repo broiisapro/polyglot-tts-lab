@@ -363,8 +363,10 @@ def test_job_payload_and_scaling_result(tmp_path: Path) -> None:
     assert evaluate[:2] == ["ptl", "eval"]
     assert "uk" in evaluate
     upload = job["upload"]
-    assert "data/processed/uk/train.jsonl" in upload
-    assert "data/processed/uk/val.jsonl" in upload
+    assert "data/processed/uk/h10/train.jsonl" in upload
+    assert "data/processed/uk/h10/val.jsonl" in upload
+    assert "--manifests" in precompute
+    assert "data/processed/uk/h10/train.jsonl" in train
     assert "data/cache/uk" in upload
     assert "assets/tokenizer" in upload
     assert "data/eval/fleurs100/uk.jsonl" in upload
@@ -392,4 +394,4 @@ def test_job_payload_and_scaling_result(tmp_path: Path) -> None:
     assert "uk" in load_scaling_points(results_dir)
     report = render_report(results_dir, scaling=True)
     assert "| uk | 10 | 0.160 | 10000 | modal | A100 40GB | 11.11 |" in report
-    assert "- uk: 3 h 0.235 \u2192 10 h 0.160" in report
+    assert "- uk: 3 h 0.235 (main run, not nested) \u2192 10 h 0.160" in report

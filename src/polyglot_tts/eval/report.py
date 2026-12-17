@@ -570,7 +570,7 @@ def _scaling_section(
     ]
     curve_lines: list[str] = []
     for lang in ordered_languages(list(scaling_points)):
-        points: list[tuple[float, float, int, str, str, float, str]] = []
+        points: list[tuple[float, float, int, str, str, float, str, bool]] = []
         main = summaries.get(lang)
         main_hours: float | None = None
         if main is not None and "ft" in main.systems:
@@ -584,6 +584,7 @@ def _scaling_section(
                     "n/a",
                     0.0,
                     f"eval/{lang}.json",
+                    True,
                 )
             )
         for path, point in scaling_points[lang]:
@@ -598,24 +599,27 @@ def _scaling_section(
                     point.gpu,
                     point.cost_usd,
                     f"scaling/{path.name}",
+                    False,
                 )
             )
         points.sort(key=lambda row: row[0])
         curve_parts: list[str] = []
-        for hours, cer, steps, provider, gpu, cost, source in points:
+        for hours, cer, steps, provider, gpu, cost, source, is_main in points:
+            suffix = " (main run, not nested)" if is_main else ""
             table_lines.append(
                 f"| {lang} | {_format_hours(hours)} | {_fmt(cer)} | {steps} | {provider} | "
-                f"{gpu} | {cost:.2f} | [{source}]({source}) |"
+                f"{gpu} | {cost:.2f} | [{source}]({source}){suffix} |"
             )
-            curve_parts.append(f"{_format_hours(hours)} h {_fmt(cer)}")
+            curve_parts.append(f"{_format_hours(hours)} h {_fmt(cer)}{suffix}")
         if curve_parts:
-            curve_lines.append(f"- {lang}: " + " → ".join(curve_parts))
+            curve_lines.append(f"- {lang}: " + " \u2192 ".join(curve_parts))
     return [
         "## CER vs training hours",
         "",
-        "Fine-tuned CER at each training budget; the 3 h point is the main "
-        "evaluation result and other budgets come from "
-        "`results/scaling/<code>-<hours>h.json`.",
+        "Fine-tuned CER at each training budget; the 3 h point is the main run's "
+        'evaluation result, labeled "main run, not nested" (the main run used the '
+        "old manifest selection, not the nested data/processed/<code>/h3 subset), and "
+        "other budgets come from `results/scaling/<code>-<hours>h.json`.",
         "",
         *table_lines,
         "",

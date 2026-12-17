@@ -110,11 +110,11 @@ def test_nested_subset_is_deterministic(tmp_path: Path) -> None:
     archive = nested_archive(tmp_path)
     out_dir = tmp_path / "run"
     first = run_nested(archive, out_dir, 0.02)
-    first_train = (out_dir / "uk" / "train.jsonl").read_bytes()
-    first_val = (out_dir / "uk" / "val.jsonl").read_bytes()
+    first_train = (out_dir / "uk" / "h0.02" / "train.jsonl").read_bytes()
+    first_val = (out_dir / "uk" / "h0.02" / "val.jsonl").read_bytes()
     second = run_nested(archive, out_dir, 0.02)
-    assert (out_dir / "uk" / "train.jsonl").read_bytes() == first_train
-    assert (out_dir / "uk" / "val.jsonl").read_bytes() == first_val
+    assert (out_dir / "uk" / "h0.02" / "train.jsonl").read_bytes() == first_train
+    assert (out_dir / "uk" / "h0.02" / "val.jsonl").read_bytes() == first_val
     assert [row.utt_id for row in first.train_rows] == [row.utt_id for row in second.train_rows]
     assert {row.utt_id for row in first.val_rows} == {row.utt_id for row in second.val_rows}
     assert first.train_hours == pytest.approx(second.train_hours)
@@ -127,7 +127,7 @@ def test_prep_cv_train_hours_caps_at_available_clips(tmp_path: Path) -> None:
     assert len(result.train_rows) == 60
     assert len(result.val_rows) == 20
     assert result.train_hours == pytest.approx(180.0 / 3600.0, abs=1e-6)
-    assert (tmp_path / "out" / "uk" / "train.jsonl").is_file()
+    assert (tmp_path / "out" / "uk" / "h20" / "train.jsonl").is_file()
 
 
 def test_cli_prep_cv_train_hours(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -149,8 +149,8 @@ def test_cli_prep_cv_train_hours(tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     )
     assert result.exit_code == 0, result.output
     assert "CV uk:" in result.output
-    train = _jsonl(tmp_path / "out" / "uk" / "train.jsonl")
-    val = _jsonl(tmp_path / "out" / "uk" / "val.jsonl")
+    train = _jsonl(tmp_path / "out" / "uk" / "h0.01" / "train.jsonl")
+    val = _jsonl(tmp_path / "out" / "uk" / "h0.01" / "val.jsonl")
     assert len(train) == 12
     assert len(val) == 20
     assert {row["utt_id"] for row in train}.isdisjoint({row["utt_id"] for row in val})
@@ -197,7 +197,6 @@ def test_fleurs_build_reports_and_caps_at_available_hours(tmp_path: Path) -> Non
     # Direct scan path (no sidecar) with injected train parquet.
     sidecar = out_dir / "pa" / "available_hours.json"
     sidecar.unlink()
-    (out_dir / "pa" / "train.jsonl").unlink()
     (out_dir / "pa" / "val.jsonl").write_text(result.val_rows[0].model_dump_json() + "\n")
     scanned = collect_available_hours(manifest_dir=out_dir, fleurs_train_parquets={"pa": parquet})
     assert scanned[0].available_hours == pytest.approx(available)

@@ -45,7 +45,10 @@ automatically whenever `results/scaling/*.json` files exist) adds a
   source JSON (`eval/<lang>.json` for the main 3 h point, `scaling/<file>` for
   extra budgets);
 - a `### Curve` list per language, for example
-  `- pa: 3 h 0.160 → 10 h 0.120 → 20 h 0.100`.
+  `- pa: 3 h 0.160 (main run, not nested) → 10 h 0.120 → 20 h 0.100`. The
+  3 h point (from `eval/<lang>.json`) is the main run's result, which used the
+  original manifest selection rather than a nested `h3` subset, so it is
+  explicitly labeled `main run, not nested` in both the table and curve.
 
 Languages without scaling files do not appear in the section, and when no
 scaling files exist the section is omitted entirely. Rows are ordered by the
@@ -84,8 +87,10 @@ builds that nested subset for a Common Voice language:
   train takes every eligible clip and reports the actual `hours` (capped at
   what is available).
 
-Without `--train-hours`, `ptl data prep-cv` keeps its original single-budget
-behaviour and output format.
+Explicit budgets write into their own directory, `data/processed/<lang>/h<hours>/`
+(`train.jsonl`, `val.jsonl`, `wav/`), so several budgets never overwrite each
+other; without `--train-hours`, `ptl data prep-cv` keeps its original
+single-budget behaviour and output format in `data/processed/<lang>/`.
 
 For FLEURS-source languages (`pa`, `ta`, `bn`, `ur`, `fa`, `vi`), FLEURS train
 holds only about 5–10 h, so larger budgets are capped at the available hours.
@@ -95,9 +100,10 @@ is sampled once from the seeded candidate shuffle (2 % of candidates, minimum
 prefix of the remaining shuffled clips. Val is identical for every budget and
 `train(k h)` is a subset of `train(k+1 h)`.
 `ptl data build --train-hours <hours>` accepts a budget, never exceeds the
-available filtered clips, writes the actual train/val manifests plus an
-`available_hours.json` sidecar in `data/processed/<lang>/`, and prints
-`available_hours=<h>` on its result line. `ptl data stats --available` reports
+available filtered clips, writes the actual train/val manifests and WAVs in
+`data/processed/<lang>/h<hours>/` (default builds stay in
+`data/processed/<lang>/`), keeps the `available_hours.json` sidecar in
+`data/processed/<lang>/`, and prints `available_hours=<h>` on its result line. `ptl data stats --available` reports
 the maximum available training hours per language:
 
 ```
@@ -193,8 +199,8 @@ the ledger.
 app in `src/polyglot_tts/cloud/modal_app.py` (`App("polyglot-tts-scale")`,
 GPU `A100-40GB`). The Modal image bakes in the project directory with
 `Image.add_local_dir(..., remote_path="/app")` (covering every path in the
-job's upload list: one language's processed manifests
-`data/processed/<lang>/{train,val}.jsonl`, precompute cache
+job's upload list: one language's budget manifests
+`data/processed/<lang>/h<hours>/{train,val}.jsonl`, precompute cache
 `data/cache/<lang>`, tokenizer assets, the scale config, the CUDA-permitting
 model config, eval items/audio, and the source tree/lockfile), installs the
 project with `uv sync --frozen` inside the image, and mounts a

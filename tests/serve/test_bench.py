@@ -323,7 +323,7 @@ def test_bench_cli_compare_prints_ratios_and_verdict(
     baseline_path.write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(typer.Exit) as exit_info:
         serve_cli.bench(
-            concurrency="16",
+            concurrency="4,16",
             requests=16,
             out=tmp_path / "slower.json",
             url=live_server.ws_url,

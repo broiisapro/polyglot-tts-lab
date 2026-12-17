@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from polyglot_tts.config import LANGUAGES, EvalConfig, load_eval_config
+from polyglot_tts.eval.codeswitch import CodeSwitchResult
 from polyglot_tts.schemas import BenchReport, EvalSummary, MosResult, SystemMetrics
 
 README_START = "<!-- results:start -->"
@@ -94,6 +95,19 @@ def load_bench_reports(results_dir: Path) -> list[tuple[BenchReport, dict[str, o
         known = {key: value for key, value in raw.items() if key in BenchReport.model_fields}
         reports.append((BenchReport.model_validate(known), raw))
     return reports
+
+
+def load_codeswitch_results(results_dir: Path) -> dict[str, CodeSwitchResult]:
+    """Load every `results/codeswitch/*.json`, keyed by language."""
+    directory = results_dir / "codeswitch"
+    results: dict[str, CodeSwitchResult] = {}
+    files = sorted(directory.glob("*.json")) if directory.is_dir() else []
+    for path in files:
+        result = CodeSwitchResult.model_validate_json(path.read_text(encoding="utf-8"))
+        if path.stem != result.lang:
+            raise ValueError(f"{path.name} declares language {result.lang!r}")
+        results[result.lang] = result
+    return results
 
 
 def load_mos_results(results_dir: Path) -> dict[str, MosResult]:
@@ -253,6 +267,35 @@ def _mos_table(results: dict[str, MosResult]) -> list[str]:
     return lines
 
 
+def _codeswitch_pair(result: CodeSwitchResult, system: str) -> tuple[str, str]:
+    entry = result.systems.get(system)
+    if entry is None:
+        return "n/a", "n/a"
+    return _fmt(entry.cer), _fmt(entry.english_cer)
+
+
+def _codeswitch_table(results: dict[str, CodeSwitchResult]) -> list[str]:
+    lines = [
+        "| Language | Utterances | Base full CER | Base English CER | FT full CER | "
+        "FT English CER | Review |",
+        "|---|---|---|---|---|---|---|",
+    ]
+    for lang in ordered_languages(list(results)):
+        result = results[lang]
+        base_full, base_en = _codeswitch_pair(result, "base")
+        ft_full, ft_en = _codeswitch_pair(result, "ft")
+        if result.n_unreviewed == 0:
+            review = "reviewed"
+        else:
+            state = "allowed" if result.allow_unreviewed else "not allowed"
+            review = f"unreviewed ({result.n_unreviewed}, {state})"
+        lines.append(
+            f"| {lang} | {result.n_utts} | {base_full} | {base_en} | "
+            f"{ft_full} | {ft_en} | {review} |"
+        )
+    return lines
+
+
 def _provenance(summaries: dict[str, EvalSummary], eval_config: EvalConfig | None) -> list[str]:
     lines: list[str] = []
     models = {
@@ -391,6 +434,7 @@ def render_report(results_dir: str | Path, eval_config: EvalConfig | None = None
     summaries = load_summaries(results_dir)
     bench_reports = load_bench_reports(results_dir)
     mos_results = load_mos_results(results_dir)
+    codeswitch_results = load_codeswitch_results(results_dir)
     if eval_config is None:
         try:
             eval_config = load_eval_config(DEFAULT_EVAL_CONFIG)
@@ -429,6 +473,19 @@ def render_report(results_dir: str | Path, eval_config: EvalConfig | None = None
         lines.append("No benchmark files found under `results/bench/`.")
     if mos_results:
         lines.extend(["", "## MOS", "", *_mos_table(mos_results)])
+    if codeswitch_results:
+        lines.extend(
+            [
+                "",
+                "## Code-switching",
+                "",
+                "English-span CER is scored by aligning each hypothesis to the normalised "
+                "reference and summing edits over the alignment columns of each marked "
+                "English span; see `docs/eval-rigour.md`.",
+                "",
+                *_codeswitch_table(codeswitch_results),
+            ]
+        )
     lines.extend(["", "## Provenance", "", *_provenance(summaries, eval_config), ""])
     return "\n".join(lines)
 

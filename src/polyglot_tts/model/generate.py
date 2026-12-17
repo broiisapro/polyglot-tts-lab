@@ -11,7 +11,7 @@ from typing import Any
 
 import torch
 
-from polyglot_tts.model import tokenizer_ext
+from polyglot_tts.model import attention, tokenizer_ext
 
 MAX_NEW_TOKENS = 1000
 GREEDY_TEMPERATURE = 1e-4
@@ -65,12 +65,19 @@ def generate_speech_tokens(
                 "repetition_penalty": 1.0,
             }
         )
-    with torch.inference_mode():
-        predicted = t3.inference(
-            t3_cond=cond,
-            text_tokens=text_tokens.to(t3.device),
-            **kwargs,
-        )
+    with attention.restore_attention_state(t3.tfmr):
+        try:
+            with torch.inference_mode():
+                predicted = t3.inference(
+                    t3_cond=cond,
+                    text_tokens=text_tokens.to(t3.device),
+                    **kwargs,
+                )
+        finally:
+            # Upstream caches `patched_model` and its analyzer behind
+            # `t3.compiled`; its alignment state accumulates across calls and
+            # the hooks are gone after this request, so build it fresh next time.
+            t3.compiled = False
     tokens = predicted[0].detach().cpu()
     result: torch.Tensor = drop_invalid_tokens(tokens)
     return result

@@ -15,20 +15,25 @@ Live mode (real LiveKit server, STT/LLM of your choice)
 -------------------------------------------------------
 Install the provider plugins you want in your environment (they are not
 dependencies of this package), start a LiveKit server or use LiveKit Cloud,
-and pass provider names with credentials in the usual environment variables::
+and set the provider names plus credentials in environment variables::
 
     export LIVEKIT_URL=ws://localhost:7880
     export LIVEKIT_API_KEY=devkey
     export LIVEKIT_API_SECRET=secret
     # plus your provider's key, e.g. OPENAI_API_KEY
+    export POLYGLOT_STT_PROVIDER=openai
+    export POLYGLOT_LLM_PROVIDER=openai
     python integrations/livekit/examples/agent.py --live \\
-        --stt-provider openai --llm-provider openai \\
         --url ws://127.0.0.1:8000 --language pa
 
-``--stt-provider NAME`` imports ``livekit.plugins.<NAME>.STT`` and
-``--llm-provider NAME`` imports ``livekit.plugins.<NAME>.LLM``; install the
-matching packages (for example ``livekit-plugins-openai``) yourself. Join the
-room with any LiveKit client or the Agents Playground to talk to the agent.
+``POLYGLOT_STT_PROVIDER NAME`` imports ``livekit.plugins.<NAME>.STT`` and
+``POLYGLOT_LLM_PROVIDER NAME`` imports ``livekit.plugins.<NAME>.LLM``; install
+the matching packages (for example ``livekit-plugins-openai``) yourself. The
+TTS options (``--url``, ``--language``, ``--voice``, ``--system``, ``--seed``)
+are passed to the worker process through ``POLYGLOT_TTS_*`` environment
+variables. Live mode runs the LiveKit Agents CLI in dev mode (``dev``). Join
+the room with any LiveKit client or the Agents Playground to talk to the
+agent.
 """
 
 from __future__ import annotations
@@ -36,11 +41,14 @@ from __future__ import annotations
 import argparse
 import asyncio
 import importlib
+import os
 import sys
 import wave
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal, cast
 
+from livekit.agents import Agent, AgentSession, JobContext, WorkerOptions, cli
 from livekit.agents import tts as lk_tts
 from livekit.agents._exceptions import APIError
 from livekit.agents.types import APIConnectOptions
@@ -49,13 +57,34 @@ from livekit.plugins import polyglot
 DEFAULT_TEXTS: dict[str, str] = {
     "pa": "ਸਤ ਸ੍ਰੀ ਅਕਾਲ।",
     "ta": "வணக்கம்.",
-    "bn": "நমস্কার।".replace("ম", "ম"),
+    "bn": "নমস্কার।",
     "ur": "سلام۔",
     "fa": "سلام.",
     "uk": "Привіт.",
     "vi": "Xin chào.",
     "ro": "Bună ziua.",
 }
+
+ENV_STT_PROVIDER = "POLYGLOT_STT_PROVIDER"
+ENV_LLM_PROVIDER = "POLYGLOT_LLM_PROVIDER"
+ENV_URL = "POLYGLOT_TTS_URL"
+ENV_LANGUAGE = "POLYGLOT_TTS_LANGUAGE"
+ENV_VOICE = "POLYGLOT_TTS_VOICE"
+ENV_SYSTEM = "POLYGLOT_TTS_SYSTEM"
+ENV_SEED = "POLYGLOT_TTS_SEED"
+
+
+@dataclass(frozen=True)
+class LiveConfig:
+    """Configuration for the live worker, read from the environment."""
+
+    url: str
+    language: str
+    voice: str
+    system: Literal["base", "ft"]
+    seed: int
+    stt_provider: str
+    llm_provider: str
 
 
 def default_text(language: str) -> str:
@@ -121,16 +150,6 @@ def build_parser() -> argparse.ArgumentParser:
         default=120.0,
         help="Seconds to wait for the TTS server (default: 120).",
     )
-    parser.add_argument(
-        "--stt-provider",
-        default=None,
-        help="Live mode only: livekit.plugins.<name>.STT provider to use.",
-    )
-    parser.add_argument(
-        "--llm-provider",
-        default=None,
-        help="Live mode only: livekit.plugins.<name>.LLM provider to use.",
-    )
     return parser
 
 
@@ -188,6 +207,38 @@ def run_text_only(args: argparse.Namespace, text: str) -> int:
     return 0
 
 
+def live_config_from_env() -> LiveConfig:
+    """Read the live worker configuration from ``POLYGLOT_*`` environment variables."""
+    stt_provider = os.environ.get(ENV_STT_PROVIDER, "").strip()
+    llm_provider = os.environ.get(ENV_LLM_PROVIDER, "").strip()
+    if not stt_provider or not llm_provider:
+        raise ValueError(
+            f"live mode needs {ENV_STT_PROVIDER} and {ENV_LLM_PROVIDER} set to "
+            "LiveKit provider plugin names (for example openai) and the matching "
+            "livekit-plugins-<provider> packages installed in your environment"
+        )
+    system = os.environ.get(ENV_SYSTEM, "ft").strip().lower() or "ft"
+    if system not in ("base", "ft"):
+        raise ValueError(f"{ENV_SYSTEM} must be 'base' or 'ft', got {system!r}")
+    seed_raw = os.environ.get(ENV_SEED, "1337").strip() or "1337"
+    try:
+        seed = int(seed_raw)
+    except ValueError as exc:
+        raise ValueError(f"{ENV_SEED} must be an integer, got {seed_raw!r}") from exc
+    url = os.environ.get(ENV_URL, "ws://127.0.0.1:8000").strip() or "ws://127.0.0.1:8000"
+    language = os.environ.get(ENV_LANGUAGE, "pa").strip() or "pa"
+    voice = os.environ.get(ENV_VOICE, "default").strip() or "default"
+    return LiveConfig(
+        url=url,
+        language=language,
+        voice=voice,
+        system=cast(Literal["base", "ft"], system),
+        seed=seed,
+        stt_provider=stt_provider,
+        llm_provider=llm_provider,
+    )
+
+
 def _load_provider(provider: str, attr: str) -> Any:
     """Load ``livekit.plugins.<provider>.<attr>`` and instantiate it."""
     module = importlib.import_module(f"livekit.plugins.{provider}")
@@ -195,39 +246,45 @@ def _load_provider(provider: str, attr: str) -> Any:
     return factory()
 
 
+async def entrypoint(ctx: JobContext) -> None:
+    """Live-mode worker entrypoint; configuration comes from the environment."""
+    config = live_config_from_env()
+    await ctx.connect()
+    stt = _load_provider(config.stt_provider, "STT")
+    llm = _load_provider(config.llm_provider, "LLM")
+    service = polyglot.TTS(
+        url=config.url,
+        language=config.language,
+        voice_id=config.voice,
+        system=config.system,
+        seed=config.seed,
+    )
+    session = AgentSession(stt=stt, llm=llm, tts=service)
+    await session.start(
+        room=ctx.room,
+        agent=Agent(
+            instructions=(
+                "You are a helpful multilingual voice assistant. "
+                "Reply briefly in the user's language."
+            )
+        ),
+    )
+    await session.generate_reply(instructions="Greet the user briefly.")
+
+
 def run_live(args: argparse.Namespace) -> int:
     """Run an AgentSession worker connected to a real LiveKit server."""
-    if not args.stt_provider or not args.llm_provider:
-        print(
-            "error: --live needs --stt-provider and --llm-provider "
-            "(for example --stt-provider openai --llm-provider openai) and the "
-            "matching livekit-plugins-<provider> packages installed in your environment",
-            file=sys.stderr,
-        )
-        return 2
+    os.environ[ENV_URL] = args.url
+    os.environ[ENV_LANGUAGE] = args.language
+    os.environ[ENV_VOICE] = args.voice
+    os.environ[ENV_SYSTEM] = args.system
+    os.environ[ENV_SEED] = str(args.seed)
     try:
-        from livekit.agents import Agent, AgentSession, WorkerOptions, cli
-    except ImportError as exc:
-        print(f"error: live mode needs livekit-agents: {exc}", file=sys.stderr)
+        live_config_from_env()
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
         return 2
-    service = make_tts(args)
-
-    async def entrypoint(ctx: Any) -> None:
-        await ctx.connect()
-        stt = _load_provider(args.stt_provider, "STT")
-        llm = _load_provider(args.llm_provider, "LLM")
-        session = AgentSession(stt=stt, llm=llm, tts=service)
-        await session.start(
-            room=ctx.room,
-            agent=Agent(
-                instructions=(
-                    "You are a helpful multilingual voice assistant. "
-                    "Reply briefly in the user's language."
-                )
-            ),
-        )
-        await session.generate_reply(instructions="Greet the user briefly.")
-
+    sys.argv = [sys.argv[0] if sys.argv else __file__, "dev"]
     cli.run_app(WorkerOptions(entrypoint_fnc=entrypoint))
     return 0
 

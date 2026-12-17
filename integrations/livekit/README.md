@@ -159,10 +159,11 @@ Options: `--url`, `--language`, `--voice`, `--system` (`ft`/`base`), `--seed`,
 
 ### Running with a real LiveKit server and an STT/LLM of your choice
 
-The example's `--live` mode runs an `AgentSession` worker through
-`livekit.agents.cli.run_app`. It does **not** add STT or LLM dependencies to
-this package: install the LiveKit provider plugins you want in your own
-environment.
+The example's `--live` mode runs a module-level `AgentSession` entrypoint
+through `livekit.agents.cli.run_app` in LiveKit's `dev` mode (the example sets
+`sys.argv = [argv0, "dev"]` before calling the CLI). It does **not** add STT or
+LLM dependencies to this package: install the LiveKit provider plugins you want
+in your own environment.
 
 1. Start a LiveKit server (for example `brew install livekit`,
    `livekit-server --dev`, which uses `devkey` / `secret` on
@@ -173,18 +174,22 @@ environment.
 3. Export the LiveKit connection variables:
    `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`.
 4. Keep the Polyglot TTS server running (`ptl serve` on port 8000).
-5. Start the agent, naming the provider packages:
+5. Export the provider plugin names and start the agent:
 
 ```bash
+export POLYGLOT_STT_PROVIDER=openai
+export POLYGLOT_LLM_PROVIDER=openai
 python integrations/livekit/examples/agent.py --live \
-    --stt-provider openai --llm-provider openai \
     --url ws://127.0.0.1:8000 --language pa
 ```
 
-`--stt-provider NAME` imports `livekit.plugins.<NAME>.STT` and
-`--llm-provider NAME` imports `livekit.plugins.<NAME>.LLM`; both are
-constructed with their defaults (environment credentials). Join the room with
-any LiveKit client or the Agents Playground to talk to the agent.
+`POLYGLOT_STT_PROVIDER NAME` imports `livekit.plugins.<NAME>.STT` and
+`POLYGLOT_LLM_PROVIDER NAME` imports `livekit.plugins.<NAME>.LLM`; both are
+constructed with their defaults (environment credentials). The TTS flags
+(`--url`, `--language`, `--voice`, `--system`, `--seed`) are passed to the
+worker process through `POLYGLOT_TTS_URL`, `POLYGLOT_TTS_LANGUAGE`,
+`POLYGLOT_TTS_VOICE`, `POLYGLOT_TTS_SYSTEM` and `POLYGLOT_TTS_SEED`. Join the
+room with any LiveKit client or the Agents Playground to talk to the agent.
 
 ## Running the tests
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 import wave
@@ -15,12 +16,14 @@ SAMPLES_PER_TOKEN = 24000 // 25
 
 
 def run_example(*args: str, timeout: float = 60.0) -> subprocess.CompletedProcess[str]:
+    env = {key: value for key, value in os.environ.items() if not key.startswith("POLYGLOT_")}
     return subprocess.run(
         [sys.executable, str(EXAMPLE), *args],
         capture_output=True,
         text=True,
         timeout=timeout,
         check=False,
+        env=env,
     )
 
 
@@ -70,5 +73,5 @@ def test_live_mode_explains_missing_providers() -> None:
     result = run_example("--live", "--text", "hello")
 
     assert result.returncode == 2
-    assert "stt-provider" in result.stderr
-    assert "llm-provider" in result.stderr
+    assert "POLYGLOT_STT_PROVIDER" in result.stderr
+    assert "POLYGLOT_LLM_PROVIDER" in result.stderr

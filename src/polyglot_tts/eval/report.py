@@ -110,6 +110,19 @@ def load_codeswitch_results(results_dir: Path) -> dict[str, CodeSwitchResult]:
     return results
 
 
+def load_full_summaries(results_dir: Path) -> dict[str, EvalSummary]:
+    """Load every `results/eval_full/*.json` full-set summary, keyed by language."""
+    directory = results_dir / "eval_full"
+    summaries: dict[str, EvalSummary] = {}
+    files = sorted(directory.glob("*.json")) if directory.is_dir() else []
+    for path in files:
+        summary = EvalSummary.model_validate_json(path.read_text(encoding="utf-8"))
+        if path.stem != summary.lang:
+            raise ValueError(f"{path.name} declares language {summary.lang!r}")
+        summaries[summary.lang] = summary
+    return summaries
+
+
 def load_mos_results(results_dir: Path) -> dict[str, MosResult]:
     """Load every `results/mos/*.json`, keyed by language."""
     directory = _mos_dir(results_dir)
@@ -219,6 +232,37 @@ def _eval_table(summaries: dict[str, EvalSummary]) -> list[str]:
             utmos=_fmt(sum(utmos) / len(utmos), 2) if utmos else "n/a",
         )
     )
+    return lines
+
+
+def _full_set_table(
+    summaries: dict[str, EvalSummary], full_summaries: dict[str, EvalSummary]
+) -> list[str]:
+    lines = [
+        "| Language | Subset n | Full n | Subset FT CER | Full FT CER (95% CI) | "
+        "Subset within full CI |",
+        "|---|---|---|---|---|---|",
+    ]
+    for lang in ordered_languages(list(full_summaries)):
+        full = full_summaries[lang]
+        subset = summaries.get(lang)
+        subset_ft = subset.systems.get("ft") if subset is not None else None
+        full_ft = full.systems.get("ft")
+        subset_n = str(subset.n_utts) if subset is not None else "n/a"
+        subset_cell = _fmt(subset_ft.cer) if subset_ft is not None else "n/a"
+        if full_ft is not None:
+            low, high = full_ft.cer_ci95
+            full_cell = f"{_fmt(full_ft.cer)} ({_fmt(low)}\u2013{_fmt(high)})"
+            if subset_ft is not None:
+                within = "yes" if low <= subset_ft.cer <= high else "no"
+            else:
+                within = "n/a"
+        else:
+            full_cell = "n/a"
+            within = "n/a"
+        lines.append(
+            f"| {lang} | {subset_n} | {full.n_utts} | {subset_cell} | {full_cell} | {within} |"
+        )
     return lines
 
 
@@ -435,6 +479,7 @@ def render_report(results_dir: str | Path, eval_config: EvalConfig | None = None
     bench_reports = load_bench_reports(results_dir)
     mos_results = load_mos_results(results_dir)
     codeswitch_results = load_codeswitch_results(results_dir)
+    full_summaries = load_full_summaries(results_dir)
     if eval_config is None:
         try:
             eval_config = load_eval_config(DEFAULT_EVAL_CONFIG)
@@ -461,9 +506,22 @@ def render_report(results_dir: str | Path, eval_config: EvalConfig | None = None
         "",
         UTMOS_CAVEAT,
         "",
-        "## Benchmarks",
-        "",
     ]
+    if full_summaries:
+        lines.extend(
+            [
+                "## Full-set evaluation",
+                "",
+                "Subset CER is the 100-utterance FLEURS subset's fine-tuned CER; the "
+                "full-set column scores the same system over every utterance of the "
+                'FLEURS test split with its 95 % bootstrap CI. "yes" means the '
+                "subset CER lies inside the full-set CI.",
+                "",
+                *_full_set_table(summaries, full_summaries),
+                "",
+            ]
+        )
+    lines.extend(["## Benchmarks", ""])
     if bench_reports:
         for index, (report, raw) in enumerate(bench_reports):
             if index:

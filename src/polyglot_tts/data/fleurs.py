@@ -326,6 +326,51 @@ def fetch_fleurs_subset(
     )
 
 
+def fetch_fleurs_full(
+    lang_config: LanguageConfig,
+    *,
+    out_dir: str | Path = "data/eval/fleurs_full",
+    keep_raw: bool = False,
+    test_parquet: str | Path | None = None,
+    en_parquet: str | Path | None = None,
+    repo: str = FLEURS_REPO,
+    revision: str = FLEURS_REVISION,
+    cache_dir: str | Path | None = None,
+) -> EvalSubset:
+    """Write every utterance of one language's FLEURS `test` split (FR-3.2).
+
+    Unlike `fetch_fleurs_subset` there is no duration filter, no one-clip-
+    per-sentence pick and no sentence sampling: every test clip becomes one
+    `EvalItem` and one 16 kHz WAV, so the JSONL row count is the full test-set
+    utterance count. Offline tests inject `test_parquet` / `en_parquet`.
+    """
+    downloaded: list[Path] = []
+    if test_parquet is None:
+        test_parquet = download_fleurs_parquet(
+            lang_config.fleurs_config, "test", repo=repo, revision=revision, cache_dir=cache_dir
+        )
+        downloaded.append(Path(test_parquet))
+    if en_parquet is None:
+        en_parquet = download_fleurs_parquet(
+            "en_us", "test", repo=repo, revision=revision, cache_dir=cache_dir
+        )
+    glosses = read_english_glosses(en_parquet)
+    clips = read_fleurs_clips(test_parquet, with_audio=True)
+    items, jsonl_path = write_eval_subset(
+        clips, lang_config=lang_config, out_dir=out_dir, glosses=glosses
+    )
+    if not keep_raw:
+        for path in downloaded:
+            delete_cached_file(path)
+    return EvalSubset(
+        lang=lang_config.code,
+        out_dir=Path(out_dir),
+        jsonl_path=jsonl_path,
+        items=tuple(items),
+        sha256=_sha256_file(jsonl_path),
+    )
+
+
 def _bench_text_row(lang: str, clip: FleursClip) -> dict[str, Any]:
     return {
         "lang": lang,

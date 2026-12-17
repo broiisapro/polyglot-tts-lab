@@ -42,6 +42,17 @@ def test_healthz_reports_status_and_metadata(live_server: LiveServer) -> None:
     assert payload["chip"]
     assert payload["languages"] == list(LANGUAGES)
     assert payload["voices"] == ["default"]
+    assert payload["vocoder"] == "torch"
+    assert payload["batching"] == 1
+
+
+def test_healthz_reports_the_selected_vocoder_and_batching(
+    server_factory: Callable[..., LiveServer],
+) -> None:
+    server = server_factory(vocoder="coreml", batching=4)
+    payload = httpx.get(f"{server.http_url}/healthz").json()
+    assert payload["vocoder"] == "coreml"
+    assert payload["batching"] == 4
 
 
 def test_voice_and_language_endpoints(live_server: LiveServer) -> None:

@@ -32,6 +32,8 @@ REQUEST_TIMEOUT_S = 300.0
 WATERMARK_OUTPUTS = 20
 WATERMARK_THRESHOLD = 0.5
 PERCENTILES = (50.0, 95.0)
+SPEEDUP_CONCURRENCY = 16
+SPEEDUP_THRESHOLD = 1.5
 
 
 @dataclass(frozen=True)
@@ -54,6 +56,25 @@ class Measurement:
     @property
     def ok(self) -> bool:
         return self.error is None
+
+
+@dataclass(frozen=True)
+class LevelRatio:
+    """Throughput ratio between the current and baseline report at one level."""
+
+    concurrency: int
+    baseline_audio_s_per_s: float
+    current_audio_s_per_s: float
+    ratio: float
+
+
+@dataclass(frozen=True)
+class Comparison:
+    """The ``--compare`` result: per-level ratios and the c=16 speedup verdict."""
+
+    levels: tuple[LevelRatio, ...]
+    speedup: float
+    passed: bool
 
 
 def _repo_root() -> Path:
@@ -120,6 +141,25 @@ async def _server_health(http_url: str) -> dict[str, object]:
     if not isinstance(payload, dict):
         raise ValueError("/healthz returned a non-object payload")
     return payload
+
+
+def _check_server_matches(
+    health: dict[str, object],
+    *,
+    expected_vocoder: str | None,
+    expected_batching: int | None,
+) -> None:
+    """Refuse to benchmark a server whose /healthz reports different settings."""
+    mismatches: list[str] = []
+    if expected_vocoder is not None and health.get("vocoder") != expected_vocoder:
+        mismatches.append(f"vocoder={health.get('vocoder')!r} (requested {expected_vocoder!r})")
+    if expected_batching is not None and health.get("batching") != expected_batching:
+        mismatches.append(f"batching={health.get('batching')!r} (requested {expected_batching!r})")
+    if mismatches:
+        raise ValueError(
+            "server does not match the requested benchmark settings: /healthz reports "
+            + ", ".join(mismatches)
+        )
 
 
 async def _worker(
@@ -260,8 +300,14 @@ async def run_bench(
     system: str = "ft",
     seed: int = 1337,
     watermark_outputs: int = WATERMARK_OUTPUTS,
+    expected_vocoder: str | None = None,
+    expected_batching: int | None = None,
 ) -> BenchReport:
-    """Benchmark a running server and return a valid ``BenchReport``."""
+    """Benchmark a running server and return a valid ``BenchReport``.
+
+    When ``expected_vocoder`` or ``expected_batching`` is given, the server's
+    ``/healthz`` must report the same values or the run is refused.
+    """
     if requests < 1:
         raise ValueError("requests must be positive")
     levels = list(concurrency)
@@ -271,6 +317,9 @@ async def run_bench(
     bench_texts = list(texts) if texts is not None else load_texts()
     websocket_url, http_url = client.endpoints(url)
     health = await _server_health(http_url)
+    _check_server_matches(
+        health, expected_vocoder=expected_vocoder, expected_batching=expected_batching
+    )
     bench_levels = [
         await run_level(
             websocket_url,
@@ -292,6 +341,7 @@ async def run_bench(
         )
     else:
         watermark_rate = 0.0
+    reported_batching = health.get("batching")
     return BenchReport(
         chip=sysinfo.chip(),
         memory_gb=sysinfo.memory_gb(),
@@ -300,11 +350,68 @@ async def run_bench(
         torch=_torch_version(),
         device=str(health.get("device", "unknown")),
         engine=str(health.get("engine", "unknown")),
+        vocoder=str(health.get("vocoder", "unknown")),
+        batching=reported_batching
+        if isinstance(reported_batching, int) and not isinstance(reported_batching, bool)
+        else 0,
+        healthz=health,
         system=system_type,
         levels=bench_levels,
         watermark_detect_rate_stream=watermark_rate,
         git_sha=git_sha(),
     )
+
+
+def load_report(path: str | Path) -> BenchReport:
+    """Load a bench report JSON, for example a ``--compare`` baseline."""
+    return BenchReport.model_validate_json(Path(path).read_text(encoding="utf-8"))
+
+
+def compare_reports(current: BenchReport, baseline: BenchReport) -> Comparison:
+    """Per-level throughput ratios and the c=16 speedup verdict (FR-2.7)."""
+    baseline_levels = {level.concurrency: level for level in baseline.levels}
+    current_levels = {level.concurrency: level for level in current.levels}
+    for label, levels in (("baseline", baseline_levels), ("current", current_levels)):
+        if SPEEDUP_CONCURRENCY not in levels:
+            raise ValueError(f"{label} report needs a concurrency={SPEEDUP_CONCURRENCY} level")
+        if levels[SPEEDUP_CONCURRENCY].audio_s_per_s <= 0:
+            raise ValueError(
+                f"{label} report has non-positive throughput at concurrency={SPEEDUP_CONCURRENCY}"
+            )
+    rows: list[LevelRatio] = []
+    for concurrency in sorted(set(baseline_levels) & set(current_levels)):
+        base = baseline_levels[concurrency].audio_s_per_s
+        if base <= 0:
+            raise ValueError(
+                f"baseline report has non-positive throughput at concurrency={concurrency}"
+            )
+        current_value = current_levels[concurrency].audio_s_per_s
+        rows.append(
+            LevelRatio(
+                concurrency=concurrency,
+                baseline_audio_s_per_s=base,
+                current_audio_s_per_s=current_value,
+                ratio=current_value / base,
+            )
+        )
+    speedup = (
+        current_levels[SPEEDUP_CONCURRENCY].audio_s_per_s
+        / baseline_levels[SPEEDUP_CONCURRENCY].audio_s_per_s
+    )
+    return Comparison(levels=tuple(rows), speedup=speedup, passed=speedup >= SPEEDUP_THRESHOLD)
+
+
+def format_comparison(comparison: Comparison) -> str:
+    """The ``--compare`` lines: one ratio per level and ``SPEEDUP x.xx PASS|FAIL``."""
+    lines = [
+        f"concurrency {row.concurrency}: ratio {row.ratio:.2f}x "
+        f"(baseline {row.baseline_audio_s_per_s:.2f} -> "
+        f"{row.current_audio_s_per_s:.2f} audio_s_per_s)"
+        for row in comparison.levels
+    ]
+    verdict = "PASS" if comparison.passed else "FAIL"
+    lines.append(f"SPEEDUP {comparison.speedup:.2f} {verdict}")
+    return "\n".join(lines)
 
 
 def write_report(report: BenchReport, out: str | Path) -> None:

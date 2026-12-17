@@ -1262,6 +1262,33 @@ wheels = [
 ]
 
 [[package]]
+name = "livekit-plugins-polyglot"
+version = "0.1.0"
+source = { directory = "integrations/livekit" }
+dependencies = [
+    { name = "livekit-agents" },
+    { name = "websockets" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "livekit-agents", specifier = ">=1.8,<1.9" },
+    { name = "websockets", specifier = ">=13.1" },
+]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "fastapi" },
+    { name = "numpy" },
+    { name = "pydantic", specifier = ">=2" },
+    { name = "pytest", specifier = ">=8" },
+    { name = "pytest-asyncio", specifier = ">=0.24" },
+    { name = "pyyaml" },
+    { name = "soundfile", specifier = ">=0.14" },
+    { name = "uvicorn" },
+]
+
+[[package]]
 name = "livekit-protocol"
 version = "1.1.32"
 source = { registry = "https://pypi.org/simple" }
@@ -2072,6 +2099,7 @@ export = [
 ]
 integrations = [
     { name = "livekit-agents" },
+    { name = "livekit-plugins-polyglot" },
 ]
 mdc = [
     { name = "datacollective" },
@@ -2107,6 +2135,7 @@ requires-dist = [
     { name = "jinja2" },
     { name = "jiwer", specifier = ">=4.0,<5" },
     { name = "livekit-agents", marker = "extra == 'integrations'", specifier = ">=1.8,<1.9" },
+    { name = "livekit-plugins-polyglot", marker = "extra == 'integrations'", directory = "integrations/livekit" },
     { name = "mlx-whisper", marker = "sys_platform == 'darwin' and extra == 'mlx'", specifier = "==0.4.3" },
     { name = "modal", marker = "extra == 'cloud'" },
     { name = "onnxruntime", marker = "extra == 'export'", specifier = ">=1.32,<2" },

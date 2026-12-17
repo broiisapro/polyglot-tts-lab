@@ -117,21 +117,32 @@ def test_attack_chain_with_fake_watermarkers_reports_every_combination(tmp_path:
     assert result.git_sha == "fixture"
     assert result.created_at == "2026-01-01T00:00:00Z"
     assert mp3_encoder_name() != "" and mp3_encoder_name() == result.mp3_encoder
-    assert len(result.results) == 2 * len(ATTACKS)
+    assert len(result.results) == 4 * len(ATTACKS)
 
-    by_key = {(cell.watermark, cell.attack): cell for cell in result.results}
-    assert set(by_key) == {(wm, attack) for wm in ("perth", "audioseal") for attack in ATTACKS}
+    by_key = {(cell.watermark, cell.detector, cell.attack): cell for cell in result.results}
+    assert set(by_key) == {
+        (wm, wm, attack) for wm in ("perth", "audioseal") for attack in ATTACKS
+    } | {("none", wm, attack) for wm in ("perth", "audioseal") for attack in ATTACKS}
     for attack in ATTACKS:
-        assert by_key[("perth", attack)].detection_rate == pytest.approx(1.0)
-        assert by_key[("perth", attack)].mean_score == pytest.approx(0.9)
-        assert by_key[("perth", attack)].n == 2
-        assert by_key[("perth", attack)].lang == "pa"
-        assert by_key[("audioseal", attack)].detection_rate == pytest.approx(0.0)
-        assert by_key[("audioseal", attack)].mean_score == pytest.approx(0.4)
+        assert by_key[("perth", "perth", attack)].detection_rate == pytest.approx(1.0)
+        assert by_key[("perth", "perth", attack)].mean_score == pytest.approx(0.9)
+        assert by_key[("perth", "perth", attack)].n == 2
+        assert by_key[("perth", "perth", attack)].lang == "pa"
+        assert by_key[("audioseal", "audioseal", attack)].detection_rate == pytest.approx(0.0)
+        assert by_key[("audioseal", "audioseal", attack)].mean_score == pytest.approx(0.4)
+        control_high = by_key[("none", "perth", attack)]
+        assert control_high.control is True
+        assert control_high.detection_rate == pytest.approx(1.0)
+        assert control_high.mean_score == pytest.approx(0.9)
+        assert control_high.n == 2
+        control_low = by_key[("none", "audioseal", attack)]
+        assert control_low.control is True
+        assert control_low.detection_rate == pytest.approx(0.0)
+        assert control_low.mean_score == pytest.approx(0.4)
     assert high.applied == 2
     assert low.applied == 2
-    assert high.detected == 2 * len(ATTACKS)
-    assert low.detected == 2 * len(ATTACKS)
+    assert high.detected == 2 * 2 * len(ATTACKS)
+    assert low.detected == 2 * 2 * len(ATTACKS)
 
     restored = WatermarkResult.model_validate_json(result.model_dump_json())
     assert restored == result
@@ -350,7 +361,8 @@ def test_watermark_study_cli_with_fake_engine_and_watermarker(tmp_path: Path) ->
     payload = WatermarkResult.model_validate_json(out.read_text(encoding="utf-8"))
     assert payload.langs == ["pa"]
     assert payload.watermarkers == ["fake"]
-    assert len(payload.results) == len(ATTACKS)
+    assert len(payload.results) == 2 * len(ATTACKS)
+    assert any(cell.watermark == "none" and cell.control for cell in payload.results)
     assert audio_path(audio_root, "pa", "ft", "fleurs_pa_in_test_0").exists()
 
     for bad in (
@@ -410,7 +422,11 @@ def test_attack_is_applied_before_detection(tmp_path: Path) -> None:
         synthesizer_factory=fail_factory,
         created_at="2026-01-01T00:00:00Z",
     )
-    by_attack = {cell.attack: cell for cell in result.results}
+    by_attack = {
+        cell.attack: cell
+        for cell in result.results
+        if cell.watermark == "marker" and not cell.control
+    }
     assert by_attack["none"].detection_rate == pytest.approx(1.0)
     assert by_attack["none"].mean_score == pytest.approx(0.9)
     assert by_attack["noise_10db_snr"].detection_rate == pytest.approx(0.0)

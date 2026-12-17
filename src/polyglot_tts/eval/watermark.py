@@ -273,6 +273,8 @@ class WatermarkCell(BaseModel):
     n: int
     detection_rate: float
     mean_score: float
+    detector: str | None = None
+    control: bool = False
 
 
 class WatermarkResult(BaseModel):
@@ -332,13 +334,24 @@ def run_watermark_study(
         if len(all_items) < n:
             raise ValueError(f"{items_path} has {len(all_items)} items, requested n={n}")
         items = all_items[:n]
+
+        def clean_gt_path(item: Any) -> Path | None:
+            if item.gt_audio_path:
+                candidate = Path(item.gt_audio_path)
+                if candidate.is_file():
+                    return candidate
+            return None
+
         for item in items:
+            if clean_gt_path(item) is not None:
+                continue
             path = audio_path(audio_root, lang, "ft", item.utt_id)
             if path.exists():
                 continue
             if synthesizer_factory is None:
                 raise FileNotFoundError(
-                    f"missing ft eval clip {path} and no synthesizer_factory was given"
+                    f"missing clean gt audio and ft eval clip {path} "
+                    "and no synthesizer_factory was given"
                 )
             if synthesizer is None:
                 synthesizer = synthesizer_factory()
@@ -353,24 +366,28 @@ def run_watermark_study(
             result = synthesizer.synthesize(request)
             save_wav(result.audio, path)
         clips[lang] = len(items)
-        prepared = [
-            (
-                item,
-                to_16k(load_audio(audio_path(audio_root, lang, "ft", item.utt_id))),
+        prepared: list[tuple[Any, Audio]] = []
+        for item in items:
+            gt_path = clean_gt_path(item)
+            source_path = (
+                gt_path if gt_path is not None else audio_path(audio_root, lang, "ft", item.utt_id)
             )
-            for item in items
-        ]
+            prepared.append((item, to_16k(load_audio(source_path))))
         for watermarker in watermarkers:
             scores: dict[str, list[float]] = {attack: [] for attack in ATTACKS}
+            control_scores: dict[str, list[float]] = {attack: [] for attack in ATTACKS}
             for item, clip in prepared:
                 marked = watermarker.apply(clip)
                 if marked.sample_rate != WATERMARK_SAMPLE_RATE:
                     raise ValueError(
                         f"watermarker {watermarker.name!r} returned {marked.sample_rate} Hz audio"
                     )
+                seed = _clip_seed(lang, item.utt_id)
                 for attack in ATTACKS:
-                    attacked = apply_attack(marked, attack, seed=_clip_seed(lang, item.utt_id))
+                    attacked = apply_attack(marked, attack, seed=seed)
                     scores[attack].append(float(watermarker.detect(attacked)))
+                    clean_attacked = apply_attack(clip, attack, seed=seed)
+                    control_scores[attack].append(float(watermarker.detect(clean_attacked)))
             for attack in ATTACKS:
                 values = scores[attack]
                 detected = sum(1 for value in values if value >= DETECT_THRESHOLD)
@@ -378,6 +395,22 @@ def run_watermark_study(
                     WatermarkCell(
                         lang=lang,
                         watermark=watermarker.name,
+                        detector=watermarker.name,
+                        attack=attack,
+                        n=len(values),
+                        detection_rate=detected / len(values),
+                        mean_score=float(np.mean(values)),
+                    )
+                )
+            for attack in ATTACKS:
+                values = control_scores[attack]
+                detected = sum(1 for value in values if value >= DETECT_THRESHOLD)
+                cells.append(
+                    WatermarkCell(
+                        lang=lang,
+                        watermark="none",
+                        detector=watermarker.name,
+                        control=True,
                         attack=attack,
                         n=len(values),
                         detection_rate=detected / len(values),

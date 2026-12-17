@@ -92,10 +92,14 @@ of the deterministic render.
 ## Watermark robustness study (FR-2.8)
 
 `ptl watermark-study --langs pa,ur,vi --n 100 [--audio-root artifacts/eval_audio]`
-measures how well two watermarks survive common audio transformations. Each
-language's fine-tuned (`ft`) evaluation clips are read from
-`artifacts/eval_audio/<lang>/ft/<utt_id>.wav`; a clip is synthesised with the
-normal `ft` synthesizer only when its file is missing. Every clip is resampled
+measures how well two watermarks survive common audio transformations. The
+study runs on **clean, unwatermarked inputs**: it reads each language's FLEURS
+ground-truth clips (`gt_audio_path` from `data/eval/fleurs100/<lang>.jsonl`),
+which are real recordings with no watermark. Only when an item has no gt audio
+on disk does it fall back to the `ft` clip at
+`artifacts/eval_audio/<lang>/ft/<utt_id>.wav` (synthesised with the normal
+factory if missing). Using the real gt recordings avoids re-watermarking audio
+that the synthesizer already watermarked with Perth. Every clip is resampled
 to 16 kHz mono before watermarking, so both the Perth implicit watermarker and
 AudioSeal (0.2.x, 16 kHz checkpoints) see the sample rate they are defined
 for.
@@ -129,6 +133,17 @@ the number of clips, the detection rate (detected / clips) and the mean score
 in `results/watermark.json` (`WatermarkResult`, schema version 1), together
 with `langs`, `n_per_language`, `clips`, `mp3_encoder`, `detect_threshold`,
 `watermarkers`, `attacks`, `git_sha` and `created_at`.
+
+The study also records **unwatermarked control** cells for every language ×
+detector × attack: the same clean clips (no watermark applied) go through each
+attack and the same detector, with `"watermark": "none"`, `"control": true` and
+`"detector": "<watermarker name>"`. Their detection rate is the false-positive
+rate of that detector under that attack; a detector that always returns a high
+score shows a 1.0 control rate. Cells for watermarked rows carry `"detector"`
+too and `"control": false`; older result files without these optional fields
+still validate. In the report table, control rows are labelled `none` when a
+single detector is present and `none (<detector>)` when several detectors are
+reported.
 
 `ptl report` adds a `## Watermark robustness` section with a
 `Language | Watermark | Attack | Clips | Detection rate | Mean score` table

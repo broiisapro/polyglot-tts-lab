@@ -8,8 +8,8 @@ from pathlib import Path
 
 from polyglot_tts.audio import save_wav
 from polyglot_tts.eval.report import render_report
-from polyglot_tts.types import Audio
 from polyglot_tts.eval.watermark import ATTACKS, run_watermark_study
+from polyglot_tts.types import Audio
 from tests.eval.test_watermark import (
     FakeWatermarker,
     put_eval_audio,

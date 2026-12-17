@@ -84,13 +84,29 @@ def bench(
     out: Path = typer.Option(
         Path("results/bench/apple-m5.json"), "--out", help="Benchmark output JSON path."
     ),
-    url: str = typer.Option("ws://127.0.0.1:8000", "--url", help="Server base URL."),
+    url: str | None = typer.Option(
+        None, "--url", help="Server base URL; omit to start a local server."
+    ),
     texts: Path = typer.Option(
         Path("bench/texts.jsonl"), "--texts", help="Benchmark sentences JSONL."
     ),
+    engine: str = typer.Option("torch", "--engine", help="Vocoder engine: torch, coreml or onnx."),
+    batching: int = typer.Option(1, "--batching", help="Micro-batch size."),
+    compare: Path | None = typer.Option(
+        None, "--compare", help="Baseline bench JSON for per-level ratios and SPEEDUP."
+    ),
 ) -> None:
-    """Benchmark the running server under concurrency."""
-    serve_cli.bench(concurrency=concurrency, requests=requests, out=out, url=url, texts=texts)
+    """Benchmark the server under concurrency."""
+    serve_cli.bench(
+        concurrency=concurrency,
+        requests=requests,
+        out=out,
+        url=url,
+        texts=texts,
+        engine=engine,
+        batching=batching,
+        compare=compare,
+    )
 
 
 @app.command("publish-adapters")

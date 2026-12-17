@@ -22,6 +22,7 @@ EXTERNAL_ASSET_RE = re.compile(
 AUDIO_REFERENCE_RE = re.compile(r"^audio/(?P<lang>[^/]+)/(?P<system>[^/]+)/(?P<name>[^/]+\.mp3)$")
 SKIPPED_PREFIXES = ("http://", "https://", "//", "#", "mailto:", "tel:", "data:")
 EMPTY_PAGE_RE = re.compile(r'<meta\s+name="ptl-empty"\s+content="true"\s*/?>', re.IGNORECASE)
+NO_AUDIO_PAGE_RE = re.compile(r'<meta\s+name="ptl-no-audio"\s+content="true"\s*/?>', re.IGNORECASE)
 
 
 @dataclass(frozen=True)
@@ -44,7 +45,7 @@ def check_site(out: str | Path = DEFAULT_DIST_DIR) -> CheckResult:
     if not index.is_file():
         return CheckResult(ok=False, grid="0x0x0", problems=["index.html is missing"])
     html = index.read_text(encoding="utf-8")
-    empty_page = EMPTY_PAGE_RE.search(html) is not None
+    empty_page = EMPTY_PAGE_RE.search(html) is not None or NO_AUDIO_PAGE_RE.search(html) is not None
     problems: list[str] = []
     dimensions: dict[str, dict[str, int]] = {}
     resolved_out = out.resolve()

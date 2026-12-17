@@ -237,9 +237,7 @@ def test_build_with_results_but_no_audio_renders_an_empty_audio_banner(
     tmp_path: Path,
 ) -> None:
     dist = tmp_path / "dist"
-    report = site_build.build_site(
-        results=FIXTURE_RESULTS, audio=tmp_path / "missing", out=dist
-    )
+    report = site_build.build_site(results=FIXTURE_RESULTS, audio=tmp_path / "missing", out=dist)
     assert report.empty is False
     assert report.empty_audio is True
     assert (report.languages, report.clips) == (0, 0)

@@ -50,7 +50,7 @@
         <p class="provenance">{{ block.metrics.n_utts }} FLEURS utterances, trained on {{ block.metrics.train_source }}.</p>
       </header>
       <table class="metrics">
-        <caption>FLEURS round-trip metrics: corpus CER from forced-language Whisper-large-v3; SIM and UTMOS are base &rarr; fine-tuned.</caption>
+        <caption>FLEURS round-trip metrics: corpus CER from forced-language Whisper-large-v3 (mean &plusmn; std across seeds when present); SIM and UTMOS are base &rarr; fine-tuned.</caption>
         <thead>
           <tr>
             <th>GT CER</th>
@@ -102,6 +102,117 @@
     </section>
   {% endfor %}
   </main>
+
+  {% if dialogue_clips %}
+  <section class="dialogue" id="dialogue">
+    <h2>Dialogue samples</h2>
+    <p class="provenance">Two-voice dialogue rendered with preset voices; every clip carries the Perth implicit watermark.</p>
+    <ul class="dialogue-list">
+    {% for clip in dialogue_clips %}
+      <li><span class="clip-name">{{ clip.label }}</span><audio controls preload="none" src="{{ clip.src }}"></audio></li>
+    {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
+
+  {% if code_switch_rows %}
+  <section class="codeswitch" id="codeswitch">
+    <h2>Code-switch evaluation</h2>
+    <table>
+      <caption>Full-sentence CER and English-span CER on the code-switch sets; lower is better.</caption>
+      <thead>
+        <tr>
+          <th>Language</th>
+          <th>Utterances</th>
+          <th>Base full CER</th>
+          <th>Base English CER</th>
+          <th>FT full CER</th>
+          <th>FT English CER</th>
+          <th>Review</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for row in code_switch_rows %}
+        <tr>
+          <td>{{ row.lang }}</td>
+          <td>{{ row.n_utts }}</td>
+          <td>{{ row.base_full }}</td>
+          <td>{{ row.base_english }}</td>
+          <td>{{ row.ft_full }}</td>
+          <td>{{ row.ft_english }}</td>
+          <td>{{ row.review }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </section>
+  {% endif %}
+
+  {% if watermark_table %}
+  <section class="watermark" id="watermark">
+    <h2>Watermark robustness</h2>
+    <p class="provenance">Detection threshold {{ watermark_table.threshold }}; MP3 encoder {{ watermark_table.mp3_encoder }}.</p>
+    <table>
+      <caption>Detection rate and mean detector score per language, watermarker and attack.</caption>
+      <thead>
+        <tr>
+          <th>Language</th>
+          <th>Watermark</th>
+          <th>Attack</th>
+          <th>Clips</th>
+          <th>Detection rate</th>
+          <th>Mean score</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for row in watermark_table.rows %}
+        <tr>
+          <td>{{ row.lang }}</td>
+          <td>{{ row.watermark }}</td>
+          <td>{{ row.attack }}</td>
+          <td>{{ row.n }}</td>
+          <td>{{ row.detection_rate }}</td>
+          <td>{{ row.mean_score }}</td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </section>
+  {% endif %}
+
+  {% if scaling_chart %}
+  <section class="scaling" id="scaling">
+    <h2>CER vs training hours</h2>
+    <p class="provenance">Fine-tuned CER at each training budget; the main run is the 3 h point and larger budgets come from <code>results/scaling</code>.</p>
+    <svg class="scaling-chart" viewBox="0 0 {{ scaling_chart.width }} {{ scaling_chart.height }}" role="img" aria-labelledby="scaling-title">
+      <title id="scaling-title">Fine-tuned CER vs training hours</title>
+      <line x1="{{ scaling_chart.plot_left }}" y1="{{ scaling_chart.plot_top }}" x2="{{ scaling_chart.plot_left }}" y2="{{ scaling_chart.plot_bottom }}" class="axis"></line>
+      <line x1="{{ scaling_chart.plot_left }}" y1="{{ scaling_chart.plot_bottom }}" x2="{{ scaling_chart.plot_right }}" y2="{{ scaling_chart.plot_bottom }}" class="axis"></line>
+      {% for tick in scaling_chart.y_ticks %}
+      <line x1="{{ scaling_chart.plot_left }}" y1="{{ tick.coordinate }}" x2="{{ scaling_chart.plot_right }}" y2="{{ tick.coordinate }}" class="gridline"></line>
+      <text x="{{ scaling_chart.plot_left - 8 }}" y="{{ tick.coordinate + 4 }}" text-anchor="end" class="tick">{{ tick.label }}</text>
+      {% endfor %}
+      {% for tick in scaling_chart.x_ticks %}
+      <text x="{{ tick.coordinate }}" y="{{ scaling_chart.plot_bottom + 20 }}" text-anchor="middle" class="tick">{{ tick.label }}</text>
+      {% endfor %}
+      <text x="16" y="{{ scaling_chart.plot_top + 8 }}" class="axis-label">CER</text>
+      {% for series in scaling_chart.series %}
+      <polyline points="{{ series.polyline }}" fill="none" stroke="{{ series.color }}" stroke-width="2"></polyline>
+      {% for point in series.points %}
+      <circle cx="{{ point.x }}" cy="{{ point.y }}" r="3.5" fill="{{ series.color }}"><title>{{ series.lang }} {{ point.hours }} h: {{ point.cer }}</title></circle>
+      {% endfor %}
+      {% endfor %}
+      {% for series in scaling_chart.series %}
+      <g class="legend-item"><line x1="{{ scaling_chart.plot_left + loop.index0 * 80 }}" y1="344" x2="{{ scaling_chart.plot_left + loop.index0 * 80 + 18 }}" y2="344" stroke="{{ series.color }}" stroke-width="3"></line><text x="{{ scaling_chart.plot_left + loop.index0 * 80 + 22 }}" y="348" class="tick">{{ series.lang }}</text></g>
+      {% endfor %}
+    </svg>
+    <ul class="scaling-curve">
+    {% for series in scaling_chart.series %}
+      <li><strong>{{ series.lang }}</strong>: {{ series.curve }}</li>
+    {% endfor %}
+    </ul>
+  </section>
+  {% endif %}
 
   <section class="benchmarks">
     <h2>Benchmarks</h2>

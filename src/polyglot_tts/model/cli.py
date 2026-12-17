@@ -152,9 +152,7 @@ def _parse_int_list(value: str, option: str) -> list[int]:
 
 @app.command("export")
 def export_command(
-    target: str | None = typer.Option(
-        None, "--target", help="Export target: coreml (onnx once available)."
-    ),
+    target: str | None = typer.Option(None, "--target", help="Export target: coreml or onnx."),
     out: Path = typer.Option(
         Path("artifacts/export"), "--out", help="Directory for exported artifacts."
     ),
@@ -181,8 +179,6 @@ def export_command(
         raise typer.BadParameter(
             f"unknown export target {effective_target!r}; choose coreml or onnx"
         )
-    if effective_target == "onnx":
-        raise typer.BadParameter("onnx export is not built yet")
     try:
         lengths = _parse_int_list(token_lengths, "--token-lengths")
     except ValueError as exc:

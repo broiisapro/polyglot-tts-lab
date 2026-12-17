@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 
 pytest.importorskip("onnxruntime")
 
-import onnxruntime as ort
+import onnxruntime as ort  # type: ignore[import-untyped]
 
 from polyglot_tts.cli import app
 from polyglot_tts.model.export import (
@@ -74,9 +74,7 @@ def test_fp16_only_onnx_export_works(tmp_path: Path) -> None:
 
 def test_perturbed_onnx_export_fails_check(tmp_path: Path) -> None:
     original = TinyVocoder(seed=1)
-    export_vocoder(
-        original, tmp_path, target="onnx", token_lengths=(4,), precisions=("fp32",)
-    )
+    export_vocoder(original, tmp_path, target="onnx", token_lengths=(4,), precisions=("fp32",))
     results = check_vocoder(TinyVocoder(seed=2), tmp_path, target="onnx")
     assert results
     assert all(not result.passed for result in results)
@@ -87,9 +85,7 @@ def test_onnx_check_falls_back_to_cpu_when_coreml_ep_is_unavailable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     module = TinyVocoder(seed=1)
-    export_vocoder(
-        module, tmp_path, target="onnx", token_lengths=(4,), precisions=("fp32",)
-    )
+    export_vocoder(module, tmp_path, target="onnx", token_lengths=(4,), precisions=("fp32",))
     monkeypatch.setattr(ort, "get_available_providers", lambda: ["CPUExecutionProvider"])
     results = check_vocoder(module, tmp_path, target="onnx")
     assert results

@@ -164,3 +164,72 @@ async def test_synthesize_cancellation_sends_cancel_message(cancel_server) -> No
     await asyncio.wait_for(cancelled.wait(), timeout=2.0)
     cancels = [message for message in received if message.get("type") == "cancel"]
     assert len(cancels) == 1
+
+
+@pytest.fixture
+async def sentence_server() -> AsyncIterator[tuple[str, list[dict[str, object]], list[int]]]:
+    received: list[dict[str, object]] = []
+    connections: list[int] = []
+
+    async def handler(websocket: websockets.ServerConnection) -> None:
+        connections.append(len(connections) + 1)
+        try:
+            async for raw in websocket:
+                message = json.loads(raw)
+                received.append(message)
+                await websocket.send(
+                    json.dumps(
+                        {
+                            "type": "start",
+                            "request_id": message["request_id"],
+                            "sample_rate": 24000,
+                            "encoding": "pcm_s16le",
+                            "channels": 1,
+                        }
+                    )
+                )
+                await websocket.send(b"\x00\x00" * 2400)
+                await websocket.send(
+                    json.dumps(
+                        {
+                            "type": "end",
+                            "request_id": message["request_id"],
+                            "audio_s": 0.1,
+                            "ttfa_ms": 1,
+                            "rtf": 0.01,
+                            "watermarked": False,
+                        }
+                    )
+                )
+        except websockets.ConnectionClosed:
+            pass
+
+    async with websockets.serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        yield f"ws://127.0.0.1:{port}", received, connections
+
+
+async def test_stream_sends_each_sentence_before_end_input_on_one_connection(
+    sentence_server,
+) -> None:
+    url, received, connections = sentence_server
+    service = TTS(url=url)
+    first_sentence = "First sentence here, how are you?"
+    second_sentence = "Second sentence follows."
+
+    async with service.stream(conn_options=no_retry_options()) as stream:
+        stream.push_text(first_sentence + " ")
+        first = await asyncio.wait_for(stream.__anext__(), timeout=5.0)
+        assert first.frame.sample_rate == 24000
+        assert [message["text"] for message in received] == [first_sentence]
+
+        stream.push_text(second_sentence)
+        stream.end_input()
+        events = [first]
+        async for event in stream:
+            events.append(event)
+
+    assert len(connections) == 1
+    assert [message["text"] for message in received] == [first_sentence, second_sentence]
+    assert sum(event.frame.samples_per_channel for event in events) == 2 * 2400
+    assert events[-1].is_final is True

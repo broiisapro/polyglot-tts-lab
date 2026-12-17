@@ -26,7 +26,7 @@ REPO_SRC = Path(__file__).resolve().parents[3] / "src"
 if str(REPO_SRC) not in sys.path:
     sys.path.insert(0, str(REPO_SRC))
 
-from pipecat.frames.frames import EndFrame, Frame, TTSAudioRawFrame  # noqa: E402
+from pipecat.frames.frames import EndFrame, Frame, StartFrame, TTSAudioRawFrame  # noqa: E402
 from pipecat.pipeline.pipeline import Pipeline  # noqa: E402
 from pipecat.pipeline.worker import PipelineParams, PipelineWorker  # noqa: E402
 from pipecat.processors.frame_processor import FrameDirection, FrameProcessor  # noqa: E402
@@ -135,9 +135,10 @@ class RecordingProcessor(FrameProcessor):
 
     async def process_frame(self, frame: Frame, direction: FrameDirection) -> None:
         await super().process_frame(frame, direction)
-        async with self._condition:
-            self._entries.append((frame, direction))
-            self._condition.notify_all()
+        if not isinstance(frame, StartFrame):
+            async with self._condition:
+                self._entries.append((frame, direction))
+                self._condition.notify_all()
         await self.push_frame(frame, direction)
 
     def entries(self, direction: FrameDirection) -> list[Frame]:

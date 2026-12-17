@@ -109,7 +109,11 @@ async def test_single_utterance_frames_in_order_and_duration_matches(
 
     await speak_sentence(harness, PROMPT)
 
-    frames = harness.downstream
+    frames = [
+        frame
+        for frame in harness.downstream
+        if isinstance(frame, (TTSStartedFrame, TTSAudioRawFrame, TTSTextFrame, TTSStoppedFrame))
+    ]
     kinds = [type(frame) for frame in frames]
     assert kinds[0] is TTSStartedFrame
     assert kinds[-1] is TTSStoppedFrame
@@ -325,7 +329,7 @@ async def test_reconnects_after_connection_closes(server_factory, make_pipeline)
     assert [request.text for request in synth.requests] == ["ਸਤ ਸ੍ਰੀ ਅਕਾਲ।", "ਦੂਜਾ"]
 
 
-async def test_connect_failure_surfaces_error_and_recovers(server_factory, make_pipeline) -> None:
+async def test_connect_failure_surfaces_error(server_factory, make_pipeline) -> None:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]

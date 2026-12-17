@@ -140,13 +140,14 @@ uv run --project integrations/pipecat pytest integrations/pipecat -q
 
 ### Loading adapters from the Hugging Face Hub
 
-`ptl publish-adapters` uploads the trained adapters and tokenizer assets to `<hf-user>/polyglot-tts-lab-adapters` with the layout `<lang>/` (`meta.json`, `text_rows.safetensors`, `lora/…`), `tokenizer/…` and a generated `README.md` model card. `ptl serve` accepts that Hub path directly through `--adapter` (append `@<revision>` to the language path to pin a snapshot); `ChatterboxSynth.from_config(adapter_dir="hf://…")` does the same in Python:
+`ptl publish-adapters` uploads the trained adapters and tokenizer assets to `<hf-user>/polyglot-tts-lab-adapters` with the layout `<lang>/` (`meta.json`, `text_rows.safetensors`, `lora/…`), `tokenizer/…` and a generated `README.md` model card. `ptl eval` and `ptl serve` accept that Hub path directly through `--adapter` (append `@<revision>` to the language path to pin a snapshot); `ChatterboxSynth.from_config(adapter_dir="hf://…")` does the same in Python:
 
 ```bash
+uv run ptl eval --lang pa --adapter hf://<hf-user>/polyglot-tts-lab-adapters/pa --out /tmp/pa.json
 uv run ptl serve --adapter hf://<hf-user>/polyglot-tts-lab-adapters/pa --port 8000
 ```
 
-`ptl say` is a client for an already-running server and has no `--adapter` option: adapters are selected server-side, so pass `--adapter` to `ptl serve` before starting the client.
+`ptl say` works in two modes: without `--adapter` it is a client for an already-running server (adapters are selected server-side via `ptl serve --adapter`); with `ptl say --adapter <dir|hf://…>` it starts a one-shot local server using that adapter, synthesises the sentence and shuts the server down.
 
 ## Why no voice cloning
 

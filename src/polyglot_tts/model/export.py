@@ -1,12 +1,17 @@
-"""Exportable vocoder boundary, Core ML export and spectral check.
+"""Exportable vocoder boundary, Core ML/ONNX export and spectral check.
 
 The S3Gen vocoder is exported as one model per ``(precision, token length)``
-under ``<out>/<target>/<precision>/tokens-<len>.mlpackage`` with a
-``<out>/<target>/manifest.json`` describing each model's input names, dtypes,
-shapes and kinds. Token lengths correspond to the streaming chunk sizes (25
-tokens for the first chunk and 75 for later chunks with 25 tokens of left
-context); a request whose token length is not in the manifest falls back to the
-torch path in serving.
+under ``<out>/<target>/<precision>/tokens-<len>.mlpackage`` (Core ML) or
+``.onnx`` (ONNX), with a ``<out>/<target>/manifest.json`` describing each
+model's input names, dtypes, shapes and kinds. Token lengths correspond to the
+streaming chunk sizes (25 tokens for the first chunk and 75 for later chunks
+with 25 tokens of left context); a request whose token length is not in the
+manifest falls back to the torch path in serving.
+
+ONNX models use opset 17: it is supported by onnxruntime 1.32 and the Core ML
+execution provider, has stable LayerNormalization/Gelu/Resize operators, and
+avoids newer opset features with partial provider coverage. Exports are probed
+through onnxruntime with the Core ML execution provider and a CPU fallback.
 
 Spectral distance is the relative magnitude-spectrogram error in dB:
 ``20 * log10(|| |STFT(ref)| - |STFT(approx)| || / || |STFT(ref)| ||)``. It is
@@ -17,6 +22,7 @@ from __future__ import annotations
 
 import importlib
 import json
+import logging
 import math
 import shutil
 import warnings
@@ -33,12 +39,15 @@ import torch.nn.functional as F
 DEFAULT_TOKEN_LENGTHS = (25, 75)
 PRECISIONS = ("fp32", "fp16")
 TARGETS = ("coreml", "onnx")
+ONNX_OPSET = 17
 SPECTRAL_DISTANCE_THRESHOLD_DB = -40.0
 EXPORT_SEED = 1337
 CHECK_SEED = 2026
 MANIFEST_NAME = "manifest.json"
 FORMAT_VERSION = 1
 TINY_VOCODER_VOCAB = 64
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -142,6 +151,7 @@ class CheckResult:
     spectral_distance_db: float
     threshold_db: float
     passed: bool
+    provider: str | None = None
 
 
 def generate_inputs(
@@ -157,7 +167,7 @@ def generate_inputs(
                 TINY_VOCODER_VOCAB,
                 spec.shape,
                 generator=generator,
-                dtype=torch.long,
+                dtype=torch.int32,
             )
         elif spec.kind == "normal":
             inputs[spec.name] = torch.randn(spec.shape, generator=generator, dtype=torch.float32)
@@ -245,9 +255,20 @@ def _import_coremltools() -> Any:
     return module
 
 
+def _import_onnxruntime() -> Any:
+    try:
+        module = importlib.import_module("onnxruntime")
+    except ImportError as exc:
+        raise RuntimeError(
+            "onnxruntime is not installed; install the export extra with "
+            "`uv sync --frozen --extra export`"
+        ) from exc
+    return module
+
+
 @contextmanager
 def _trace_compat() -> Iterator[None]:
-    """Make torch tracing avoid aliases the Core ML frontend lacks."""
+    """Make torch tracing avoid aliases the export frontends lack."""
     original_view_as = torch.Tensor.view_as
 
     def view_as(self: torch.Tensor, other: torch.Tensor) -> torch.Tensor:
@@ -267,8 +288,6 @@ def _validate_options(
 ) -> tuple[tuple[int, ...], tuple[str, ...]]:
     if target not in TARGETS:
         raise ValueError(f"unknown export target {target!r}; choose coreml or onnx")
-    if target == "onnx":
-        raise ValueError("onnx export is not built yet")
     lengths = tuple(sorted({int(length) for length in token_lengths}))
     if not lengths or any(length < 1 for length in lengths):
         raise ValueError("token lengths must be positive integers")
@@ -276,6 +295,46 @@ def _validate_options(
     if not cleaned or any(precision not in PRECISIONS for precision in cleaned):
         raise ValueError(f"precisions must be chosen from {PRECISIONS!r}")
     return lengths, cleaned
+
+
+def _export_onnx_model(
+    module: ExportableVocoder,
+    specs: Sequence[InputSpec],
+    arguments: tuple[torch.Tensor, ...],
+    model_path: Path,
+) -> None:
+    model_path.parent.mkdir(parents=True, exist_ok=True)
+    if model_path.is_dir():
+        shutil.rmtree(model_path)
+    elif model_path.exists():
+        model_path.unlink()
+    with _trace_compat():
+        torch.onnx.export(
+            module,
+            arguments,
+            str(model_path),
+            opset_version=ONNX_OPSET,
+            input_names=[spec.name for spec in specs],
+            output_names=["waveform"],
+            dynamo=False,
+        )
+
+
+def _convert_onnx_to_fp16(source: Path, destination: Path) -> None:
+    try:
+        import onnx
+        from onnxruntime.transformers.float16 import (  # type: ignore[import-untyped]
+            convert_float_to_float16,
+        )
+    except ImportError as exc:
+        raise RuntimeError(
+            "ONNX fp16 conversion requires onnxruntime; install the export extra with "
+            "`uv sync --frozen --extra export`"
+        ) from exc
+    model = onnx.load(str(source))
+    converted = convert_float_to_float16(model, keep_io_types=True)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    onnx.save(converted, str(destination))
 
 
 def export_vocoder(
@@ -288,11 +347,14 @@ def export_vocoder(
 ) -> ExportManifest:
     """Export ``module`` to ``out_dir/<target>`` for each shape and precision."""
     lengths, precision_list = _validate_options(target, token_lengths, precisions)
-    ct = _import_coremltools()
-
     root = Path(out_dir) / target
     root.mkdir(parents=True, exist_ok=True)
     module = module.eval()
+    ct: Any = None
+    if target == "coreml":
+        ct = _import_coremltools()
+    else:
+        _import_onnxruntime()
     entries: list[dict[str, Any]] = []
     for token_length in lengths:
         specs = module.input_specs(token_length)
@@ -301,6 +363,37 @@ def export_vocoder(
         with torch.no_grad():
             reference = module(*arguments)
         output_shape = [int(dim) for dim in reference.shape]
+        if target == "onnx":
+            exported_fp32: Path | None = None
+            for precision in precision_list:
+                relative = Path(precision) / f"tokens-{token_length}.onnx"
+                model_path = root / relative
+                if precision == "fp32":
+                    _export_onnx_model(module, specs, arguments, model_path)
+                    exported_fp32 = model_path
+                else:
+                    temporary: Path | None = None
+                    if exported_fp32 is not None and exported_fp32.exists():
+                        source = exported_fp32
+                    else:
+                        temporary = root / f".tokens-{token_length}-fp32tmp.onnx"
+                        _export_onnx_model(module, specs, arguments, temporary)
+                        source = temporary
+                    try:
+                        _convert_onnx_to_fp16(source, model_path)
+                    finally:
+                        if temporary is not None:
+                            temporary.unlink(missing_ok=True)
+                entries.append(
+                    {
+                        "precision": precision,
+                        "token_length": token_length,
+                        "path": relative.as_posix(),
+                        "inputs": [spec.to_dict() for spec in specs],
+                        "output_shape": output_shape,
+                    }
+                )
+            continue
         for precision in precision_list:
             relative = Path(precision) / f"tokens-{token_length}.mlpackage"
             model_path = root / relative
@@ -359,6 +452,49 @@ def export_vocoder(
     )
 
 
+def _feed_arrays(
+    specs: Sequence[InputSpec], inputs: dict[str, torch.Tensor]
+) -> dict[str, np.ndarray[Any, Any]]:
+    feed: dict[str, np.ndarray[Any, Any]] = {}
+    for spec in specs:
+        array = inputs[spec.name].cpu().numpy()
+        if spec.dtype == "int32":
+            feed[spec.name] = array.astype(np.int32)
+        else:
+            feed[spec.name] = array.astype(np.float32)
+    return feed
+
+
+def _onnx_session(ort: Any, model_path: Path) -> tuple[Any, str]:
+    """Create an onnxruntime session, preferring Core ML with CPU fallback."""
+    options = ort.SessionOptions()
+    options.log_severity_level = 3
+    available = set(ort.get_available_providers())
+    if "CoreMLExecutionProvider" in available:
+        try:
+            session = ort.InferenceSession(
+                str(model_path),
+                sess_options=options,
+                providers=[
+                    ("CoreMLExecutionProvider", {"MLComputeUnits": "CPUOnly"}),
+                    "CPUExecutionProvider",
+                ],
+            )
+            return session, "CoreMLExecutionProvider"
+        except Exception as exc:  # noqa: BLE001 - Core ML can fail to compile a partition
+            logger.warning(
+                "CoreML execution provider failed for %s (%s); falling back to CPU",
+                model_path,
+                exc,
+            )
+    session = ort.InferenceSession(
+        str(model_path),
+        sess_options=options,
+        providers=["CPUExecutionProvider"],
+    )
+    return session, "CPUExecutionProvider"
+
+
 def check_vocoder(
     module: ExportableVocoder,
     out_dir: str | Path,
@@ -368,9 +504,10 @@ def check_vocoder(
     precisions: Sequence[str] | None = None,
 ) -> list[CheckResult]:
     """Compare PyTorch and exported outputs on identical inputs."""
-    if target != "coreml":
-        raise ValueError(f"checking is not built yet for {target!r}")
-    ct = _import_coremltools()
+    if target not in TARGETS:
+        raise ValueError(f"unknown export target {target!r}; choose coreml or onnx")
+    ct: Any = _import_coremltools() if target == "coreml" else None
+    ort: Any = _import_onnxruntime() if target == "onnx" else None
     manifest = load_manifest(out_dir, target)
     root = Path(out_dir) / target
     module = module.eval()
@@ -394,16 +531,16 @@ def check_vocoder(
         model_path = root / str(entry["path"])
         if not model_path.exists():
             raise FileNotFoundError(f"exported model is missing: {model_path}")
-        model = ct.models.MLModel(str(model_path), compute_units=ct.ComputeUnit.CPU_ONLY)
-        feed: dict[str, np.ndarray[Any, Any]] = {}
-        for spec in specs:
-            array = inputs[spec.name].cpu().numpy()
-            if spec.dtype == "int32":
-                feed[spec.name] = array.astype(np.int32)
-            else:
-                feed[spec.name] = array.astype(np.float32)
-        prediction = model.predict(feed)
-        output = np.asarray(prediction["waveform"], dtype=np.float32)
+        feed = _feed_arrays(specs, inputs)
+        if target == "coreml":
+            model = ct.models.MLModel(str(model_path), compute_units=ct.ComputeUnit.CPU_ONLY)
+            prediction = model.predict(feed)
+            output = np.asarray(prediction["waveform"], dtype=np.float32)
+            provider: str | None = None
+        else:
+            session, provider = _onnx_session(ort, model_path)
+            outputs = session.run(["waveform"], feed)
+            output = np.asarray(outputs[0], dtype=np.float32)
         distance = spectral_distance_db(reference, output)
         results.append(
             CheckResult(
@@ -412,6 +549,7 @@ def check_vocoder(
                 spectral_distance_db=distance,
                 threshold_db=SPECTRAL_DISTANCE_THRESHOLD_DB,
                 passed=distance <= SPECTRAL_DISTANCE_THRESHOLD_DB,
+                provider=provider,
             )
         )
     return results

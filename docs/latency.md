@@ -154,3 +154,32 @@ threshold is `<= -40 dB` (FR-2.6). The CLI prints one line per model and
 
 Artifact sizes, hashes and the real-weight Core ML vs MPS `ptl bench`
 comparison are recorded by the real-weight benchmark work in `results/bench/`.
+
+### ONNX export and the Core ML execution provider
+
+`ptl model export --target onnx --out artifacts/export/` exports the same
+vocoder adapter boundary to `artifacts/export/onnx/<precision>/tokens-<N>.onnx`
+with the same `manifest.json` layout. Opset 17 is used: it is supported by
+onnxruntime 1.32 and its Core ML execution provider, includes stable
+LayerNormalization/Gelu/Resize operators, and avoids newer opset features that
+the Core ML provider does not fully cover. The fp32 graph is exported with the
+PyTorch ONNX exporter; the fp16 variant is converted from the fp32 graph with
+`onnxruntime.transformers.float16.convert_float_to_float16(..., keep_io_types=True)`
+so the model inputs/outputs stay fp32 while compute and weights run in fp16.
+
+`ptl model export --target onnx --check` compares PyTorch with onnxruntime on
+identical inputs. The runtime prefers `CoreMLExecutionProvider` with
+`CPUExecutionProvider` as fallback; each `CheckResult` records the provider
+that ran (`provider`) and the check prints the same spectral lines. On the tiny
+vocoder the check passes through the Core ML provider in fp32 and fp16. On the
+tiny S3Gen-shaped vocoder the fp32 Core ML execution provider fails to compile
+its partition with
+
+```
+[ONNXRuntimeError] : 1 : FAIL : Error compiling model: compiler error: Espresso exception: "Invalid argument": generic_general_slice: Invalid values 8 in begin_ids for input_shape 1
+```
+
+so the check falls back to `CPUExecutionProvider` (the fp16 graph compiles and
+runs on the Core ML provider); both fp32 (~-132 dB) and fp16 (~-64.5 dB) pass
+the -40 dB threshold on CPU fallback. The ONNX runtime path therefore treats
+Core ML EP as best-effort acceleration and CPU as the correctness fallback.

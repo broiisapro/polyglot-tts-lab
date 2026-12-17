@@ -54,6 +54,7 @@ def start_server(
     engine_name: str = "fake",
     vocoder: str = "torch",
     batching: int = 1,
+    ws_idle_timeout_s: float | None = None,
 ) -> LiveServer:
     """Start uvicorn on an ephemeral port and wait until it is accepting."""
     if synthesizer is not None:
@@ -64,14 +65,25 @@ def start_server(
         synth = FakeSynthesizer()
     engine = Engine(synth, queue_depth=queue_depth, batching=batching)
     ready_events: list[str] = []
-    application = create_app(
-        engine,
-        device="cpu",
-        engine_name=engine_name,
-        on_ready=lambda: ready_events.append(engine_name),
-        vocoder=vocoder,
-        batching=batching,
-    )
+    if ws_idle_timeout_s is None:
+        application = create_app(
+            engine,
+            device="cpu",
+            engine_name=engine_name,
+            on_ready=lambda: ready_events.append(engine_name),
+            vocoder=vocoder,
+            batching=batching,
+        )
+    else:
+        application = create_app(
+            engine,
+            device="cpu",
+            engine_name=engine_name,
+            on_ready=lambda: ready_events.append(engine_name),
+            vocoder=vocoder,
+            batching=batching,
+            ws_idle_timeout_s=ws_idle_timeout_s,
+        )
     config = uvicorn.Config(
         application,
         host="127.0.0.1",

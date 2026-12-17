@@ -23,6 +23,8 @@ from polyglot_tts.schemas import EvalItem, ManifestRow
 DEFAULT_MANIFEST_DIR = Path("data") / "processed"
 DEFAULT_EVAL_DIR = Path("data") / "eval" / "fleurs100"
 DEFAULT_TOKENIZER_PATH = Path("assets") / "tokenizer" / "mtl_extended.json"
+DEFAULT_FLEURS_SOURCE_LANGS = frozenset({"pa", "ta", "bn", "ur", "fa", "vi"})
+DEFAULT_LANGUAGES_DIR = Path("configs") / "languages"
 
 
 @dataclass(frozen=True)
@@ -121,3 +123,106 @@ def collect_stats(
             )
         )
     return stats
+
+
+@dataclass(frozen=True)
+class AvailableHours:
+    """Maximum training hours available for one language."""
+
+    lang: str
+    available_hours: float
+    source: str
+
+    def format(self) -> str:
+        return f"{self.lang} available_hours={self.available_hours:.4f} source={self.source}"
+
+
+def _fleurs_source_langs(languages_dir: Path = DEFAULT_LANGUAGES_DIR) -> set[str]:
+    from polyglot_tts.config import load_language_configs
+
+    try:
+        configs = load_language_configs(languages_dir)
+    except (OSError, ValueError):
+        return set(DEFAULT_FLEURS_SOURCE_LANGS)
+    return {code for code, config in configs.items() if config.train_source == "fleurs"}
+
+
+def _scan_fleurs_available_hours(parquet: str | Path, code: str, eval_dir: Path) -> float | None:
+    from polyglot_tts.data.build import (
+        FLEURS_TRAIN_MAX_DURATION_S,
+        FLEURS_TRAIN_MIN_DURATION_S,
+        read_eval_text_norms,
+    )
+    from polyglot_tts.data.fleurs import iter_fleurs_clips
+    from polyglot_tts.text.normalize import normalize_for_eval
+
+    eval_path = eval_dir / f"{code}.jsonl"
+    eval_norms = read_eval_text_norms(eval_path) if eval_path.is_file() else set()
+    total_s = 0.0
+    try:
+        for clip in iter_fleurs_clips(parquet):
+            if not FLEURS_TRAIN_MIN_DURATION_S <= clip.duration_s <= FLEURS_TRAIN_MAX_DURATION_S:
+                continue
+            if not clip.text.strip():
+                continue
+            if normalize_for_eval(clip.text, code) in eval_norms:
+                continue
+            total_s += clip.duration_s
+    except (OSError, ValueError):
+        return None
+    return total_s / 3600.0
+
+
+def collect_available_hours(
+    manifest_dir: str | Path = DEFAULT_MANIFEST_DIR,
+    *,
+    fleurs_train_parquets: dict[str, str | Path] | None = None,
+    eval_dir: str | Path = DEFAULT_EVAL_DIR,
+) -> list[AvailableHours]:
+    """Maximum available training hours per language.
+
+    A sidecar `available_hours.json` written by the FLEURS manifest build wins;
+    otherwise a FLEURS-source language is scanned from an injected or cached
+    train parquet when one is available, and every language falls back to the
+    total hours of its built manifests (`source=manifests`).
+    """
+    manifest_dir = Path(manifest_dir)
+    eval_dir = Path(eval_dir)
+    if not manifest_dir.is_dir():
+        return []
+    fleurs_langs = _fleurs_source_langs()
+    parquets = fleurs_train_parquets or {}
+    rows: list[AvailableHours] = []
+    for lang_dir in sorted(path for path in manifest_dir.iterdir() if path.is_dir()):
+        manifest_paths = [lang_dir / f"{split}.jsonl" for split in ("train", "val")]
+        manifest_paths = [path for path in manifest_paths if path.is_file()]
+        if not manifest_paths:
+            continue
+        sidecar = lang_dir / "available_hours.json"
+        if sidecar.is_file():
+            try:
+                payload = json.loads(sidecar.read_text(encoding="utf-8"))
+                rows.append(
+                    AvailableHours(
+                        lang=lang_dir.name,
+                        available_hours=float(payload["available_hours"]),
+                        source=str(payload.get("source", "fleurs-train")),
+                    )
+                )
+                continue
+            except (KeyError, TypeError, ValueError):
+                pass
+        manifest_rows: list[ManifestRow] = []
+        for path in manifest_paths:
+            manifest_rows.extend(ManifestRow.model_validate(row) for row in _read_rows(path))
+        manifest_hours = sum(row.duration_s for row in manifest_rows) / 3600.0
+        code = lang_dir.name
+        if code in fleurs_langs:
+            parquet = parquets.get(code)
+            if parquet is not None and Path(parquet).is_file():
+                scanned = _scan_fleurs_available_hours(parquet, code, eval_dir)
+                if scanned is not None:
+                    rows.append(AvailableHours(code, scanned, "fleurs-train"))
+                    continue
+        rows.append(AvailableHours(code, manifest_hours, "manifests"))
+    return rows

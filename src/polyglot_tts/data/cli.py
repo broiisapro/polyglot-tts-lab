@@ -23,7 +23,7 @@ from polyglot_tts.data.fleurs import (
     fetch_fleurs_subset,
 )
 from polyglot_tts.data.leakage import check_sources, load_fixture_sources, load_sources
-from polyglot_tts.data.stats import collect_stats
+from polyglot_tts.data.stats import collect_available_hours, collect_stats
 from polyglot_tts.types import Audio
 
 LANGUAGE_CONFIG_DIR = Path("configs/languages")
@@ -123,18 +123,29 @@ def prep_cv(
     ),
     seed: int = typer.Option(1337, "--seed", help="Seed of the candidate shuffle and val split."),
     device: str = typer.Option("cpu", "--device", help="UTMOS device: cpu or mps."),
+    train_hours: float | None = typer.Option(
+        None,
+        "--train-hours",
+        help="Nested training budget in hours (e.g. 3, 10, 20 for the scaling curve).",
+    ),
 ) -> None:
     """Filter and prepare a Common Voice archive for one language (FR-1.2)."""
-    result = prepare_cv(
-        _language_config(lang),
-        archive,
-        out_dir=out_dir,
-        utmos=_utmos_scorer(device),
-        seed=seed,
-    )
+    try:
+        result = prepare_cv(
+            _language_config(lang),
+            archive,
+            out_dir=out_dir,
+            utmos=_utmos_scorer(device),
+            seed=seed,
+            train_hours=train_hours,
+        )
+    except ValueError as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(code=2) from error
+    budget = f" budget={train_hours:g}" if train_hours is not None else ""
     typer.echo(
         f"CV {lang}: train={len(result.train_rows)} val={len(result.val_rows)} "
-        f"hours={result.train_hours:.2f} speakers={result.speakers}"
+        f"hours={result.train_hours:.2f} speakers={result.speakers}{budget}"
     )
     rejected = " ".join(f"{reason}={count}" for reason, count in result.rejected.items())
     typer.echo(
@@ -156,6 +167,11 @@ def build(
     keep_raw: bool = typer.Option(
         False, "--keep-raw", help="Keep the downloaded Parquet file after building."
     ),
+    train_hours: float | None = typer.Option(
+        None,
+        "--train-hours",
+        help="Training budget in hours, capped at the available FLEURS train hours.",
+    ),
 ) -> None:
     """Build the train and val manifests for one language (FR-1.3)."""
     config = _language_config(lang)
@@ -163,13 +179,21 @@ def build(
         raise typer.BadParameter(
             f"{lang} trains from Common Voice; run `ptl data prep-cv --lang {lang} --archive ...`"
         )
-    result = build_fleurs_manifests(
-        config, out_dir=out_dir, eval_jsonl=eval_jsonl, keep_raw=keep_raw
-    )
+    try:
+        result = build_fleurs_manifests(
+            config,
+            out_dir=out_dir,
+            eval_jsonl=eval_jsonl,
+            keep_raw=keep_raw,
+            train_hours=train_hours,
+        )
+    except ValueError as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(code=2) from error
     rejected = " ".join(f"{reason}={count}" for reason, count in result.rejected.items())
     typer.echo(
         f"FLEURS train {lang}: train={len(result.train_rows)} val={len(result.val_rows)} "
-        f"hours={result.train_hours:.2f}"
+        f"hours={result.train_hours:.2f} available_hours={result.available_hours:.4f}"
     )
     typer.echo(f"excluded: {rejected or 'none'}")
 
@@ -189,8 +213,22 @@ def leakage_check(
 
 
 @app.command("stats")
-def stats() -> None:
+def stats(
+    available: bool = typer.Option(
+        False,
+        "--available",
+        help="Report the maximum available training hours per language instead.",
+    ),
+) -> None:
     """Print per-language hours, clips, speakers and character inventory (FR-1.6)."""
+    if available:
+        available_rows = collect_available_hours()
+        if not available_rows:
+            typer.echo("no manifests under data/processed")
+            return
+        for available_row in available_rows:
+            typer.echo(available_row.format())
+        return
     rows = collect_stats()
     if not rows:
         typer.echo("no manifests under data/processed")

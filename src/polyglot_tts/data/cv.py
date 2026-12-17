@@ -32,7 +32,7 @@ from math import ceil, floor
 from pathlib import Path
 
 from polyglot_tts.audio import load_audio
-from polyglot_tts.config import LanguageConfig
+from polyglot_tts.config import CvFilters, LanguageConfig
 from polyglot_tts.data.filters import (
     UTMOS,
     cv_rejection_reasons,
@@ -311,6 +311,174 @@ def top_up_train(
     return train + added
 
 
+def _nested_clip_sequence(
+    clips_by_speaker: dict[str, list[CvClip]], speakers: list[str]
+) -> list[tuple[CvClip, int]]:
+    """Round-robin clips by speaker: round 0 is every speaker's first clip.
+
+    The sequence depends only on the fixed speaker order and each speaker's
+    clip order, never on the requested hours or the per-speaker cap. Taking a
+    prefix of this sequence keeps subsets at different budgets nested.
+    """
+    max_rounds = max((len(clips) for clips in clips_by_speaker.values()), default=0)
+    sequence: list[tuple[CvClip, int]] = []
+    for round_index in range(max_rounds):
+        for speaker in speakers:
+            clips = clips_by_speaker[speaker]
+            if round_index < len(clips):
+                sequence.append((clips[round_index], round_index))
+    return sequence
+
+
+def _choose_val_speakers(
+    clips_by_speaker: dict[str, list[CvClip]],
+    speakers: list[str],
+    *,
+    target_clips: int,
+) -> set[str]:
+    """Whole-speaker val split independent of the training budget."""
+    val_speakers: set[str] = set()
+    count = 0
+    remaining = sum(len(clips) for clips in clips_by_speaker.values())
+    for speaker in speakers:
+        clips = clips_by_speaker[speaker]
+        if count >= target_clips or remaining - len(clips) < 1:
+            break
+        val_speakers.add(speaker)
+        count += len(clips)
+        remaining -= len(clips)
+    return val_speakers
+
+
+def _prepare_cv_nested(
+    *,
+    lang_config: LanguageConfig,
+    filters: CvFilters,
+    root: Path,
+    out_dir: Path,
+    speaker_id_of: Callable[[CvClip], str],
+    utmos: Callable[[Audio], float],
+    seed: int,
+    hours: float,
+    candidates: list[CvClip],
+    rejected: Counter[str],
+) -> CvResult:
+    """Nested-budget selection for the scaling curve (E8).
+
+    Val speakers are chosen once from all cheap-filtered candidates with the
+    same seeded whole-speaker rule regardless of `hours`, and their clips are
+    scored first so the val set is identical for every budget. The main
+    candidates are scored in a fixed round-robin sequence (round 0 is every
+    speaker's first clip, round 1 their second, ...), which extends as a prefix
+    when more clips pass the UTMOS bound; the per-speaker cap
+    `max(1, floor(max_speaker_share x clips_needed))` limits which rounds may be
+    selected, and the selected clips are a duration prefix of that sequence.
+    Because the cap grows with `hours` and the sequence never reorders, every
+    smaller budget's train set is a subset of every larger budget's train set.
+    """
+    by_speaker: dict[str, list[CvClip]] = {}
+    for clip in candidates:
+        by_speaker.setdefault(speaker_id_of(clip), []).append(clip)
+    speakers = list(by_speaker)
+    random.Random(seed).shuffle(speakers)
+    speakers.sort(key=lambda speaker: len(by_speaker[speaker]))
+    durations = {clip.path: (clip.duration_ms or 0) / 1000.0 for clip in candidates}
+    mean_duration = sum(durations.values()) / len(candidates)
+    val_target = max(20, round(0.02 * len(candidates)))
+    val_speakers = _choose_val_speakers(by_speaker, speakers, target_clips=val_target)
+    val_clips = [
+        clip for speaker in speakers if speaker in val_speakers for clip in by_speaker[speaker]
+    ]
+
+    scored = 0
+    utmos_rejected = 0
+    val_passed: list[tuple[CvClip, float]] = []
+    for clip in val_clips:
+        audio = load_audio(root / "clips" / clip.path, target_sr=CV_FILTER_TARGET_SR)
+        scored += 1
+        if utmos(audio) < filters.min_utmos:
+            utmos_rejected += 1
+            rejected[UTMOS] += 1
+            continue
+        val_passed.append((clip, audio.duration_s))
+
+    main_by_speaker = {
+        speaker: clips for speaker, clips in by_speaker.items() if speaker not in val_speakers
+    }
+    main_speakers = [speaker for speaker in speakers if speaker in main_by_speaker]
+    sequence = _nested_clip_sequence(main_by_speaker, main_speakers)
+    score_until_s = UTMOS_SCORING_HEADROOM * hours * 3600.0
+    passed_s = 0.0
+    passed: list[tuple[CvClip, float, int]] = []
+    main_scored = 0
+    for clip, round_index in sequence:
+        if passed_s >= score_until_s:
+            break
+        audio = load_audio(root / "clips" / clip.path, target_sr=CV_FILTER_TARGET_SR)
+        main_scored += 1
+        scored += 1
+        if utmos(audio) < filters.min_utmos:
+            utmos_rejected += 1
+            rejected[UTMOS] += 1
+            continue
+        passed.append((clip, audio.duration_s, round_index))
+        passed_s += audio.duration_s
+
+    target_seconds = hours * 3600.0
+    n_target = max(1, ceil(target_seconds / mean_duration))
+    cap = max(1, floor(filters.max_speaker_share * n_target))
+    selected: list[tuple[CvClip, float]] = []
+    seconds = 0.0
+    over_cap = 0
+    for clip, duration, round_index in passed:
+        if seconds >= target_seconds:
+            break
+        if round_index >= cap:
+            over_cap += 1
+            continue
+        selected.append((clip, duration))
+        seconds += duration
+    if not selected:
+        raise ValueError(
+            f"{lang_config.code}: no train clips left after filtering and the "
+            "speaker-disjoint val split"
+        )
+
+    code = lang_config.code
+    train_rows = _write_split(
+        selected,
+        split="train",
+        lang_config=lang_config,
+        root=root,
+        out_dir=out_dir,
+        speaker_id_of=speaker_id_of,
+    )
+    val_rows = _write_split(
+        val_passed,
+        split="val",
+        lang_config=lang_config,
+        root=root,
+        out_dir=out_dir,
+        speaker_id_of=speaker_id_of,
+    )
+    write_manifest_rows(train_rows, out_dir / code / "train.jsonl")
+    write_manifest_rows(val_rows, out_dir / code / "val.jsonl")
+    return CvResult(
+        lang=code,
+        out_dir=out_dir,
+        train_rows=tuple(train_rows),
+        val_rows=tuple(val_rows),
+        train_hours=sum(row.duration_s for row in train_rows) / 3600.0,
+        val_hours=sum(row.duration_s for row in val_rows) / 3600.0,
+        speakers=len({row.speaker_id for row in train_rows}),
+        rejected=dict(sorted(rejected.items())),
+        over_cap=over_cap,
+        scored=scored,
+        utmos_rejected=utmos_rejected,
+        unscored=len(sequence) - main_scored,
+    )
+
+
 def prepare_cv(
     lang_config: LanguageConfig,
     archive: str | Path,
@@ -319,16 +487,19 @@ def prepare_cv(
     utmos: Callable[[Audio], float],
     seed: int = 1337,
     speaker_salt: str | None = None,
+    train_hours: float | None = None,
 ) -> CvResult:
     """Filter, select and write the Common Voice train/val manifests.
 
-    The cheap filters run first; the surviving candidates are shuffled with
-    `seed` and scored with `utmos` in that order until the passing clips cover
-    `UTMOS_SCORING_HEADROOM × train_hours` (or the candidates run out). Only the
-    passed clips enter the selection and per-speaker cap. The val split is
-    chosen by whole speakers, and train is topped back up to `train_hours` from
-    the unused passed clips when the split left it short.
+    Without `train_hours`, the original single-budget path runs (cheap filters,
+    seeded shuffle, bounded UTMOS scoring, greedy selection with the
+    per-speaker cap, whole-speaker val split and top-up to `lang_config.train_hours`).
+    With an explicit `train_hours`, the nested scaling path runs instead: val
+    is budget-independent and train sets at increasing hours are nested subsets
+    of each other (see `_prepare_cv_nested`).
     """
+    if train_hours is not None and train_hours <= 0.0:
+        raise ValueError(f"train_hours must be positive, got {train_hours}")
     root = find_archive_root(archive)
     clips = read_cv_clips(root, cv_locale=lang_config.cv_locale)
     filters = lang_config.filters
@@ -361,6 +532,21 @@ def prepare_cv(
 
     rng = random.Random(seed)
     rng.shuffle(candidates)
+    if train_hours is not None:
+        if not candidates:
+            raise ValueError(f"{lang_config.code}: no Common Voice clips passed the filters")
+        return _prepare_cv_nested(
+            lang_config=lang_config,
+            filters=filters,
+            root=root,
+            out_dir=Path(out_dir),
+            speaker_id_of=speaker_id_of,
+            utmos=utmos,
+            seed=seed,
+            hours=train_hours,
+            candidates=candidates,
+            rejected=rejected,
+        )
     score_until_s = UTMOS_SCORING_HEADROOM * lang_config.train_hours * 3600.0
     scored = 0
     utmos_rejected = 0

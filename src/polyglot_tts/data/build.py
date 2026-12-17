@@ -59,6 +59,7 @@ class FleursBuildResult:
     val_rows: tuple[ManifestRow, ...]
     train_hours: float
     val_hours: float
+    available_hours: float
     rejected: dict[str, int]
 
 
@@ -110,6 +111,8 @@ def build_fleurs_manifests(
         downloaded = Path(train_parquet)
 
     hours = lang_config.train_hours if train_hours is None else train_hours
+    if hours <= 0.0:
+        raise ValueError(f"train_hours must be positive, got {hours}")
     rejected: Counter[str] = Counter()
     candidates = []
     for clip in iter_fleurs_clips(train_parquet):
@@ -126,6 +129,7 @@ def build_fleurs_manifests(
     if not candidates:
         raise ValueError(f"{code}: no FLEURS train clips passed the filters")
 
+    available_hours = sum(clip.duration_s for clip in candidates) / 3600.0
     rng = random.Random(seed)
     rng.shuffle(candidates)
     target_seconds = hours * 3600.0
@@ -168,6 +172,15 @@ def build_fleurs_manifests(
     val_rows.sort(key=lambda row: row.utt_id)
     write_manifest_rows(train_rows, out_dir / code / "train.jsonl")
     write_manifest_rows(val_rows, out_dir / code / "val.jsonl")
+    (out_dir / code / "available_hours.json").write_text(
+        json.dumps(
+            {"lang": code, "available_hours": available_hours, "source": "fleurs-train"},
+            ensure_ascii=False,
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
     if not keep_raw and downloaded is not None:
         delete_cached_file(downloaded)
     return FleursBuildResult(
@@ -177,5 +190,6 @@ def build_fleurs_manifests(
         val_rows=tuple(val_rows),
         train_hours=sum(row.duration_s for row in train_rows) / 3600.0,
         val_hours=sum(row.duration_s for row in val_rows) / 3600.0,
+        available_hours=available_hours,
         rejected=dict(sorted(rejected.items())),
     )

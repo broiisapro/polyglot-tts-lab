@@ -106,6 +106,7 @@
     <div class="download">
       <button id="download" type="button" disabled>Download my ratings</button>
       <span id="download-hint" class="legend"> Score every clip to enable the download.</span>
+      <p id="download-error" class="error" hidden></p>
     </div>
   </section>
 
@@ -122,6 +123,7 @@
     const progress = document.getElementById("progress");
     const downloadButton = document.getElementById("download");
     const downloadHint = document.getElementById("download-hint");
+    const downloadError = document.getElementById("download-error");
 
     function showError(message) {
       setupError.textContent = message;
@@ -222,9 +224,12 @@
       try {
         payload = PtlRater.buildRatings(KIT, raterId, nativeReply, headphonesReply, scores);
       } catch (error) {
-        showError(String(error.message));
+        downloadError.textContent = String(error.message);
+        downloadError.hidden = false;
         return;
       }
+      downloadError.textContent = "";
+      downloadError.hidden = true;
       const blob = new Blob([JSON.stringify(payload, null, 2) + "\n"], {
         type: "application/json",
       });
@@ -235,7 +240,9 @@
       document.body.appendChild(link);
       link.click();
       link.remove();
-      URL.revokeObjectURL(url);
+      setTimeout(function () {
+        URL.revokeObjectURL(url);
+      }, 1000);
     }
 
     document.getElementById("start").addEventListener("click", startRating);

@@ -25,7 +25,7 @@ from pathlib import Path
 
 from jinja2 import Environment, FileSystemLoader, select_autoescape
 
-from polyglot_tts.audio import load_audio, save_mp3
+from polyglot_tts.audio import load_audio, resample, save_mp3
 from polyglot_tts.eval.runner import seed_for_utt
 from polyglot_tts.schemas import (
     EvalItem,
@@ -48,6 +48,7 @@ RATER_PAGE_DIR = Path(__file__).resolve().parent / "rater_page"
 RATER_TEMPLATE = "index.html.j2"
 RATER_SCRIPT = "rater.js"
 KIT_SEED = 1337
+KIT_SAMPLE_RATE = 24000
 RATER_SYSTEMS: tuple[System, ...] = ("gt", "base", "ft")
 
 
@@ -92,6 +93,8 @@ def _render_clip(
             seed=seed,
         )
         audio = synthesizer.synthesize(request).audio
+    if audio.sample_rate != KIT_SAMPLE_RATE:
+        audio = resample(audio, KIT_SAMPLE_RATE)
     save_mp3(audio, path, kbps=MP3_KBPS)
     return path
 

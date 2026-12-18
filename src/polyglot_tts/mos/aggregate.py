@@ -87,19 +87,31 @@ def resolve_kit(
     return _read_kit(directory / "kit.json"), _read_key(key_path)
 
 
-def load_ratings(ratings_dir: str | Path, *, kit_id: str, key: MosKey) -> list[_RaterFile]:
-    """Read and validate every rater file against the kit's key."""
+def load_ratings(ratings_dir: str | Path, *, kit: MosKit, key: MosKey) -> list[_RaterFile]:
+    """Read and validate every rater file against the kit and its key."""
     paths = sorted(Path(ratings_dir).glob(RATINGS_GLOB))
     if not paths:
         raise FileNotFoundError(f"no {RATINGS_GLOB} files under {ratings_dir}")
     loaded: list[_RaterFile] = []
+    seen_rater_ids: dict[str, Path] = {}
+    expected_items = set(key.root)
     for path in paths:
         try:
             ratings = MosRatings.model_validate_json(path.read_text(encoding="utf-8"))
         except (ValidationError, OSError) as error:
             raise ValueError(f"malformed ratings file {path}: {error}") from error
-        if ratings.kit_id != kit_id:
-            raise ValueError(f"{path} belongs to kit {ratings.kit_id!r}, not {kit_id!r}")
+        if ratings.kit_id != kit.kit_id:
+            raise ValueError(f"{path} belongs to kit {ratings.kit_id!r}, not {kit.kit_id!r}")
+        if ratings.lang != kit.lang:
+            raise ValueError(
+                f"{path}: ratings lang {ratings.lang!r} does not match kit lang {kit.lang!r}"
+            )
+        if ratings.rater_id in seen_rater_ids:
+            raise ValueError(
+                f"{path}: duplicate rater_id {ratings.rater_id!r} "
+                f"(also in {seen_rater_ids[ratings.rater_id].name})"
+            )
+        seen_rater_ids[ratings.rater_id] = path
         seen: set[str] = set()
         for rating in ratings.ratings:
             if rating.item_id not in key.root:
@@ -107,6 +119,9 @@ def load_ratings(ratings_dir: str | Path, *, kit_id: str, key: MosKey) -> list[_
             if rating.item_id in seen:
                 raise ValueError(f"{path}: duplicate item id {rating.item_id!r}")
             seen.add(rating.item_id)
+        missing = sorted(expected_items - seen)
+        if missing:
+            raise ValueError(f"{path}: missing item ids {', '.join(missing)}")
         loaded.append(_RaterFile(path=path, ratings=ratings))
     return loaded
 
@@ -176,7 +191,7 @@ def aggregate_kit(
 ) -> AggregateReport:
     """Resolve, aggregate and write one kit's `MosResult`."""
     kit, key = resolve_kit(kit_id, ratings_dir=ratings_dir, kits_dir=kits_dir)
-    raters = load_ratings(ratings_dir, kit_id=kit_id, key=key)
+    raters = load_ratings(ratings_dir, kit=kit, key=key)
     result, kept, excluded = aggregate_ratings(kit, key, raters)
     output = Path(out) / f"{result.lang}.json"
     output.parent.mkdir(parents=True, exist_ok=True)

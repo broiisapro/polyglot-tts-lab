@@ -356,12 +356,23 @@ class PolyglotTTSService(WebsocketTTSService):
         """Start the deadline for a cancelled request's acknowledgement."""
         if request.ack_task is not None and not request.ack_task.done():
             return
-        request.ack_task = asyncio.create_task(
-            self._cancel_ack_deadline(request), name="polyglot-cancel-ack-deadline"
-        )
+        coroutine = self._cancel_ack_deadline(request)
+        if self._task_manager is None:
+            request.ack_task = asyncio.create_task(coroutine, name="polyglot-cancel-ack-deadline")
+        else:
+            request.ack_task = self.create_task(coroutine, name="polyglot-cancel-ack-deadline")
+
+    async def _swap_transport(self) -> None:
+        """Replace the websocket and receive task without closing audio contexts."""
+        if self._receive_task is not None:
+            if not self._receive_task.done():
+                await self.cancel_task(self._receive_task)
+            self._receive_task = None
+        await self._disconnect_websocket()
+        await self._connect()
 
     async def _cancel_ack_deadline(self, request: _Request) -> None:
-        """Free the slot and reconnect if a cancelled request is never acknowledged."""
+        """Free the slot and swap the transport if a cancelled request is never acknowledged."""
         try:
             await asyncio.sleep(CANCEL_ACK_TIMEOUT_S)
         except asyncio.CancelledError:
@@ -374,8 +385,7 @@ class PolyglotTTSService(WebsocketTTSService):
         )
         request.ack_task = None
         try:
-            await self._disconnect()
-            await self._connect()
+            await self._swap_transport()
         except Exception as e:  # noqa: BLE001 - the next request retries the connection
             logger.warning(
                 f"{self}: reconnect after missing cancellation acknowledgement failed: {e}"
@@ -537,6 +547,25 @@ class PolyglotTTSService(WebsocketTTSService):
             yield ErrorFrame(error=f"{self}: TTS error: {e}")
 
     # -- Receive loop -------------------------------------------------------
+
+    async def _maybe_try_reconnect(
+        self,
+        error_message: str,
+        report_error: Any,
+        error: Exception | None = None,
+    ) -> bool:
+        """Stop on a graceful idle close; the next request reconnects on demand."""
+        if error is None and self._active_request is None and not self._disconnecting:
+            websocket = self._websocket
+            protocol = getattr(websocket, "protocol", None) if websocket is not None else None
+            server_closed = (
+                getattr(protocol, "close_rcvd_then_sent", False) is True
+                and getattr(websocket, "close_code", None) == 1000
+            )
+            if server_closed:
+                logger.debug(f"{self}: server closed the idle connection; reconnecting on demand")
+                return False
+        return await super()._maybe_try_reconnect(error_message, report_error, error)
 
     async def _receive_messages(self) -> None:
         """Dispatch server JSON messages and binary audio chunks."""

@@ -26,7 +26,7 @@ from pipecat.frames.frames import (
 from pipecat_polyglot_tts import PolyglotTTSService
 from websockets.exceptions import ConnectionClosed
 
-from conftest import start_pipeline
+from conftest import frame_audio_bytes, start_pipeline
 
 
 @pytest.fixture
@@ -343,5 +343,172 @@ async def test_cancel_ack_deadline_frees_slot_and_reconnects(monkeypatch) -> Non
             assert [
                 message["text"] for message in received if message.get("type") == "synthesize"
             ] == ["first", "second"]
+        finally:
+            await harness.close()
+
+
+def _start_message(request_id: str) -> str:
+    return json.dumps(
+        {
+            "type": "start",
+            "request_id": request_id,
+            "sample_rate": 24000,
+            "encoding": "pcm_s16le",
+            "channels": 1,
+        }
+    )
+
+
+def _end_message(request_id: str) -> str:
+    return json.dumps(
+        {
+            "type": "end",
+            "request_id": request_id,
+            "audio_s": 0.1,
+            "ttfa_ms": 1,
+            "rtf": 0.01,
+            "watermarked": False,
+        }
+    )
+
+
+async def test_cancel_ack_deadline_preserves_next_turn_context(monkeypatch) -> None:
+    from pipecat_polyglot_tts import service as pipecat_service
+
+    monkeypatch.setattr(pipecat_service, "CANCEL_ACK_TIMEOUT_S", 0.2)
+    received: list[dict[str, object]] = []
+    connections: list[int] = []
+    second_request_sent = asyncio.Event()
+    release_second = asyncio.Event()
+
+    async def handler(websocket: websockets.ServerConnection) -> None:
+        connections.append(len(connections) + 1)
+        connection_number = connections[-1]
+        try:
+            async for raw in websocket:
+                message = json.loads(raw)
+                received.append(message)
+                kind = message.get("type")
+                if kind == "synthesize":
+                    await websocket.send(_start_message(str(message["request_id"])))
+                    if connection_number == 1:
+                        await websocket.send(b"\x00\x00" * 2400)
+                    else:
+                        second_request_sent.set()
+                        await release_second.wait()
+                        await websocket.send(b"\x00\x00" * 2400)
+                        await websocket.send(_end_message(str(message["request_id"])))
+                elif kind == "cancel":
+                    continue  # deliberately never acknowledged
+        except ConnectionClosed:
+            pass
+
+    async with websockets.serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        service = PolyglotTTSService(url=f"ws://127.0.0.1:{port}")
+        created_tasks: list[str | None] = []
+        original_create_task = service.create_task
+
+        def recording_create_task(coro, name=None, context=None):
+            created_tasks.append(name)
+            return original_create_task(coro, name=name, context=context)
+
+        monkeypatch.setattr(service, "create_task", recording_create_task)
+        harness = await start_pipeline(service)
+        try:
+            await harness.send(TTSSpeakFrame("first"))
+            await harness.wait_down(
+                lambda frames: any(isinstance(frame, TTSAudioRawFrame) for frame in frames)
+            )
+            first_context = next(
+                frame.context_id
+                for frame in harness.downstream
+                if isinstance(frame, TTSAudioRawFrame)
+            )
+
+            await harness.send(InterruptionFrame())
+            await harness.wait_down(
+                lambda frames: any(isinstance(frame, InterruptionFrame) for frame in frames)
+            )
+            await harness.send(TTSSpeakFrame("second"))
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 2.0
+            second_context: str | None = None
+            while loop.time() < deadline:
+                candidates = [cid for cid in service._tts_contexts if cid != first_context]
+                if candidates:
+                    second_context = candidates[0]
+                    break
+                await asyncio.sleep(0.01)
+            assert second_context is not None
+            assert service.audio_context_available(second_context)
+
+            await asyncio.wait_for(second_request_sent.wait(), timeout=3.0)
+            assert "polyglot-cancel-ack-deadline" in created_tasks
+            assert service.audio_context_available(second_context)
+            release_second.set()
+            await harness.wait_down(
+                lambda frames: any(isinstance(frame, TTSStoppedFrame) for frame in frames)
+            )
+
+            assert not [frame for frame in harness.upstream if isinstance(frame, ErrorFrame)]
+            assert len(connections) == 2
+            assert [
+                message["text"] for message in received if message.get("type") == "synthesize"
+            ] == ["first", "second"]
+            assert sum(1 for message in received if message.get("type") == "cancel") == 1
+            assert frame_audio_bytes(harness.downstream)
+        finally:
+            await harness.close()
+
+
+async def test_idle_1000_close_is_final_and_next_request_reconnects_on_demand() -> None:
+    connections: list[int] = []
+
+    async def handler(websocket: websockets.ServerConnection) -> None:
+        connections.append(len(connections) + 1)
+        connection_number = connections[-1]
+        try:
+            async for raw in websocket:
+                message = json.loads(raw)
+                if message.get("type") == "synthesize":
+                    await websocket.send(_start_message(str(message["request_id"])))
+                    await websocket.send(b"\x00\x00" * 2400)
+                    await websocket.send(_end_message(str(message["request_id"])))
+                    if connection_number == 1:
+                        await asyncio.sleep(0.02)
+                        await websocket.close(code=1000, reason="idle")
+                        return
+        except ConnectionClosed:
+            pass
+
+    async with websockets.serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        service = PolyglotTTSService(
+            url=f"ws://127.0.0.1:{port}",
+            reconnect_backoff_min_wait=0.02,
+            reconnect_backoff_max_wait=0.02,
+        )
+        harness = await start_pipeline(service)
+        try:
+            await harness.send(TTSSpeakFrame("first"))
+            await harness.wait_down(
+                lambda frames: any(isinstance(frame, TTSStoppedFrame) for frame in frames)
+            )
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 2.0
+            while loop.time() < deadline and service._is_websocket_open():
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.2)
+            assert connections == [1]
+            assert not [frame for frame in harness.upstream if isinstance(frame, ErrorFrame)]
+            assert service._receive_task is not None and service._receive_task.done()
+
+            await harness.send(TTSSpeakFrame("second"))
+            await harness.wait_down(
+                lambda frames: sum(isinstance(frame, TTSStoppedFrame) for frame in frames) >= 2
+            )
+            assert connections == [1, 2]
+            assert not [frame for frame in harness.upstream if isinstance(frame, ErrorFrame)]
         finally:
             await harness.close()

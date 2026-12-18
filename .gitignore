@@ -1,7 +1,3 @@
-# Orchestration and agent worktrees (never committed)
-/.orchestration/
-/.worktrees/
-
 # Secrets
 /.env
 
@@ -12,6 +8,7 @@
 !/data/eval/codeswitch/
 /artifacts/
 /site/dist/
+/mos/kits/*/key.json
 
 # Python
 /.venv/

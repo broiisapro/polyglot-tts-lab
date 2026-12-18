@@ -7,7 +7,7 @@ name = "pipecat-polyglot-tts"
 version = "0.1.0"
 description = "Pipecat TTS service for the Polyglot TTS Lab streaming server."
 readme = "README.md"
-requires-python = ">=3.12,<3.13"
+requires-python = ">=3.12,<3.14"
 license = "BSD-2-Clause"
 license-files = ["LICENSE"]
 dependencies = [

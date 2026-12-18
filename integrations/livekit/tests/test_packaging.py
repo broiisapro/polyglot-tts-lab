@@ -7,8 +7,8 @@ import tomllib
 from pathlib import Path
 
 import livekit.agents
-from packaging.specifiers import SpecifierSet
 from livekit.plugins import polyglot
+from packaging.specifiers import SpecifierSet
 
 PACKAGE_DIR = Path(__file__).resolve().parents[1]
 PLUGIN_DIR = PACKAGE_DIR / "src" / "livekit" / "plugins" / "polyglot"

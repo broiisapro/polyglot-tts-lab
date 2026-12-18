@@ -8,6 +8,6 @@ files:
   - grapheme_mtl_merged_expanded_v1.json
   - conds.pt
 devices:
-  - mps
+  - cuda
   - cpu
 dtype: fp32

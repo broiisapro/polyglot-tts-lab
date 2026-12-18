@@ -273,6 +273,27 @@ def test_load_real_engine_uses_hub_adapters_and_cuda_or_cpu(monkeypatch) -> None
     assert recorded["device"] == "cpu"
 
 
+def test_load_real_engine_accepts_cuda_with_space_config(monkeypatch) -> None:
+    from polyglot_tts.model.loader import select_device
+
+    recorded: dict[str, Any] = {}
+
+    class ValidatingSynth:
+        def __init__(self, model_config: Any, **kwargs: Any) -> None:
+            recorded["device"] = select_device(model_config, kwargs.get("device"))
+
+    monkeypatch.setattr(synth_module, "ChatterboxSynth", ValidatingSynth)
+    monkeypatch.setattr(space, "resolve_hub_adapters", lambda: (Path("/snap"), Path("/tok")))
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    space.load_real_engine()
+    assert recorded["device"] == "cuda"
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    space.load_real_engine()
+    assert recorded["device"] == "cpu"
+
+
 def test_real_engine_loader_works_from_space_only_layout(monkeypatch, tmp_path) -> None:
     """The Space has only space/ files; configs must load from the Space, not the repo."""
     copied_space = tmp_path / "space"
@@ -341,7 +362,14 @@ def test_space_configs_match_repo_configs_byte_for_byte() -> None:
     space_configs = space.SPACE_DIR / "configs"
     space_languages = space_configs / "languages"
 
-    assert (space_configs / "model.yaml").read_bytes() == (repo_configs / "model.yaml").read_bytes()
+    repo_model = (repo_configs / "model.yaml").read_text(encoding="utf-8")
+    space_model = (space_configs / "model.yaml").read_text(encoding="utf-8")
+    assert "devices:\n  - cuda\n  - cpu\n" in space_model
+    assert "devices:\n  - mps\n  - cpu\n" in repo_model
+    assert (
+        space_model.replace("devices:\n  - cuda\n  - cpu\n", "devices:\n  - mps\n  - cpu\n")
+        == repo_model
+    )
     repo_files = sorted(path.name for path in repo_languages.glob("*.yaml"))
     space_files = sorted(path.name for path in space_languages.glob("*.yaml"))
     assert repo_files == space_files

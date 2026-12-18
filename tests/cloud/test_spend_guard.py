@@ -243,16 +243,20 @@ def test_cloud_run_ledger_timeout_and_cumulative_refusal(
     assert "timeout_s=25000" in dry.output
     assert not ledger.exists()
 
+    elapsed = iter([100.0, 100.0 + 6 * 3600])
+    monkeypatch.setattr("polyglot_tts.cloud.cli.time.monotonic", lambda: next(elapsed))
+    estimate = 10000 / 0.5 / 3600 * 2.0
     first = runner.invoke(cloud_cli.app, [*base, "--confirm-spend"])
     assert first.exit_code == 0, first.output
-    assert ledger_spent(ledger) == pytest.approx(10000 / 0.5 / 3600 * 2.0)
+    assert ledger_spent(ledger) == pytest.approx(12.0)
+    assert ledger_spent(ledger) > estimate
     assert fake_function.timeouts == [25000]
     assert (tmp_path / "results" / "scaling" / "uk-10h.json").is_file()
 
-    # Second run: spent + estimate exceeds the 20 USD budget (2 * 11.11 > 20).
+    # Second run: spent + estimate exceeds the 20 USD budget (12 + 11.11 > 20).
     count_before = len(fake_function.jobs)
     second = runner.invoke(cloud_cli.app, [*base, "--confirm-spend"])
     assert second.exit_code == 1
     assert "exceeds" in second.output
     assert len(fake_function.jobs) == count_before
-    assert ledger_spent(ledger) == pytest.approx(10000 / 0.5 / 3600 * 2.0)
+    assert ledger_spent(ledger) == pytest.approx(12.0)

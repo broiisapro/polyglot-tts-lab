@@ -188,7 +188,8 @@ The guard runs before any Modal call; refusals exit with code 1 and write
 nothing. For a real (non-dry-run) run, a reservation entry priced at
 `timeout × gpu-usd-per-hour` is written to the ledger under a file lock before
 Modal is called and reconciled in `finally`: a successful run settles the entry
-to the estimated cost, while a failed or timed-out run leaves the reservation
+to `min(reserved, elapsed hours × gpu-usd-per-hour)` using the wall-clock time
+of the `.remote()` call, while a failed or timed-out run leaves the reservation
 in place so it still counts against the approved budget. Concurrent runs see
 each other's reservations under the lock and cannot reserve past the approved
 total. The Modal function timeout is

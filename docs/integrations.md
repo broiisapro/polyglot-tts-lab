@@ -8,10 +8,6 @@ suite in `integrations/conformance/`.
 
 ## Tested framework versions
 
-Sources were read on 2026-12-17 from packages installed into a throwaway
-environment outside the repository (`pipecat-ai`, `livekit-agents==1.8.*`); the
-repository lockfile was not touched.
-
 | Framework | Distribution | Version read | Notes |
 |---|---|---|---|
 | Pipecat | `pipecat-ai` | 1.18.0 | Pulls `websockets>=13.1` and `pipecat-resampler` as base dependencies |
@@ -66,6 +62,10 @@ Server to client:
   the new `request_id`) and the active request keeps streaming. A connection can
   be reused for further requests once the active one ends. Clients therefore
   either serialize requests per connection or open a connection per request.
+- **Bounded server queue.** The server admits a bounded number of waiting
+  requests; when the server queue is full, a new `synthesize` is answered with
+  `error` code `busy` even on an otherwise idle connection. Clients should
+  treat `busy` as transient and retry or avoid exceeding the queue capacity.
 - **Errors can arrive before `start`.** Voice and language validation, text
   length validation, and queue admission all happen before `start`; clients
   must accept an `error` message as the response to any `synthesize`.
@@ -192,8 +192,10 @@ systems or samples at runtime; all settings take effect on the next request.
 Language mapping: accept the eight codes (`pa`, `ta`, `bn`, `ur`, `fa`, `uk`,
 `vi`, `ro`) and the matching Pipecat `Language` members (`PA`, `PA_IN`, `TA`,
 `TA_IN`, `BN`, `BN_IN`, `UR`, `UR_IN`, `FA`, `FA_IR`, `UK`, `UK_UA`, `VI`,
-`VI_VN`, `RO`, `RO_RO`) mapped to those codes; unsupported languages return
-`None` (the base then reports the language as unsupported).
+`VI_VN`, `RO`, `RO_RO`) mapped to those codes. `language_to_service_language`
+returns `None` for other languages (Pipecat's unsupported-language signal);
+unsupported languages pass through unchanged in the `synthesize` payload and
+the server answers `unsupported_language`.
 
 ### Interruption handling
 
@@ -221,14 +223,22 @@ uses a separate connection for concurrent contexts. The wait happens before the
 new context is opened and before sending, so the previous response keeps its
 `TTSTextFrame`/`TTSStoppedFrame` ordering.
 
+### Long text (Pipecat)
+
+Text longer than the server's 400-character limit is split in `run_tts` with
+the same whitespace-aware `split_text` helper as the LiveKit plugin (cut at the
+last space before 400 characters when possible, otherwise a hard cut). The
+pieces are sent in order on the same request slot, each waiting for the
+previous response's end before the next is sent, so audio stays contiguous.
+
 ### Error mapping (Pipecat)
 
 | Server error / condition | Pipecat handling |
 |---|---|
 | `unknown_voice` | `ErrorFrame` naming the voice, `TTSStoppedFrame` to close the context; no reconnect (configuration error) |
 | `unsupported_language` | `ErrorFrame` naming the language, `TTSStoppedFrame`; no reconnect |
-| `text_too_long` | `ErrorFrame` explaining the 400-character limit, `TTSStoppedFrame`; no reconnect |
-| `busy` | `ErrorFrame`; should not occur when requests are serialized per connection |
+| `text_too_long` | `ErrorFrame` explaining the 400-character limit, `TTSStoppedFrame`; no reconnect (local text over 400 characters is split before sending) |
+| `busy` | `ErrorFrame`; can also mean the bounded server queue is full, even when requests are serialized per connection |
 | `cancelled` | Expected acknowledgement of a client cancel; no `ErrorFrame` |
 | `internal` | `ErrorFrame` with the server message |
 | websocket drop / connect failure | `WebsocketService` reconnect with exponential backoff and `on_connection_error`; `ErrorFrame` if reconnection fails |
@@ -246,10 +256,14 @@ The plugin is `livekit-plugins-polyglot` (module `livekit.plugins.polyglot`),
 licence Apache-2.0 like other LiveKit plugins. It ships the `livekit/plugins/polyglot/`
 package inside a `livekit.plugins` namespace package; `livekit-agents` discovers
 installed `livekit-plugins-*` packages through `pkgutil.iter_modules` on
-`livekit.plugins.__path__`. Dependencies: `livekit-agents>=1.8,<1.9` and
+`livekit.plugins.__path__`, and on import the package registers a
+`livekit.agents.Plugin` instance (`PolyglotPlugin`) with
+`Plugin.register_plugin`. Dependencies: `livekit-agents>=1.8,<1.9` and
 `websockets`. `livekit.agents.tts` exports `TTS`, `TTSCapabilities`,
 `ChunkedStream`, `SynthesizeStream`, `AudioEmitter`, `SynthesizedAudio`,
-`SynthesizeStream` and `TTSError`.
+`SynthesizeStream` and `TTSError`. Language codes are normalized (`uk-UA` to
+`uk`); unsupported languages pass through unchanged to the server, which
+answers `unsupported_language` (mapped to a non-retryable `APIError`).
 
 ### Base class: `livekit.agents.tts.TTS`
 
@@ -278,7 +292,9 @@ Subclass and implement `async def _run(self, output_emitter: AudioEmitter) -> No
 
 1. `output_emitter.initialize(request_id=<id>, sample_rate=24000, num_channels=1, mime_type="audio/pcm", stream=False)`
    (non-streaming initializes one implicit segment).
-2. Send `synthesize` on a websocket connection and push each binary chunk with
+2. Split text longer than 400 characters with `split_text` (the same
+   whitespace-aware splitter as streaming) and send each piece as a sequential
+   `synthesize` on a websocket connection, pushing each binary chunk with
    `output_emitter.push(chunk)`. `AudioEmitter` treats `mime_type="audio/pcm"`
    as raw PCM and frames it into 16-bit signed little-endian `rtc.AudioFrame`s
    (`frame_size_ms=200` by default) with progressive re-chunking.
@@ -301,9 +317,16 @@ instances from `flush()`, and channel close from `end_input()`. In
 deprecation warning and drops tokens pushed for a second segment, and the
 framework opens a fresh stream per reply. The implementation therefore:
 
-1. Collects tokens until a flush sentinel or closed input, then synthesizes the
-   accumulated text as one request (splitting text longer than the server's
-   400-character limit into sequential requests inside the same segment).
+1. Feeds input tokens into a per-service
+   `livekit.agents.tokenize.blingfire.SentenceTokenizer(retain_format=True)`
+   stream (flush sentinels call `flush()` and channel close calls
+   `end_input()`). Each finished sentence token is split at the server's
+   400-character limit with `split_text` (whitespace-aware) and sent as
+   sequential `synthesize` requests in order as soon as the sentence is
+   detected, so the reply streams while the LLM is still generating text. One
+   websocket connection is opened lazily per stream and reused across
+   sentences; cancelling the stream sends `cancel` for any active request in a
+   `finally` block and closes the connection.
 2. Calls `self._mark_started()` when the first text is sent (metrics timing),
    and optionally `self._set_token_usage(...)`.
 3. Initializes the emitter with `stream=True` and
@@ -342,8 +365,8 @@ output path; the plugin does not resample.
   (no retry; reported through `TTSError(recoverable=False)` and raised);
   `busy`, `internal`, connection failures and timeouts → retryable
   `APIError` / `APIConnectionError`; `cancelled` is a clean stop of the request,
-  not an error. `APIError` and `APIStatusError` live in
-  `livekit.agents._exceptions`.
+  not an error. `APIError`, `APIConnectionError`, `APITimeoutError` and
+  `APIStatusError` are imported from the public `livekit.agents` exports.
 
 ## Protocol gaps and client-side handling
 
@@ -352,10 +375,10 @@ output path; the plugin does not resample.
 | Sample-rate negotiation | No request field; `start` announces `sample_rate: 24000` | Pipecat's `TTSService` resamples each `TTSAudioRawFrame` from the announced rate to the pipeline rate; LiveKit declares 24 kHz and lets the agent audio path resample | None |
 | PCM16 vs float32 | Fixed `pcm_s16le`, mono, announced in `start` | Both frameworks consume 16-bit signed LE PCM directly; no conversion in the plugin | None |
 | Alignment / word timestamps | None; no timestamps in `end` or separate events | Pipecat works without word timestamps (no `add_word_timestamps`); LiveKit advertises `aligned_transcript=False`. Interruption is handled by cancel plus dropping in-flight audio | None for FR-2.1/FR-2.2; a future alignment message would require an alignment source in the model layer |
-| Concurrent requests | One active request per connection; `busy` otherwise | Serialize requests per connection or use one connection per active context/request | None |
+| Concurrent requests | One active request per connection; `busy` otherwise, and `busy` when the server queue is full | Serialize requests per connection or use one connection per active context/request; treat `busy` as transient | None |
 | Cancellation acknowledgement | Server sends `error` code `cancelled` and keeps the connection open | Treated as expected completion of a cancel; late chunks for the cancelled id are dropped | None |
 | Errors before `start` | Validation and admission errors arrive before any `start` frame | Clients accept `error` as a complete response to `synthesize` | None |
-| Text length | 400-character maximum, `text_too_long` | Mapped to a non-retryable framework error; LiveKit stream splits longer input into sequential requests | None |
+| Text length | 400-character maximum, `text_too_long` | Both integrations split longer input into sequential requests before sending (LiveKit chunked/stream, Pipecat `run_tts`); a returned `text_too_long` maps to a non-retryable framework error | None |
 
 No server-side protocol change is required for FR-2.1, FR-2.2 or the shared
 conformance suite, so no request was filed for the serving workstream. If a
@@ -376,6 +399,6 @@ fake-engine server on an ephemeral port, pins the contract above:
 - cancel semantics: `cancel` yields `error` code `cancelled`, stops further
   audio within at most one chunk, and the connection accepts the next request;
 - error codes: `unknown_voice`, `unsupported_language`, `text_too_long`,
-  `busy` (second concurrent request on one connection), `cancelled`, and
-  malformed JSON;
+  `busy` (second concurrent request on one connection or full server queue),
+  `cancelled`, and malformed JSON;
 - connection reuse: sequential requests on one connection work.

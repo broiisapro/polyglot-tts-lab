@@ -7,7 +7,7 @@ name = "livekit-plugins-polyglot"
 version = "0.1.0"
 description = "LiveKit Agents TTS plugin for the Polyglot TTS Lab streaming server."
 readme = "README.md"
-requires-python = ">=3.12,<3.13"
+requires-python = ">=3.12,<3.14"
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 dependencies = [

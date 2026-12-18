@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -23,6 +24,7 @@ def build_job_payload(
     lang: str,
     hours: float,
     *,
+    effective_hours: float | None = None,
     steps: int,
     provider: str,
     gpu: str,
@@ -39,8 +41,11 @@ def build_job_payload(
     """The JSON-serialisable payload sent to the Modal app."""
     if lang not in LANGUAGES:
         raise ValueError(f"unknown language {lang!r}")
-    if hours <= 0.0:
+    if not math.isfinite(hours) or hours <= 0.0:
         raise ValueError(f"hours must be positive, got {hours}")
+    effective = float(hours) if effective_hours is None else float(effective_hours)
+    if not math.isfinite(effective) or effective <= 0.0:
+        raise ValueError(f"effective_hours must be positive, got {effective_hours}")
     data_root = Path(data_root)
     artifacts_root = Path(artifacts_root)
     results_root = Path(results_root)
@@ -64,7 +69,7 @@ def build_job_payload(
     adapter_dir = str(adapters_root / lang)
     eval_out = str(artifacts_root / "eval" / f"{lang}.json")
     eval_audio_root = str(artifacts_root / "eval_audio")
-    result_path = str(results_root / "scaling" / f"{lang}-{format_hours(hours)}h.json")
+    result_path = str(results_root / "scaling" / f"{lang}-{format_hours(effective)}h.json")
 
     commands = [
         [
@@ -146,6 +151,7 @@ def build_job_payload(
     return {
         "lang": lang,
         "hours": float(hours),
+        "effective_hours": effective,
         "steps": int(steps),
         "provider": provider,
         "gpu": gpu,
@@ -193,6 +199,7 @@ def collect_remote_outcome(job: dict[str, Any]) -> dict[str, Any]:
     return {
         "lang": job["lang"],
         "hours": job["hours"],
+        "effective_hours": job.get("effective_hours", job["hours"]),
         "steps": job["steps"],
         "provider": job["provider"],
         "gpu": job["gpu"],
@@ -223,7 +230,7 @@ def materialize_remote_outcome(outcome: dict[str, Any], job: dict[str, Any]) -> 
 
     point = build_scaling_point(
         str(job["lang"]),
-        float(job["hours"]),
+        float(outcome.get("effective_hours", job.get("effective_hours", job["hours"]))),
         steps=int(outcome.get("steps", job["steps"])),
         provider=str(outcome.get("provider", job["provider"])),
         gpu=str(outcome.get("gpu", job["gpu"])),

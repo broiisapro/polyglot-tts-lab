@@ -104,14 +104,13 @@ of the deterministic render.
 measures how well two watermarks survive common audio transformations. The
 study runs on **clean, unwatermarked inputs**: it reads each language's FLEURS
 ground-truth clips (`gt_audio_path` from `data/eval/fleurs100/<lang>.jsonl`),
-which are real recordings with no watermark. Only when an item has no gt audio
-on disk does it fall back to the `ft` clip at
-`artifacts/eval_audio/<lang>/ft/<utt_id>.wav` (synthesised with the normal
-factory if missing). Using the real gt recordings avoids re-watermarking audio
-that the synthesizer already watermarked with Perth. Every clip is resampled
-to 16 kHz mono before watermarking, so both the Perth implicit watermarker and
-AudioSeal (0.2.x, 16 kHz checkpoints) see the sample rate they are defined
-for.
+which are real recordings with no watermark. Missing or unreadable gt audio is
+a hard error: the study never falls back to `ft` clips, which the synthesizer
+already watermarked with Perth, and it does not synthesise replacements.
+Using the real gt recordings avoids re-watermarking audio. Every clip is
+resampled to 16 kHz mono before watermarking, so both the Perth implicit
+watermarker and AudioSeal (0.2.x, 16 kHz checkpoints) see the sample rate they
+are defined for.
 
 ### Watermarkers and attacks
 
@@ -141,7 +140,9 @@ A clip counts as detected when the watermarker's detector score is at least
 the number of clips, the detection rate (detected / clips) and the mean score
 in `results/watermark.json` (`WatermarkResult`, schema version 1), together
 with `langs`, `n_per_language`, `clips`, `mp3_encoder`, `detect_threshold`,
-`watermarkers`, `attacks`, `git_sha` and `created_at`.
+`watermarkers`, `attacks`, `git_sha` and `created_at`. Every cell records
+`input_source` (`"gt"` for the clean FLEURS recordings; older files without
+the field validate with `"unknown"`).
 
 The study also records **unwatermarked control** cells for every language ×
 detector × attack: the same clean clips (no watermark applied) go through each
@@ -161,10 +162,10 @@ table. The real full study needs weights and all 100 clips per language and is
 run separately from the offline test suite.
 
 The unit tests cover the full attack chain with deterministic fake
-watermarkers, lazy clip synthesis from the normal factory, SNR math, MP3 and
-resampling round-trip lengths, the JSON schema and report table, and a small
-real-Perth CPU run on a 2 s 1000 Hz sine (watermarked score ≥ 0.5, clean score
-< 0.5).
+watermarkers, refusal of missing gt audio instead of falling back to ft clips,
+per-cell `input_source`, SNR math, MP3 and resampling round-trip lengths, the
+JSON schema and report table, and a small real-Perth CPU run on a 2 s 1000 Hz
+sine (watermarked score ≥ 0.5, clean score < 0.5).
 
 ## Planted-bug audit of the Phase 2 evaluation pipeline
 

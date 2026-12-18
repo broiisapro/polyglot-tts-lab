@@ -384,18 +384,19 @@ class Trainer:
         return emb_ok and head_ok
 
     def validate(self, val_samples: list[PrecomputedSample]) -> float:
-        """Mean speech-token cross-entropy on the validation samples.
+        """Token-weighted mean speech-token cross-entropy on the validation samples.
 
         Validation uses the same padded shape buckets and token budget as
         training, so it does not build a fresh set of Metal kernels for every
-        clip length.
+        clip length. Each batch's mean loss is weighted by its number of scored
+        speech targets (one per real speech token plus the stop token).
         """
         if not val_samples:
             return float("nan")
         self.model.t3.eval()
         self._empty_cache()
         total = 0.0
-        count = 0
+        tokens = 0
         batches = bucketed_batches(
             self._sample_lengths(val_samples),
             max(1, self.config.batch_size),
@@ -407,11 +408,12 @@ class Trainer:
             for indices in batches:
                 chunk = [val_samples[index] for index in indices]
                 loss_speech, _ = self._forward(chunk)
-                total += float(loss_speech.item()) * len(chunk)
-                count += len(chunk)
+                scored = sum(len(sample.speech_tokens) + 1 for sample in chunk)
+                total += float(loss_speech.item()) * scored
+                tokens += scored
         self.model.t3.train()
         self._empty_cache()
-        return total / count
+        return total / tokens
 
     def _write_validation_wavs(self, step: int, samples: list[PrecomputedSample]) -> None:
         if self.model.s3gen is None or self.model.conds is None:
@@ -487,6 +489,27 @@ class Trainer:
         with self.metrics_path.open("a", encoding="utf-8") as handle:
             handle.write(json.dumps(payload, sort_keys=True) + "\n")
 
+    def _truncate_metrics(self, max_step: int) -> None:
+        """Drop metric rows logged beyond a restored checkpoint step.
+
+        A resumed run replays the steps after the checkpoint; removing rows
+        that the previous process already wrote past it keeps one row per step.
+        """
+        if not self.metrics_path.is_file():
+            return
+        kept: list[str] = []
+        for line in self.metrics_path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                row = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(row, dict) and int(row.get("step", 0)) <= max_step:
+                kept.append(line)
+        body = "\n".join(kept) + ("\n" if kept else "")
+        self.metrics_path.write_text(body, encoding="utf-8")
+
     def train(
         self,
         train_samples: list[PrecomputedSample],
@@ -541,6 +564,7 @@ class Trainer:
 
                     self.model.row_table.activate_rows(load_text_rows(rows_path))
                 restored = True
+                self._truncate_metrics(start_step)
         if not restored:
             torch.manual_seed(self.config.seed)
             random.seed(self.config.seed)
@@ -582,6 +606,7 @@ class Trainer:
                 loss_value += float(loss.item())
                 speech_value += float(loss_speech.item()) / grad_accum
                 text_value += float(loss_text.item()) / grad_accum
+            lr_used = float(self.scheduler.get_last_lr()[0])
             torch.nn.utils.clip_grad_norm_(
                 [
                     *self.model.lora.trainable_parameters(),
@@ -608,7 +633,7 @@ class Trainer:
                     "distinct_shapes": len(self._shapes),
                     "step_s": step_s,
                     "elapsed_s": step_s,
-                    "lr": float(self.scheduler.get_last_lr()[0]),
+                    "lr": lr_used,
                     "rows_frozen": self.rows_frozen(),
                 }
             )
@@ -619,6 +644,7 @@ class Trainer:
                 self._empty_cache()
             if eval_every > 0 and val_samples and (done % eval_every == 0 or done == step_limit):
                 val_loss = self.validate(val_samples)
+                self._log({"step": done, "val_loss": val_loss})
                 if best_val is None or val_loss < best_val:
                     best_val = val_loss
                     if self.adapter_dir is not None:

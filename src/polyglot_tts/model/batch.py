@@ -164,6 +164,7 @@ class BatchedDecoder:
         self._row_slots: list[int] = []
         self._slots: dict[int, _RequestState] = {}
         self._pending_initial: list[StepToken] = []
+        self._decode_steps = 0
         self._closed = False
         with torch.inference_mode():
             for index, req in enumerate(initial):
@@ -270,15 +271,22 @@ class BatchedDecoder:
             return False
         return bool(self._pending_initial) or bool(self._active_states())
 
-    def can_admit(self, req: SynthRequest) -> bool:
-        """Whether ``req`` is compatible and a slot is available."""
+    @property
+    def accepting_admissions(self) -> bool:
+        """Whether the batch is young enough and has capacity for a new slot."""
         if self._closed:
             return False
-        if req.language != self._language or req.system != self._system:
+        if self._decode_steps >= self._max_new_tokens:
             return False
         if len(self._active_states()) >= MAX_BATCH_SIZE:
             return False
         return self._free_slot() is not None
+
+    def can_admit(self, req: SynthRequest) -> bool:
+        """Whether ``req`` is compatible and admission is still allowed."""
+        if not self.accepting_admissions:
+            return False
+        return req.language == self._language and req.system == self._system
 
     def admit(self, req: SynthRequest) -> StepToken:
         """Prefill a compatible request alone and merge it into the batch.
@@ -296,6 +304,11 @@ class BatchedDecoder:
                 "text rows are per language and system)"
             )
         self.synth._validate(req)
+        if self._decode_steps >= self._max_new_tokens:
+            raise ValueError(
+                "decode batch is too old to admit new requests "
+                f"(age {self._decode_steps} >= {self._max_new_tokens} steps)"
+            )
         if len(self._active_states()) >= MAX_BATCH_SIZE:
             raise ValueError(f"decode batch is full (maximum {MAX_BATCH_SIZE})")
         slot = self._free_slot()
@@ -481,6 +494,7 @@ class BatchedDecoder:
         states = self._active_states()
         if not states:
             return []
+        self._decode_steps += 1
         batch = 2 * len(states)
         first = states[0].prefill_embeds
         inputs = torch.zeros(batch, 1, int(first.size(-1)), dtype=first.dtype, device=device)
@@ -600,24 +614,50 @@ class BatchedDecoder:
             self._row_slots = []
             self._cache_width = 0
             return
-        if active == self._row_slots:
+        if active != self._row_slots:
+            row_positions = {slot: pos for pos, slot in enumerate(self._row_slots)}
+            if not active:
+                self._past = None
+                self._row_slots = []
+                self._cache_width = 0
+                return
+            indexes: list[int] = []
+            for slot in active:
+                pos = row_positions.get(slot)
+                if pos is None:
+                    raise RuntimeError(f"active slot {slot} has no rows in the decode cache")
+                indexes.extend([2 * pos, 2 * pos + 1])
+            for layer in self._past.layers:
+                layer.keys = layer.keys[indexes]
+                layer.values = layer.values[indexes]
+            self._row_slots = active
+        self._trim_unused_columns()
+
+    def _trim_unused_columns(self) -> None:
+        """Drop cache columns that no active request's attention mask uses."""
+        active = self._active_states()
+        if self._past is None or not active or self._cache_width <= 0:
             return
-        row_positions = {slot: pos for pos, slot in enumerate(self._row_slots)}
-        if not active:
-            self._past = None
-            self._row_slots = []
-            self._cache_width = 0
+        used = [False] * self._cache_width
+        for state in active:
+            if len(state.valid) != self._cache_width:
+                raise RuntimeError("state mask is out of sync with the cache width")
+            for index, flag in enumerate(state.valid):
+                if flag:
+                    used[index] = True
+        if all(used):
             return
-        indexes: list[int] = []
-        for slot in active:
-            pos = row_positions.get(slot)
-            if pos is None:
-                raise RuntimeError(f"active slot {slot} has no rows in the decode cache")
-            indexes.extend([2 * pos, 2 * pos + 1])
+        kept = [index for index, flag in enumerate(used) if flag]
+        if not kept:
+            return
+        device = self._past.layers[0].keys.device
+        index_tensor = torch.tensor(kept, dtype=torch.long, device=device)
         for layer in self._past.layers:
-            layer.keys = layer.keys[indexes]
-            layer.values = layer.values[indexes]
-        self._row_slots = active
+            layer.keys = layer.keys.index_select(2, index_tensor)
+            layer.values = layer.values.index_select(2, index_tensor)
+        for state in active:
+            state.valid = [state.valid[index] for index in kept]
+        self._cache_width = len(kept)
 
     def _merge_admitted_cache(self, state: _RequestState, prefill_past: Any) -> None:
         existing = [
@@ -674,6 +714,7 @@ class BatchedDecoder:
             self._cache_width = width
             self._row_slots = new_slots
         state.valid = [True] * state.prefill_len + [False] * (width - state.prefill_len)
+        self._trim_unused_columns()
 
     def close(self) -> None:
         """Restore attention state and release the KV cache."""
@@ -750,6 +791,10 @@ class ChatterboxBatchStream:
     @property
     def has_active(self) -> bool:
         return not self._closed and self._decoder.has_active
+
+    @property
+    def accepting_admissions(self) -> bool:
+        return not self._closed and self._decoder.accepting_admissions
 
     def _process_item(self, item: StepToken) -> BatchUpdate:
         emitter = self._emitters[item.index]

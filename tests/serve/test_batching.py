@@ -137,16 +137,18 @@ def test_fairness_across_languages() -> None:
 
     asyncio.run(run())
     recorded = [[batch_key(req) for req in batch] for batch in synth.batches]
-    assert recorded[0] == [("pa", "ft")] * 5
-    assert recorded[1] == [("ta", "ft"), ("ta", "ft")]
-    assert [req.text for req in synth.batches[0]] == [
-        "blocker",
-        "pa1",
-        "pa2",
-        "pa3",
-        "pa4",
+    assert recorded == [
+        [("pa", "ft"), ("pa", "ft")],
+        [("ta", "ft")],
+        [("pa", "ft"), ("pa", "ft")],
+        [("ta", "ft")],
+        [("pa", "ft")],
     ]
-    assert [req.text for req in synth.batches[1]] == ["ta1", "ta2"]
+    assert [req.text for req in synth.batches[0]] == ["blocker", "pa1"]
+    assert [req.text for req in synth.batches[1]] == ["ta1"]
+    assert [req.text for req in synth.batches[2]] == ["pa2", "pa3"]
+    assert [req.text for req in synth.batches[3]] == ["ta2"]
+    assert [req.text for req in synth.batches[4]] == ["pa4"]
     assert all(len({batch_key(req) for req in batch}) == 1 for batch in synth.batches)
 
 

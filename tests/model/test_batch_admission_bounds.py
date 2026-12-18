@@ -42,11 +42,17 @@ def test_cache_width_stays_bounded_across_continuous_admissions(tmp_path: Path) 
 def test_admission_stops_when_batch_is_older_than_max_tokens(tmp_path: Path) -> None:
     synth = make_synth(tmp_path)
     decoder = BatchedDecoder(synth, [request("hello world", 0)])
-    # Prefill gives the first token; decode steps age the batch.
+    # Prefill gives the first token; two decode steps age the batch.
     decoder.step()
-    for _ in range(MAX_TOKENS):
-        if decoder.has_active:
-            decoder.step()
+    decoder.step()
+    decoder.step()
+    assert decoder._decode_steps == 2
+    # A request admitted at age 2 stays active past the MAX_TOKENS age.
+    decoder.admit(request("hello world again", 1))
+    for _ in range(MAX_TOKENS - 2):
+        decoder.step()
+    assert decoder._decode_steps == MAX_TOKENS
+    assert decoder.has_active
     fresh = SynthRequest(text="hello world again", language="pa", system="base", seed=999)
     assert decoder.can_admit(fresh) is False
     with pytest.raises(ValueError, match="old|age|full"):

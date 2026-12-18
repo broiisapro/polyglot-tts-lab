@@ -1,7 +1,37 @@
-# Pinned Space dependencies.
-# The Polyglot TTS Lab package pins the ML stack in its own pyproject.toml
-# (chatterbox-tts==0.1.7, torch==2.6.0, numpy<2, peft==0.21.2,
-# resemble-perth, setuptools<81, ...).
-gradio==6.8.0
-spaces==0.53.0
-polyglot-tts-lab @ git+https://github.com/broiisapro/polyglot-tts-lab.git@826be06e593bf86c50158cc2614f9cc659a49d81
+# ZeroGPU Space dependencies.
+#
+# ZeroGPU accepts PyTorch >= 2.8 (2.8.0 is supported), while
+# chatterbox-tts==0.1.7 pins torch==2.6.0 and the project depends on
+# chatterbox-tts. The project and chatterbox-tts are therefore installed with
+# `pip install --no-deps` at app startup by app.py (see the "# nodeps:" lines
+# below), and their runtime dependencies are listed here. Repository pins in
+# pyproject.toml/uv.lock are unchanged.
+#
+# gradio and spaces are preinstalled and version-managed by the Space runtime
+# (the Gradio version comes from sdk_version in README.md), so they are not
+# listed here.
+torch==2.8.0
+torchaudio==2.8.0
+numpy<2.0.0,>=1.24.0
+peft==0.21.2
+transformers==5.2.0
+diffusers==0.29.0
+safetensors==0.5.3
+librosa==0.11.0
+s3tokenizer
+resemble-perth>=1.0.0
+conformer==0.3.2
+spacy-pkuseg
+pykakasi==2.3.0
+pyloudnorm
+omegaconf
+soundfile>=0.14
+pydantic>=2
+pyyaml
+huggingface_hub
+setuptools<81
+
+# Installed with `pip install --no-deps` by app.py on the Space. Keep the
+# pinned commit here so the Space ships an exact project revision.
+# nodeps: polyglot-tts-lab @ git+https://github.com/broiisapro/polyglot-tts-lab.git@c5cf8a1a6c9e1485fd68bc130b7ff9bca80f88eb
+# nodeps: chatterbox-tts==0.1.7

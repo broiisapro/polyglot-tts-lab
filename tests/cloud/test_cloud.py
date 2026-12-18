@@ -26,6 +26,7 @@ from polyglot_tts.cloud.scale import scale_steps, write_scale_config
 from polyglot_tts.config import LANGUAGES, load_model_config, load_train_config
 from polyglot_tts.eval.report import render_report
 from polyglot_tts.eval.scaling import ScalingPoint, load_scaling_points
+from tests.cloud.helpers import prepare_cloud_uploads
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURE_RESULTS = REPO_ROOT / "tests" / "fixtures" / "results"
@@ -231,9 +232,13 @@ def test_cloud_cli_plan_output_and_validation(tmp_path: Path) -> None:
         assert failed.exit_code == 2, failed.output
 
 
-def test_cloud_cli_run_spend_guard_and_dry_run(tmp_path: Path) -> None:
+def test_cloud_cli_run_spend_guard_and_dry_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     cfg = throughput_file(tmp_path)
     configs = copy_configs(tmp_path)
+    prepare_cloud_uploads(tmp_path, "uk")
+    monkeypatch.chdir(tmp_path)
     approvals = tmp_path / "APPROVALS.md"
     scale_dir = configs / "generated"
     runner = CliRunner()

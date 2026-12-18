@@ -69,15 +69,23 @@ def write_scale_config(
     dtype: str = "bf16",
     language_configs_dir: str | Path = DEFAULT_LANGUAGE_CONFIG_DIR,
     train_configs_dir: str | Path = DEFAULT_TRAIN_CONFIG_DIR,
+    max_steps: int | None = None,
 ) -> Path:
     """Generate `configs/scale/<lang>-<hours>h.yaml` from the baseline configs."""
     if lang not in LANGUAGES:
         raise ValueError(f"unknown language {lang!r}")
     if hours <= 0.0:
         raise ValueError(f"hours must be positive, got {hours}")
-    language_config = load_language_config(Path(language_configs_dir) / f"{lang}.yaml")
-    train_config = load_train_config(Path(train_configs_dir) / f"{lang}.yaml")
-    steps = scale_steps(train_config.max_steps, language_config.train_hours, hours)
+    configs_dir_lang = Path(language_configs_dir) / f"{lang}.yaml"
+    configs_dir_train = Path(train_configs_dir) / f"{lang}.yaml"
+    language_config = load_language_config(configs_dir_lang)
+    train_config = load_train_config(configs_dir_train)
+    if max_steps is None:
+        steps = scale_steps(train_config.max_steps, language_config.train_hours, hours)
+    else:
+        steps = int(max_steps)
+        if steps <= 0:
+            raise ValueError(f"max_steps must be positive, got {max_steps}")
     text = render_scale_config(lang, hours, steps, device=device, dtype=dtype)
     path = Path(out_dir) / f"{lang}-{format_hours(hours)}h.yaml"
     path.parent.mkdir(parents=True, exist_ok=True)

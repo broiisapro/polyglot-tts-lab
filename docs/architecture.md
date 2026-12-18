@@ -46,7 +46,7 @@ C, D and E depend only on `Synthesizer`/`StreamingSynthesizer`, so they are buil
 - Gate (`ptl report --gate`): `improved` = languages with ft corpus CER < base corpus CER; `mean_cer_rel_change` = (mean over 8 languages of ft CER − mean of base CER) ÷ mean of base CER. Pass iff improved ≥ 6 and change ≤ −30 %. Thresholds are never changed without the human.
 
 ### 2.7 Training data source per language
-- Alternatives: Common Voice everywhere (CV pa-IN too small; ta/bn/ur/fa archives 6–27 GB, over the 5 GB limit) vs FLEURS train everywhere (in-domain with the eval set, flatters results) vs per-language choice (chosen). FLEURS train for pa, ta, bn, ur, fa; CV v27.0 for uk, vi, ro. The report labels each language's source so in-domain gains are visible.
+- Alternatives: Common Voice everywhere (CV pa-IN too small; ta/bn/ur/fa archives 6–27 GB, over the 5 GB limit) vs FLEURS train everywhere (in-domain with the eval set, flatters results) vs per-language choice (chosen). FLEURS train for pa, ta, bn, ur, fa, vi, ro; CV v27.0 for uk. The report labels each language's source so in-domain gains are visible.
 - Leakage: `ptl data leakage-check` (no eval `text_norm` in train/val; no `utt_id` across splits) runs on real manifests before any eval is committed.
 
 ### 2.8 Training loop
@@ -59,7 +59,7 @@ C, D and E depend only on `Synthesizer`/`StreamingSynthesizer`, so they are buil
 - Alternatives: Gradio Space (creating CPU Spaces now needs PRO; ZeroGPU optional in Phase 2) vs static GitHub Pages grid (chosen): committed MP3s (≈ 15 MB), offline deterministic build, free.
 
 ### 2.10 Safety posture
-- Preset voices only (`voices/registry.yaml`); no endpoint, CLI flag or page accepts audio input (`test_no_audio_input_surface`). Perth watermark on all outputs; streamed detection rate reported. Common Voice audio never re-hosted.
+- Preset voices only (`voices/registry.yaml`); no endpoint, CLI flag or page accepts audio input (`test_no_audio_input_surface`). Perth watermark on all outputs; streamed detection rate reported; AudioSeal 0.2.1 (MIT) is compared against Perth in the watermark robustness study. Common Voice audio never re-hosted.
 
 ## 3. Resource plan on the Apple M5 (10-core GPU, 32 GB unified memory, shared with development and CI)
 - One heavy job at a time (training ≈ 1–3 h/lang, eval ≈ 20–25 min/lang, bench on an idle machine). Real-model tests (`-m model`) are capped at two concurrent processes. CI runs CPU unit tests only with `HF_HUB_OFFLINE=1`.

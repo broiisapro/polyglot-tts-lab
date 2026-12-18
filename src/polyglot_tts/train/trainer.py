@@ -20,6 +20,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -363,18 +364,111 @@ class Trainer:
         )
         return loss_speech, loss_text
 
+    def _cond_embeddings(self, samples: list[PrecomputedSample]) -> torch.Tensor:
+        """Per-sample conditioning embeddings with no prompt padding.
+
+        Each sample's reference prompt is encoded at its exact length, exactly
+        as at inference time, then stacked on the batch axis.
+        """
+        from chatterbox.models.t3.modules.cond_enc import T3Cond
+
+        device = self.model.device
+        rows: list[torch.Tensor] = []
+        for sample in samples:
+            cond = T3Cond(
+                speaker_emb=sample.speaker_emb.reshape(1, -1).to(device),
+                cond_prompt_speech_tokens=sample.cond_prompt_tokens.reshape(1, -1).to(device),
+                emotion_adv=0.5 * torch.ones(1, 1, 1, device=device),
+            )
+            rows.append(self.model.t3.prepare_conditioning(cond))
+        return torch.cat(rows, dim=0)
+
+    def _packed_positions(
+        self, batch: TextSpeechBatch, len_cond: int
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Boolean validity mask and packed position ids for a padded batch."""
+        device = batch.text_tokens.device
+        batch_size = batch.text_tokens.size(0)
+        text_width = batch.text_tokens.size(1)
+        speech_width = batch.speech_tokens.size(1)
+        text_lens = batch.text_token_lens.to(device)
+        speech_lens = batch.speech_token_lens.to(device)
+        cond_valid = torch.ones(batch_size, len_cond, dtype=torch.bool, device=device)
+        text_index = torch.arange(text_width, device=device)[None, :]
+        speech_index = torch.arange(speech_width, device=device)[None, :]
+        text_valid = text_index < text_lens[:, None]
+        speech_valid = speech_index < speech_lens[:, None]
+        valid = torch.cat((cond_valid, text_valid, speech_valid), dim=1)
+        cond_pos = torch.arange(len_cond, device=device)[None, :].expand(batch_size, -1)
+        zeros_text = torch.zeros(batch_size, text_width, dtype=torch.long, device=device)
+        text_pos = torch.where(text_valid, len_cond + text_index, zeros_text)
+        speech_offset = len_cond + text_lens[:, None] + speech_index
+        zeros_speech = torch.zeros(batch_size, speech_width, dtype=torch.long, device=device)
+        speech_pos = torch.where(speech_valid, speech_offset, zeros_speech)
+        position_ids = torch.cat((cond_pos, text_pos, speech_pos), dim=1)
+        return valid, position_ids
+
+    def _t3_forward(self, batch: TextSpeechBatch, samples: list[PrecomputedSample]) -> Any:
+        """T3 forward with an attention mask and packed positions.
+
+        Upstream `T3.forward` offers no attention mask: padded text tokens
+        between `[STOP]` and speech are attended to and shift rotary positions,
+        and zero-padded conditioning prompts change the perceiver output. This
+        runs the same embedding, backbone and head steps with padded positions
+        masked out, positions numbered over real tokens only, and prompts
+        encoded per sample, so every row matches single-utterance inference.
+        """
+        t3 = self.model.t3
+        hp = t3.hp
+        cond_emb = self._cond_embeddings(samples)
+        text_emb = t3.text_emb(batch.text_tokens)
+        speech_emb = t3.speech_emb(batch.speech_tokens)
+        if hp.input_pos_emb == "learned":
+            text_emb = text_emb + t3.text_pos_emb(batch.text_tokens)
+            speech_emb = speech_emb + t3.speech_pos_emb(batch.speech_tokens)
+        len_cond = cond_emb.size(1)
+        if cond_emb.size(0) != text_emb.size(0):
+            cond_emb = cond_emb.expand(text_emb.size(0), -1, -1)
+        embeds = torch.cat((cond_emb, text_emb, speech_emb), dim=1)
+        valid, position_ids = self._packed_positions(batch, len_cond)
+        tfmr_out = t3.tfmr(
+            input_ids=None,
+            inputs_embeds=embeds,
+            attention_mask=valid,
+            position_ids=position_ids,
+            output_hidden_states=True,
+            return_dict=True,
+            use_cache=False,
+        )
+        hidden = tfmr_out.hidden_states[-1]
+        batch_size = hidden.size(0)
+        text_width = batch.text_tokens.size(1)
+        speech_width = batch.speech_tokens.size(1)
+        dim = hidden.size(-1)
+        device = hidden.device
+        text_latents = torch.zeros(batch_size, text_width, dim, dtype=hidden.dtype, device=device)
+        speech_latents = torch.zeros(
+            batch_size, speech_width, dim, dtype=hidden.dtype, device=device
+        )
+        speech_start = len_cond + text_width
+        text_lens = batch.text_token_lens.to(device)
+        speech_lens = batch.speech_token_lens.to(device)
+        for index in range(batch_size):
+            text_len = int(text_lens[index].item())
+            speech_len = int(speech_lens[index].item())
+            text_latents[index, :text_len] = hidden[index, len_cond : len_cond + text_len]
+            speech_latents[index, :speech_len] = hidden[
+                index, speech_start : speech_start + speech_len
+            ]
+        return SimpleNamespace(
+            text_logits=t3.text_head(text_latents),
+            speech_logits=t3.speech_head(speech_latents),
+        )
+
     def _forward(self, samples: list[PrecomputedSample]) -> tuple[torch.Tensor, torch.Tensor]:
         batch = self._make_batch(samples)
-        cond = self._make_cond(samples)
         with self._autocast():
-            out = self.model.t3(
-                t3_cond=cond,
-                text_tokens=batch.text_tokens,
-                text_token_lens=batch.text_token_lens,
-                speech_tokens=batch.speech_tokens,
-                speech_token_lens=batch.speech_token_lens,
-                training=True,
-            )
+            out = self._t3_forward(batch, samples)
             return self._losses(out, batch)
 
     def rows_frozen(self) -> bool:

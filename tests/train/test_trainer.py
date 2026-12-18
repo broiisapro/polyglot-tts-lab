@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 import torch
@@ -124,3 +126,87 @@ def test_adapter_is_saved_after_the_loop_without_a_validation_set(tmp_path: Path
     assert meta["val_loss"] is None
     assert summary.adapter_dir == adapter_dir
     assert summary.best_val_loss is None
+
+
+def _metric_rows(run_dir: Path) -> list[dict[str, Any]]:
+    lines = (run_dir / "metrics.jsonl").read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in lines if line.strip()]
+
+
+def test_metrics_log_validation_loss_at_every_eval(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = build_tiny_trainable(tmp_path / "assets")
+    config = make_config(max_steps=6, ckpt_every=0, eval_every=2)
+    run_dir = tmp_path / "run"
+    trainer = Trainer(model, config, run_dir, adapter_dir=None)
+    values = iter([1.0, 0.5, 0.9])
+    monkeypatch.setattr(trainer, "validate", lambda samples: next(values))
+
+    trainer.train(make_samples(6, seed=1), make_samples(2, seed=2), write_wavs=False)
+
+    val_rows = [
+        (row["step"], row["val_loss"]) for row in _metric_rows(run_dir) if "val_loss" in row
+    ]
+    assert val_rows == [(2, 1.0), (4, 0.5), (6, 0.9)]
+
+
+def test_validation_is_weighted_by_scored_tokens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = build_tiny_trainable(tmp_path / "assets")
+    trainer = Trainer(model, make_config(batch_size=1), tmp_path / "run", adapter_dir=None)
+    samples = make_samples(2, seed=1)
+    losses = {samples[0].utt_id: 1.0, samples[1].utt_id: 3.0}
+
+    def fake_forward(chunk: list[Any]) -> tuple[torch.Tensor, torch.Tensor]:
+        return torch.tensor(losses[chunk[0].utt_id]), torch.tensor(0.0)
+
+    monkeypatch.setattr(trainer, "_forward", fake_forward)
+
+    value = trainer.validate(samples)
+
+    weights = [len(sample.speech_tokens) + 1 for sample in samples]
+    expected = sum(
+        losses[sample.utt_id] * weight for sample, weight in zip(samples, weights, strict=True)
+    ) / sum(weights)
+    assert value == pytest.approx(expected)
+    assert value != pytest.approx(sum(losses.values()) / len(losses))
+
+
+def test_metrics_log_the_lr_used_by_each_optimizer_step(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = build_tiny_trainable(tmp_path / "assets")
+    config = make_config(max_steps=4, ckpt_every=0, eval_every=2, lr=1e-2)
+    run_dir = tmp_path / "run"
+    trainer = Trainer(model, config, run_dir, adapter_dir=None)
+    used: list[float] = []
+    original_step = trainer.optimizer.step
+
+    def recording_step(*args: Any, **kwargs: Any) -> Any:
+        used.append(float(trainer.optimizer.param_groups[0]["lr"]))
+        return original_step(*args, **kwargs)
+
+    monkeypatch.setattr(trainer.optimizer, "step", recording_step)
+
+    trainer.train(make_samples(4, seed=1), make_samples(2, seed=2), write_wavs=False)
+
+    logged = [row["lr"] for row in _metric_rows(run_dir) if "loss" in row]
+    assert logged == pytest.approx(used)
+    assert len(set(used)) > 1
+
+
+def test_metrics_have_no_duplicate_step_rows_after_resume(tmp_path: Path) -> None:
+    config = make_config(max_steps=6, ckpt_every=2, eval_every=2)
+    run_dir = tmp_path / "run"
+    model = build_tiny_trainable(tmp_path / "assets")
+    trainer = Trainer(model, config, run_dir, adapter_dir=None)
+    trainer.train(make_samples(6, seed=1), make_samples(2, seed=2), max_steps=3, write_wavs=False)
+
+    trainer2 = Trainer(model, config, run_dir, adapter_dir=None)
+    trainer2.train(make_samples(6, seed=1), make_samples(2, seed=2), resume=True, write_wavs=False)
+
+    rows = _metric_rows(run_dir)
+    assert [row["step"] for row in rows if "loss" in row] == [1, 2, 3, 4, 5, 6]
+    assert [row["step"] for row in rows if "val_loss" in row] == [2, 4, 6]

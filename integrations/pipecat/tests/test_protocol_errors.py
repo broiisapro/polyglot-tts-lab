@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import AsyncIterator
+from contextlib import suppress
 
 import pytest
 import websockets
@@ -23,6 +24,7 @@ from pipecat.frames.frames import (
     TTSStoppedFrame,
 )
 from pipecat_polyglot_tts import PolyglotTTSService
+from websockets.exceptions import ConnectionClosed
 
 from conftest import start_pipeline
 
@@ -146,3 +148,113 @@ async def test_interruption_sends_cancel_message_to_server(cancel_recording_serv
         assert not [frame for frame in harness.upstream if isinstance(frame, ErrorFrame)]
     finally:
         await harness.close()
+
+
+async def test_cancellation_after_send_keeps_slot_until_cancelled_error(monkeypatch) -> None:
+    received: list[dict[str, object]] = []
+    synthesize_seen = asyncio.Event()
+    second_synthesize_seen = asyncio.Event()
+    cancel_seen = asyncio.Event()
+
+    async def handler(websocket: websockets.ServerConnection) -> None:
+        try:
+            async for raw in websocket:
+                message = json.loads(raw)
+                received.append(message)
+                kind = message.get("type")
+                if kind == "synthesize":
+                    if message.get("text") == "second":
+                        second_synthesize_seen.set()
+                    else:
+                        synthesize_seen.set()
+                    await websocket.send(
+                        json.dumps(
+                            {
+                                "type": "start",
+                                "request_id": message["request_id"],
+                                "sample_rate": 24000,
+                                "encoding": "pcm_s16le",
+                                "channels": 1,
+                            }
+                        )
+                    )
+                    await websocket.send(b"\x00\x00" * 2400)
+                elif kind == "cancel":
+                    cancel_seen.set()
+                    await websocket.send(
+                        json.dumps(
+                            {
+                                "type": "error",
+                                "request_id": message["request_id"],
+                                "code": "cancelled",
+                                "message": "request cancelled",
+                            }
+                        )
+                    )
+        except ConnectionClosed:
+            pass
+
+    async def run_once(service: PolyglotTTSService, text: str, context_id: str) -> object:
+        async for item in service.run_tts(text, context_id):
+            return item
+        return "EMPTY"
+
+    async with websockets.serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        url = f"ws://127.0.0.1:{port}"
+        service = PolyglotTTSService(url=url)
+        websocket = await websockets.connect(f"{url}/v1/stream")
+        service._websocket = websocket
+        try:
+            in_metrics = asyncio.Event()
+            metrics_calls = 0
+
+            async def blocking_metrics(text: str) -> None:
+                nonlocal metrics_calls
+                metrics_calls += 1
+                if metrics_calls == 1:
+                    in_metrics.set()
+                    await asyncio.Event().wait()
+
+            monkeypatch.setattr(service, "start_tts_usage_metrics", blocking_metrics)
+            await service.create_audio_context("ctx-1")
+            task = asyncio.create_task(run_once(service, "first", "ctx-1"))
+            await asyncio.wait_for(in_metrics.wait(), timeout=2.0)
+            await asyncio.wait_for(synthesize_seen.wait(), timeout=2.0)
+            first_request = service._active_request
+            assert first_request is not None
+
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
+            await asyncio.wait_for(cancel_seen.wait(), timeout=2.0)
+
+            assert service._active_request is first_request
+            assert first_request.cancelled is True
+            cancels = [message for message in received if message.get("type") == "cancel"]
+            assert len(cancels) == 1
+            assert cancels[0] == {"type": "cancel", "request_id": first_request.request_id}
+
+            while True:
+                raw = await asyncio.wait_for(websocket.recv(), timeout=2.0)
+                if isinstance(raw, bytes):
+                    continue
+                payload = json.loads(raw)
+                if payload.get("type") == "error":
+                    assert payload["code"] == "cancelled"
+                    break
+            await service._handle_server_message(raw)
+            assert service._active_request is None
+
+            await service.create_audio_context("ctx-2")
+            assert await asyncio.wait_for(run_once(service, "second", "ctx-2"), timeout=2.0) is None
+            await asyncio.wait_for(second_synthesize_seen.wait(), timeout=2.0)
+            assert [
+                message["text"] for message in received if message.get("type") == "synthesize"
+            ] == ["first", "second"]
+            if service._active_request is not None:
+                service._finish_request(service._active_request)
+        finally:
+            with suppress(Exception):
+                await websocket.close()
+            service._websocket = None

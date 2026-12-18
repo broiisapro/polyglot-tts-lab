@@ -6,7 +6,6 @@ import asyncio
 import json
 import uuid
 from collections.abc import AsyncGenerator
-from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
@@ -405,14 +404,22 @@ class PolyglotTTSService(WebsocketTTSService):
                 sent = True
                 await self.start_tts_usage_metrics(text)
             except asyncio.CancelledError:
-                self._finish_request(request)
-                if sent and self._is_websocket_open():
+                if not sent:
+                    self._finish_request(request)
+                else:
                     request.cancelled = True
-                    with suppress(Exception, asyncio.CancelledError):
-                        await asyncio.wait_for(
-                            self._send_json({"type": "cancel", "request_id": request.request_id}),
-                            timeout=0.5,
-                        )
+                    if self._is_websocket_open():
+                        try:
+                            await asyncio.wait_for(
+                                self._send_json(
+                                    {"type": "cancel", "request_id": request.request_id}
+                                ),
+                                timeout=0.5,
+                            )
+                        except Exception as e:  # noqa: BLE001 - socket teardown clears the slot
+                            logger.warning(f"{self}: error sending cancel: {e}")
+                    else:
+                        self._finish_request(request)
                 raise
             except Exception as e:  # noqa: BLE001 - surface transport failures as errors
                 self._finish_request(request)

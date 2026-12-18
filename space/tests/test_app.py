@@ -333,3 +333,22 @@ def test_check_cli_uses_fake_engine_and_prints_space_ok() -> None:
     assert result.returncode == 0, result.stderr
     lines = [line for line in result.stdout.splitlines() if line.strip()]
     assert lines[-1] == "SPACE OK"
+
+
+def test_space_configs_match_repo_configs_byte_for_byte() -> None:
+    repo_configs = SPACE_DIR.parent / "configs"
+    repo_languages = repo_configs / "languages"
+    space_configs = space.SPACE_DIR / "configs"
+    space_languages = space_configs / "languages"
+
+    assert (space_configs / "model.yaml").read_bytes() == (repo_configs / "model.yaml").read_bytes()
+    repo_files = sorted(path.name for path in repo_languages.glob("*.yaml"))
+    space_files = sorted(path.name for path in space_languages.glob("*.yaml"))
+    assert repo_files == space_files
+    assert {Path(name).stem for name in repo_files} == set(server_config.LANGUAGES)
+    for name in repo_files:
+        assert (space_languages / name).read_bytes() == (repo_languages / name).read_bytes()
+    shipped = sorted(
+        str(path.relative_to(space_configs)) for path in space_configs.rglob("*") if path.is_file()
+    )
+    assert shipped == sorted(["model.yaml", *(f"languages/{name}" for name in repo_files)])

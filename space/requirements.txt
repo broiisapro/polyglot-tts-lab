@@ -4,4 +4,4 @@
 # resemble-perth, setuptools<81, ...).
 gradio==6.8.0
 spaces==0.53.0
-polyglot-tts-lab @ git+https://github.com/broiisapro/polyglot-tts-lab.git@ade9e2efc23336c8d5d947bebd4b30c001385746
+polyglot-tts-lab @ git+https://github.com/broiisapro/polyglot-tts-lab.git@826be06e593bf86c50158cc2614f9cc659a49d81

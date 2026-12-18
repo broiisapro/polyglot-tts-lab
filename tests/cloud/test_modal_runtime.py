@@ -29,23 +29,44 @@ class FakeImage:
 
     def __init__(self) -> None:
         self.local_dirs: list[tuple[str, str]] = []
+        self.local_files: list[tuple[str, str]] = []
+        self.copy_flags: list[bool] = []
+        self.ignore: list[str] = []
         self.commands: list[str] = []
         self.pip: list[object] = []
+        self._uncopied_local = False
         FakeImage.instances.append(self)
 
     @classmethod
     def debian_slim(cls, **kwargs: object) -> FakeImage:
         return cls()
 
+    def _build_step(self) -> None:
+        if self._uncopied_local:
+            raise RuntimeError("build step after add_local_* requires copy=True")
+
     def pip_install(self, *args: object, **kwargs: object) -> FakeImage:
+        self._build_step()
         self.pip.append(args)
         return self
 
     def add_local_dir(self, local_path: str, remote_path: str, **kwargs: object) -> FakeImage:
         self.local_dirs.append((str(local_path), str(remote_path)))
+        self.copy_flags.append(bool(kwargs.get("copy", False)))
+        self.ignore.extend(str(pattern) for pattern in kwargs.get("ignore", []))  # type: ignore[union-attr]
+        if not kwargs.get("copy", False):
+            self._uncopied_local = True
+        return self
+
+    def add_local_file(self, local_path: str, remote_path: str, **kwargs: object) -> FakeImage:
+        self.local_files.append((str(local_path), str(remote_path)))
+        self.copy_flags.append(bool(kwargs.get("copy", False)))
+        if not kwargs.get("copy", False):
+            self._uncopied_local = True
         return self
 
     def run_commands(self, *commands: object, **kwargs: object) -> FakeImage:
+        self._build_step()
         self.commands.extend(str(command) for command in commands)
         return self
 
@@ -278,3 +299,64 @@ def test_cloud_run_uses_modal_and_writes_downloads_locally(
     assert point.language == "uk"
     assert point.train_hours == 10.0
     assert (Path("artifacts/adapters/uk/lora/adapter_model.safetensors")).read_bytes() == b"lora"
+
+
+def test_modal_image_copies_without_secrets_or_local_folders(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import fnmatch
+
+    install_fake_modal(monkeypatch)
+    module = importlib.import_module("polyglot_tts.cloud.modal_app")
+    image = FakeImage.instances[0]
+    assert image.local_dirs and all(image.copy_flags)
+    assert image.ignore, "add_local_dir must pass an ignore list"
+    patterns = list(image.ignore)
+
+    def ignored(relative: str) -> bool:
+        parts = relative.split("/")
+        candidates = ["/".join(parts[:i]) for i in range(1, len(parts) + 1)]
+        for pattern in patterns:
+            clean = pattern.removeprefix("/")
+            for candidate in candidates:
+                if fnmatch.fnmatch(candidate, clean):
+                    return True
+                if clean.startswith("**/") and fnmatch.fnmatch(candidate, clean[3:]):
+                    return True
+        return False
+
+    for secret_or_local in (
+        ".env",
+        ".env.local",
+        ".git/config",
+        ".venv/bin/python",
+        ".worktrees/lane/src/file.py",
+        "data/raw/archive.tar.gz",
+        "artifacts/adapters/uk/meta.json",
+        "results/eval/uk.json",
+        "tests/eval/test_x.py",
+        "docs/scaling.md",
+        "site/index.html",
+    ):
+        assert ignored(secret_or_local), (secret_or_local, patterns)
+
+    job = build_job_payload(
+        "uk",
+        10.0,
+        steps=10000,
+        provider="modal",
+        gpu="A100 40GB",
+        cost_usd=11.11,
+    )
+    assert job["upload"]
+    for upload in job["upload"]:
+        relative = (
+            Path(upload).relative_to(Path.cwd()) if Path(upload).is_absolute() else Path(upload)
+        )
+        assert not ignored(relative.as_posix()), (upload, patterns)
+    assert module.APP_DIR == "/app"
+
+    bad = FakeImage()
+    bad.add_local_dir("/tmp/x", remote_path="/x")
+    with pytest.raises(RuntimeError, match="copy=True"):
+        bad.run_commands("true")

@@ -153,6 +153,7 @@ async def test_interruption_sends_cancel_message_to_server(cancel_recording_serv
 async def test_cancellation_after_send_keeps_slot_until_cancelled_error(monkeypatch) -> None:
     received: list[dict[str, object]] = []
     synthesize_seen = asyncio.Event()
+    second_synthesize_seen = asyncio.Event()
     cancel_seen = asyncio.Event()
 
     async def handler(websocket: websockets.ServerConnection) -> None:
@@ -162,7 +163,10 @@ async def test_cancellation_after_send_keeps_slot_until_cancelled_error(monkeypa
                 received.append(message)
                 kind = message.get("type")
                 if kind == "synthesize":
-                    synthesize_seen.set()
+                    if message.get("text") == "second":
+                        second_synthesize_seen.set()
+                    else:
+                        synthesize_seen.set()
                     await websocket.send(
                         json.dumps(
                             {
@@ -231,14 +235,20 @@ async def test_cancellation_after_send_keeps_slot_until_cancelled_error(monkeypa
             assert len(cancels) == 1
             assert cancels[0] == {"type": "cancel", "request_id": first_request.request_id}
 
-            raw = await asyncio.wait_for(websocket.recv(), timeout=2.0)
-            assert isinstance(raw, str)
-            assert json.loads(raw)["code"] == "cancelled"
+            while True:
+                raw = await asyncio.wait_for(websocket.recv(), timeout=2.0)
+                if isinstance(raw, bytes):
+                    continue
+                payload = json.loads(raw)
+                if payload.get("type") == "error":
+                    assert payload["code"] == "cancelled"
+                    break
             await service._handle_server_message(raw)
             assert service._active_request is None
 
             await service.create_audio_context("ctx-2")
             assert await asyncio.wait_for(run_once(service, "second", "ctx-2"), timeout=2.0) is None
+            await asyncio.wait_for(second_synthesize_seen.wait(), timeout=2.0)
             assert [
                 message["text"] for message in received if message.get("type") == "synthesize"
             ] == ["first", "second"]

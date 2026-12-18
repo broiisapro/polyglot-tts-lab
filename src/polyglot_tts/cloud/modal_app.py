@@ -72,9 +72,62 @@ image = (
 )
 volume = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)
 
+_PATH_FLAGS = {
+    "--manifests",
+    "--cache-dir",
+    "--config",
+    "--runs-dir",
+    "--adapters-dir",
+    "--tokenizer-dir",
+    "--model-config",
+    "--items",
+    "--audio-root",
+    "--out",
+}
+
+
+def _app_path(value: str | Path) -> str:
+    """Resolve a job path against `APP_DIR` unless it is already absolute."""
+    path = Path(value)
+    if path.is_absolute():
+        return str(path)
+    return str(Path(APP_DIR) / path)
+
+
+def _resolve_job_paths(job: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of `job` with every relative path anchored at `APP_DIR`."""
+    resolved = dict(job)
+    for key in ("scale_config", "adapter_dir", "result_path", "eval_summary_path"):
+        value = resolved.get(key)
+        if isinstance(value, str):
+            resolved[key] = _app_path(value)
+    for key in ("upload", "download"):
+        entries = resolved.get(key)
+        if isinstance(entries, list):
+            resolved[key] = [
+                _app_path(entry) if isinstance(entry, str) else entry for entry in entries
+            ]
+    commands = resolved.get("commands")
+    if isinstance(commands, list):
+        resolved_commands: list[list[str]] = []
+        for command in commands:
+            resolved_command: list[str] = []
+            resolve_next = False
+            for token in command:
+                if resolve_next:
+                    resolved_command.append(_app_path(token))
+                    resolve_next = False
+                else:
+                    resolved_command.append(token)
+                    resolve_next = token in _PATH_FLAGS
+            resolved_commands.append(resolved_command)
+        resolved["commands"] = resolved_commands
+    return resolved
+
 
 def _persist_outputs_to_volume(job: dict[str, Any]) -> None:
     """Copy the adapter and evaluation outputs onto the mounted volume."""
+    job = _resolve_job_paths(job)
     volume_root = Path(VOLUME_MOUNT)
     volume_root.mkdir(parents=True, exist_ok=True)
     adapter = Path(job["adapter_dir"])
@@ -99,7 +152,8 @@ def _persist_outputs_to_volume(job: dict[str, Any]) -> None:
 )  # type: ignore[untyped-decorator]
 def run_scaling_job(job: dict[str, Any]) -> dict[str, Any]:
     """Run precompute -> train -> eval in the cloud GPU container."""
-    for command in job["commands"]:
+    remote_job = _resolve_job_paths(job)
+    for command in remote_job["commands"]:
         completed = subprocess.run(
             command,
             cwd=APP_DIR if Path(APP_DIR).is_dir() else None,
@@ -112,8 +166,8 @@ def run_scaling_job(job: dict[str, Any]) -> dict[str, Any]:
                 f"cloud command failed ({completed.returncode}): {' '.join(command)}: "
                 f"{completed.stderr[-1000:]}"
             )
-    _persist_outputs_to_volume(job)
-    return collect_remote_outcome(job)
+    _persist_outputs_to_volume(remote_job)
+    return collect_remote_outcome(remote_job)
 
 
 @app.local_entrypoint()  # type: ignore[untyped-decorator]

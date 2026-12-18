@@ -18,6 +18,7 @@ token and merges its padded KV cache into the active batch.
 
 from __future__ import annotations
 
+import contextlib
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
@@ -323,9 +324,11 @@ class BatchedDecoder:
             )
             token_tensor, token = self._sample_one(state, logits_step)
             step_token = self._record_sample(state, token_tensor, token)
-        self._slots[slot] = state
         if not state.finished:
             self._merge_admitted_cache(state, output.past_key_values)
+        self._slots[slot] = state
+        if not state.finished:
+            self._trim_unused_columns()
         return step_token
 
     def cancel(self, index: int) -> None:
@@ -674,6 +677,7 @@ class BatchedDecoder:
             return
         if self._past is not None:
             old_rows = {slot: pos for pos, slot in enumerate(self._row_slots)}
+            prepared: list[tuple[Any, torch.Tensor, torch.Tensor]] = []
             for layer_idx, old_layer in enumerate(self._past.layers):
                 old_keys = old_layer.keys
                 old_values = old_layer.values
@@ -701,6 +705,9 @@ class BatchedDecoder:
                         old_rows_slice = slice(2 * old_pos, 2 * old_pos + 2)
                         new_keys[rows, :, :old_width, :] = old_keys[old_rows_slice]
                         new_values[rows, :, :old_width, :] = old_values[old_rows_slice]
+                prepared.append((old_layer, new_keys, new_values))
+            # Commit only after every layer has been allocated and filled.
+            for old_layer, new_keys, new_values in prepared:
                 old_layer.keys = new_keys
                 old_layer.values = new_values
             for other in existing:
@@ -708,7 +715,6 @@ class BatchedDecoder:
             self._cache_width = width
             self._row_slots = new_slots
         state.valid = [True] * state.prefill_len + [False] * (width - state.prefill_len)
-        self._trim_unused_columns()
 
     def close(self) -> None:
         """Restore attention state and release the KV cache."""
@@ -806,8 +812,15 @@ class ChatterboxBatchStream:
         if self._closed:
             raise RuntimeError("batch stream is closed")
         item = self._decoder.admit(request)
-        self._emitters[item.index] = self._new_emitter(item.index)
-        return self._process_item(item)
+        slot = int(item.index)
+        try:
+            self._emitters[slot] = self._new_emitter(slot)
+            return self._process_item(item)
+        except BaseException:
+            self._emitters.pop(slot, None)
+            with contextlib.suppress(Exception):
+                self._decoder.cancel(slot)
+            raise
 
     def step(self) -> list[BatchUpdate]:
         """Advance one decoding step and return updates with any ready chunks."""

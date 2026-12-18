@@ -25,6 +25,7 @@ from polyglot_tts.cloud.guard import (
     require_spend_approval,
     reserve_spend,
 )
+from tests.cloud.helpers import prepare_cloud_uploads
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -204,6 +205,7 @@ def test_cloud_failed_run_still_reserves_spend_and_counts_against_budget(
 ) -> None:
     configs = tmp_path / "configs"
     shutil.copytree(REPO_ROOT / "configs", configs)
+    prepare_cloud_uploads(tmp_path, "uk")
     (configs / "scale" / "throughput.json").write_text(
         json.dumps(
             {

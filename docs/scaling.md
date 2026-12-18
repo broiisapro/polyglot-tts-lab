@@ -201,6 +201,14 @@ the ledger.
 
 ### Run flow
 
+When `--hours` is capped at a language's available training hours, the job
+keeps the requested budget label and built data folder
+(`data/processed/<lang>/h<requested>/`, `configs/scale/<lang>-<requested>h.yaml`,
+`results/scaling/<lang>-<requested>h.json`) while the planned steps and cost
+stay capped. Before any spend reservation or Modal call, `ptl cloud run` checks
+locally that every upload path exists and exits 1 listing missing paths without
+touching the ledger.
+
 `ptl cloud run` builds a job payload (validated by tests) and calls the Modal
 app in `src/polyglot_tts/cloud/modal_app.py` (`App("polyglot-tts-scale")`,
 GPU `A100-40GB`). The Modal image bakes in the project directory with

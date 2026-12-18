@@ -68,10 +68,12 @@ def test_cloud_run_reads_approvals_from_environment(
     from typer.testing import CliRunner
 
     from polyglot_tts.cloud import cli as cloud_cli
+    from tests.cloud.helpers import prepare_cloud_uploads
     from tests.cloud.test_cloud import copy_configs, throughput_file
 
     monkeypatch.chdir(tmp_path)
     copy_configs(tmp_path)
+    prepare_cloud_uploads(tmp_path, "uk")
     cfg = throughput_file(tmp_path, precompute_hours=0.0, eval_hours=0.0)
     approvals = tmp_path / "custom-approvals.md"
     approvals.write_text("APPROVED cloud-spend 50\n", encoding="utf-8")

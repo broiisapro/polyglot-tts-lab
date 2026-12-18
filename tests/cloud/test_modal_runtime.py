@@ -20,6 +20,7 @@ from polyglot_tts.cloud.pipeline import (
     materialize_remote_outcome,
 )
 from polyglot_tts.eval.scaling import ScalingPoint
+from tests.cloud.helpers import prepare_cloud_uploads
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -218,6 +219,7 @@ def test_cloud_run_uses_modal_and_writes_downloads_locally(
 ) -> None:
     configs = tmp_path / "configs"
     shutil.copytree(REPO_ROOT / "configs", configs)
+    prepare_cloud_uploads(tmp_path, "uk")
     approvals = tmp_path / "APPROVALS.md"
     approvals.write_text("APPROVED cloud-spend 50\n", encoding="utf-8")
     throughput = tmp_path / "throughput.json"

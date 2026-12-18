@@ -22,6 +22,7 @@ from polyglot_tts.cloud.guard import (
 )
 from polyglot_tts.cloud.pipeline import build_job_payload, collect_remote_outcome
 from polyglot_tts.cloud.plan import estimate_plan, load_throughput_config
+from tests.cloud.helpers import prepare_cloud_uploads
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -155,6 +156,7 @@ def test_cloud_run_ledger_timeout_and_cumulative_refusal(
 ) -> None:
     configs = tmp_path / "configs"
     shutil.copytree(REPO_ROOT / "configs", configs)
+    prepare_cloud_uploads(tmp_path, "uk")
     (configs / "scale" / "throughput.json").write_text(
         json.dumps(
             {

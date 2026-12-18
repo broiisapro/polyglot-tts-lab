@@ -22,6 +22,7 @@ from polyglot_tts.cloud.guard import (
 from polyglot_tts.cloud.pipeline import (
     build_job_payload,
     materialize_remote_outcome,
+    validate_job_uploads,
 )
 from polyglot_tts.cloud.plan import (
     DEFAULT_THROUGHPUT_CONFIG,
@@ -157,29 +158,24 @@ def run_command(
         typer.echo(f"error: {error}", err=True)
         raise typer.Exit(code=USAGE_EXIT) from error
     row = plan.rows[0]
+    budget_hours = row.requested_hours
     approvals_file = approvals
-    if dry_run:
-        try:
-            spent = ledger_spent(spend_ledger)
-            budget = require_spend_approval(
-                row.cost_usd,
-                confirm_spend=confirm_spend,
-                approvals_path=approvals_file,
-                spent_usd=spent,
-            )
-            timeout_s = compute_timeout_seconds(
-                remaining_budget_usd=budget - spent,
-                gpu_usd_per_hour=plan.gpu_usd_per_hour,
-                estimated_cost_usd=row.cost_usd,
-            )
-        except (SpendGuardError, ValueError) as error:
-            typer.echo(f"error: {error}", err=True)
-            raise typer.Exit(code=RUNTIME_EXIT) from error
-        scale_config = write_scale_config(lang, row.hours, out_dir=scale_dir)
+
+    def approval_line(budget: float, spent: float) -> str:
+        return (
+            f"lang={lang} hours={format_hours(budget_hours)} steps={row.steps} "
+            f"cost_usd={row.cost_usd:.2f} approved_budget_usd={budget:.2f} "
+            f"spent_usd={spent:.2f}"
+        )
+
+    def prepare_job(timeout_s: int) -> tuple[Path, dict[str, Any]]:
+        scale_config = write_scale_config(
+            lang, budget_hours, out_dir=scale_dir, max_steps=row.steps
+        )
         model_config = write_cloud_model_config(scale_dir / "model_cuda.json")
         job = build_job_payload(
             lang,
-            row.hours,
+            budget_hours,
             steps=row.steps,
             provider=plan.provider,
             gpu=plan.gpu,
@@ -188,18 +184,44 @@ def run_command(
             cloud_model_config=model_config,
             timeout_s=timeout_s,
         )
-        approval_line = (
-            f"lang={lang} hours={format_hours(row.hours)} steps={row.steps} "
-            f"cost_usd={row.cost_usd:.2f} approved_budget_usd={budget:.2f} "
-            f"spent_usd={spent:.2f}"
+        validate_job_uploads(job)
+        return scale_config, job
+
+    try:
+        spent = ledger_spent(spend_ledger)
+        budget = require_spend_approval(
+            row.cost_usd,
+            confirm_spend=confirm_spend,
+            approvals_path=approvals_file,
+            spent_usd=spent,
         )
-        typer.echo(
-            f"CLOUD RUN DRY-RUN {approval_line} timeout_s={timeout_s} scale_config={scale_config}"
+        timeout_s = compute_timeout_seconds(
+            remaining_budget_usd=budget - spent,
+            gpu_usd_per_hour=plan.gpu_usd_per_hour,
+            estimated_cost_usd=row.cost_usd,
         )
+    except (SpendGuardError, ValueError) as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(code=RUNTIME_EXIT) from error
+
+    if dry_run:
+        try:
+            scale_config, job = prepare_job(timeout_s)
+        except (OSError, ValueError) as error:
+            typer.echo(f"error: {error}", err=True)
+            raise typer.Exit(code=RUNTIME_EXIT) from error
+        line = approval_line(budget, spent)
+        typer.echo(f"CLOUD RUN DRY-RUN {line} timeout_s={timeout_s} scale_config={scale_config}")
         typer.echo("upload=" + ",".join(job["upload"]))
         typer.echo("download=" + ",".join(job["download"]))
         typer.echo(f"result={job['result_path']}")
         return
+
+    try:
+        _scale_config, provisional_job = prepare_job(timeout_s)
+    except (OSError, ValueError) as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(code=RUNTIME_EXIT) from error
 
     try:
         modal_app = importlib.import_module("polyglot_tts.cloud.modal_app")
@@ -210,7 +232,7 @@ def run_command(
         reservation = reserve_spend(
             spend_ledger,
             lang=lang,
-            hours=row.hours,
+            hours=budget_hours,
             estimated_cost_usd=row.cost_usd,
             gpu_usd_per_hour=plan.gpu_usd_per_hour,
             provider=plan.provider,
@@ -224,29 +246,14 @@ def run_command(
     timeout_s = reservation.timeout_s
     budget = reservation.budget_usd
     spent = reservation.spent_before_usd
-    approval_line = (
-        f"lang={lang} hours={format_hours(row.hours)} steps={row.steps} "
-        f"cost_usd={row.cost_usd:.2f} approved_budget_usd={budget:.2f} "
-        f"spent_usd={spent:.2f}"
-    )
+    line = approval_line(budget, spent)
+    job = dict(provisional_job)
+    job["timeout_s"] = float(timeout_s)
     exit_code: int | None = None
     written_paths: list[Path] = []
     succeeded = False
     try:
-        scale_config = write_scale_config(lang, row.hours, out_dir=scale_dir)
-        model_config = write_cloud_model_config(scale_dir / "model_cuda.json")
-        job = build_job_payload(
-            lang,
-            row.hours,
-            steps=row.steps,
-            provider=plan.provider,
-            gpu=plan.gpu,
-            cost_usd=row.cost_usd,
-            scale_config=scale_config,
-            cloud_model_config=model_config,
-            timeout_s=timeout_s,
-        )
-        job_path = scale_dir / f"job-{lang}-{format_hours(row.hours)}h.json"
+        job_path = scale_dir / f"job-{lang}-{format_hours(budget_hours)}h.json"
         job_path.write_text(json.dumps(job, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         try:
             call = modal_app.run_scaling_job
@@ -278,4 +285,4 @@ def run_command(
         (path for path in written_paths if str(path).startswith(str(Path("results")))),
         written_paths[-1],
     )
-    typer.echo(f"CLOUD RUN {approval_line} -> {written} adapter={job['adapter_dir']}")
+    typer.echo(f"CLOUD RUN {line} -> {written} adapter={job['adapter_dir']}")

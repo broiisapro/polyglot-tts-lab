@@ -161,6 +161,18 @@ def build_job_payload(
     }
 
 
+def validate_job_uploads(job: dict[str, Any]) -> None:
+    """Raise when any local upload path in a job payload does not exist."""
+    upload = job.get("upload")
+    if not isinstance(upload, list):
+        raise ValueError("cloud job payload has no upload list")
+    missing = [str(path) for path in upload if not Path(path).exists()]
+    if missing:
+        raise FileNotFoundError(
+            "cloud job upload path(s) do not exist locally: " + ", ".join(missing)
+        )
+
+
 def _collect_adapter_files(adapter_dir: str | Path) -> dict[str, str]:
     root = Path(adapter_dir)
     files: dict[str, str] = {}

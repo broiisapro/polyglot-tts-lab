@@ -34,7 +34,6 @@ from polyglot_tts.train.trainer import Trainer, build_trainable_model, new_run_d
 from polyglot_tts.types import Audio, SynthRequest
 
 SMOKE_STEPS = 20
-RECORDED_FALLBACK_DIR = Path("tests/fixtures/recorded_asr/fake.json")
 
 
 def _find_repo_file(relative: Path) -> Path:
@@ -180,21 +179,11 @@ def run_smoke(
             synth_s[f"{system}/{item['utt_id']}"] = result.compute_s
 
     asr_settings = eval_config.asr
-    backend: Any
-    fallback = False
-    try:
-        backend = build_asr_backend(asr_settings.backend, asr_settings)
-        scored = {
-            system: _score(backend, language.whisper_code, system, items, audio_by_key)
-            for system in ("base", "ft")
-        }
-    except Exception:
-        backend = build_asr_backend("recorded", recorded_path=RECORDED_FALLBACK_DIR)
-        fallback = True
-        scored = {
-            system: _score(backend, language.whisper_code, system, items, audio_by_key)
-            for system in ("base", "ft")
-        }
+    backend: Any = build_asr_backend(asr_settings.backend, asr_settings)
+    scored = {
+        system: _score(backend, language.whisper_code, system, items, audio_by_key)
+        for system in ("base", "ft")
+    }
 
     def mean_cer(entries: list[dict[str, Any]]) -> float:
         return sum(float(entry["cer"]) for entry in entries) / len(entries)
@@ -208,7 +197,6 @@ def run_smoke(
         "asr": {
             "backend": backend.name,
             "model": getattr(backend, "model", "synthetic"),
-            "fallback": fallback,
         },
         "sentences": [
             {

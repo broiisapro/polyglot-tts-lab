@@ -177,6 +177,7 @@ def run_command(
         job = build_job_payload(
             lang,
             budget_hours,
+            effective_hours=row.hours,
             steps=row.steps,
             provider=plan.provider,
             gpu=plan.gpu,

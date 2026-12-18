@@ -203,10 +203,13 @@ the ledger.
 ### Run flow
 
 When `--hours` is capped at a language's available training hours, the job
-keeps the requested budget label and built data folder
-(`data/processed/<lang>/h<requested>/`, `configs/scale/<lang>-<requested>h.yaml`,
-`results/scaling/<lang>-<requested>h.json`) while the planned steps and cost
-stay capped. Before any spend reservation or Modal call, `ptl cloud run` checks
+keeps the requested budget label for the built data folder and config/job file
+names (`data/processed/<lang>/h<requested>/`,
+`configs/scale/<lang>-<requested>h.yaml`, `job-<lang>-<requested>h.json`), while
+the scaling result and its `ScalingPoint.train_hours` use the effective training
+hours (`results/scaling/<lang>-<effective>h.json`, e.g. a 10 h request capped at
+7.5 available hours writes `pa-7.5h.json` with `train_hours = 7.5`) and the
+planned steps and cost stay capped. Before any spend reservation or Modal call, `ptl cloud run` checks
 locally that every upload path exists and exits 1 listing missing paths without
 touching the ledger.
 

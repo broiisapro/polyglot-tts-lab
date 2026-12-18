@@ -338,3 +338,38 @@ def test_check_rejects_an_oversized_dialogue_mp3(base_audio: Path, tmp_path: Pat
     checked = site_check.check_site(dist)
     assert not checked.ok
     assert any("line_01.mp3" in problem and "oversized" in problem for problem in checked.problems)
+
+
+def test_check_rejects_dialogue_file_set_mismatch(base_audio: Path, tmp_path: Path) -> None:
+    results = copy_results(tmp_path)
+    audio = tmp_path / "audio"
+    shutil.copytree(base_audio, audio)
+    dialogue = audio / "dialogue"
+    dialogue.mkdir(parents=True)
+    (dialogue / "line_01.mp3").write_bytes(b"ID3fake-mp3-bytes")
+    dist = tmp_path / "dist"
+    build_html(results, audio, dist)
+    built_dialogue = dist / "audio" / "dialogue"
+    (built_dialogue / "line_01.mp3").rename(built_dialogue / "line_02.mp3")
+    checked = site_check.check_site(dist)
+    assert not checked.ok
+    assert any("line_02.mp3" in problem and "dialogue" in problem for problem in checked.problems)
+
+
+def test_check_rejects_an_empty_benchmarks_table(base_audio: Path, tmp_path: Path) -> None:
+    results = copy_results(tmp_path)
+    dist = tmp_path / "dist"
+    html = build_html(results, base_audio, dist)
+    assert 'id="benchmarks"' in html
+    start = html.index('<section class="benchmarks"')
+    end = html.index("</section>", start) + len("</section>")
+    section = html[start:end]
+    empty = (
+        section[: section.index("<tbody>")]
+        + "<tbody>\n      </tbody>"
+        + section[section.index("</tbody>") + len("</tbody>") :]
+    )
+    (dist / "index.html").write_text(html[:start] + empty + html[end:], encoding="utf-8")
+    checked = site_check.check_site(dist)
+    assert not checked.ok
+    assert any("benchmarks table is empty" in problem for problem in checked.problems)

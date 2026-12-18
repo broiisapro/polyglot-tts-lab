@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import pytest
+
 from polyglot_tts.audio import save_wav
 from polyglot_tts.eval.cli import evaluate_codeswitch, evaluate_language
 from polyglot_tts.eval.runner import audio_path, load_eval_items
@@ -44,6 +46,8 @@ def test_adapter_audio_root_scopes_explicit_adapter(tmp_path: Path) -> None:
     hashed_two = adapter_audio_root(root, "/tmp/adapters", "b" * 64)
     assert hashed_one != hashed_two
     assert hashed_one == adapter_audio_root(root, "hf://other/repo/pa", "a" * 64)
+    with pytest.raises(ValueError, match="non-empty"):
+        adapter_audio_root(root, "")
 
 
 def test_evaluate_language_with_adapter_ignores_stale_default_ft_clips(

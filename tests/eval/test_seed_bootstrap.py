@@ -166,6 +166,9 @@ def test_multi_seed_gt_has_no_seed_fields(tmp_path: Path) -> None:
         seeds=2,
         audio_root=tmp_path / "audio",
     )
+    assert summary.n_utts == len(items)
+    assert summary.n_rows == len(rows)
+    assert summary.n_rows > summary.n_utts
     gt = summary.systems["gt"]
     assert gt.cer_seed_mean is None
     assert gt.cer_seed_std is None

@@ -138,6 +138,9 @@ def test_modal_app_mounts_project_data_and_output_volume(
     assert isinstance(volumes, dict) and len(volumes) == 1
     assert any(isinstance(volume, FakeVolume) for volume in volumes.values())
     assert function_kwargs["gpu"] == "A100-40GB"
+    default_roots = [Path(local).resolve() for local, _remote in image.local_dirs]
+    assert all(root != REPO_ROOT for root in default_roots)
+    assert not any((REPO_ROOT / "data" / "processed") in root.parents for root in default_roots)
 
     job = build_job_payload(
         "uk",
@@ -147,10 +150,25 @@ def test_modal_app_mounts_project_data_and_output_volume(
         gpu="A100 40GB",
         cost_usd=11.11,
     )
-    mounted_roots = [Path(local).resolve() for local, _remote in image.local_dirs]
+    job_image = module.build_image_for_job(job)
+    mounted_files = [Path(local).resolve() for local, _remote in job_image.local_files]
+    mounted_roots = [Path(local).resolve() for local, _remote in job_image.local_dirs]
     for upload in job["upload"]:
         resolved = Path(upload).resolve()
-        assert any(resolved == root or root in resolved.parents for root in mounted_roots), upload
+        assert resolved in mounted_files or any(
+            resolved == root or root in resolved.parents for root in mounted_roots
+        ), upload
+    for expected in (
+        REPO_ROOT / "src",
+        REPO_ROOT / "pyproject.toml",
+        REPO_ROOT / "uv.lock",
+        REPO_ROOT / "LICENSE",
+    ):
+        resolved = expected.resolve()
+        assert resolved in mounted_files or any(
+            resolved == root or root in resolved.parents for root in mounted_roots
+        ), expected
+    assert not any("pa" in root.parts for root in mounted_roots)
 
 
 def test_remote_outcome_returns_adapter_and_materializes_every_download(
@@ -447,3 +465,36 @@ def test_modal_image_installs_into_the_running_interpreter_and_docs_the_smoke_ch
     assert "modal shell" in docs
     assert "polyglot_tts" in docs
     assert "before any paid run" in docs
+
+
+def test_build_image_for_job_mounts_only_job_allowlist_and_static_files(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_fake_modal(monkeypatch)
+    module = importlib.import_module("polyglot_tts.cloud.modal_app")
+    job = build_job_payload(
+        "uk",
+        10.0,
+        steps=10000,
+        provider="modal",
+        gpu="A100 40GB",
+        cost_usd=11.11,
+    )
+    image = module.build_image_for_job(job)
+    assert image.copy_flags and all(image.copy_flags)
+    root_mounts = [Path(local).resolve() for local, _remote in image.local_dirs]
+    file_mounts = [Path(local).resolve() for local, _remote in image.local_files]
+    assert REPO_ROOT.resolve() not in root_mounts
+    assert (REPO_ROOT / "LICENSE").resolve() in file_mounts
+    for other_lang in ("pa", "ta", "bn", "ur", "fa", "vi", "ro"):
+        assert not any(
+            f"data/processed/{other_lang}" in str(item) for item in root_mounts + file_mounts
+        )
+    assert (REPO_ROOT / "data/processed/uk/h10/train.jsonl").resolve() in file_mounts
+    relative_roots = {
+        item.relative_to(REPO_ROOT).as_posix()
+        for item in root_mounts
+        if item.is_relative_to(REPO_ROOT)
+    }
+    assert "src" in relative_roots
+    assert image.ignore

@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from polyglot_tts.data.build import build_fleurs_manifests
+import pytest
+
+from polyglot_tts.data.build import (
+    FLEURS_TRAIN_MAX_DURATION_S,
+    FLEURS_TRAIN_MIN_DURATION_S,
+    build_fleurs_manifests,
+)
+from polyglot_tts.data.fleurs import iter_fleurs_clips
 from tests.data.test_build import _eval_jsonl, _pa_config, _train_parquet
 
 
@@ -30,15 +37,21 @@ def test_fleurs_nested_subsets_and_same_val_across_hours(tmp_path: Path) -> None
     assert val_sets[0.001] == val_sets[0.002] == val_sets[0.004]
     assert train_sets[0.001] < train_sets[0.002] < train_sets[0.004]
     assert train_sets[0.004].isdisjoint(val_sets[0.004])
+    expected_available = (
+        sum(
+            clip.duration_s
+            for clip in iter_fleurs_clips(parquet)
+            if FLEURS_TRAIN_MIN_DURATION_S <= clip.duration_s <= FLEURS_TRAIN_MAX_DURATION_S
+            and clip.text.strip()
+        )
+        / 3600.0
+    )
+    assert expected_available > 0.0
     for hours, result in results.items():
         assert {row.split for row in result.train_rows} == {"train"}
         assert {row.split for row in result.val_rows} == {"val"}
         assert result.train_hours >= hours
-        assert (
-            result.available_hours
-            == sum(row.duration_s for row in [*result.train_rows, *result.val_rows]) / 3600.0
-            or result.available_hours > 0
-        )
+        assert result.available_hours == pytest.approx(expected_available)
 
     # Same budget is deterministic across runs.
     first_train = (tmp_path / "out-0.002" / "pa" / "h0.002" / "train.jsonl").read_bytes()

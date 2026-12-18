@@ -75,7 +75,7 @@ jobs:
       - name: Sync dependencies with the integrations extra
         run: uv sync --frozen --extra integrations
       - name: Mypy LiveKit plugin
-        run: uv run mypy --ignore-missing-imports --allow-any-generics --disable-error-code=assignment integrations/livekit/src
+        run: uv run mypy --ignore-missing-imports --allow-any-generics integrations/livekit/src
       - name: LiveKit integration tests
         run: uv run pytest integrations/livekit -q
       - name: Sync the LiveKit environment
@@ -85,7 +85,7 @@ jobs:
       - name: Sync the Pipecat environment
         run: uv sync --project integrations/pipecat --frozen
       - name: Mypy Pipecat plugin
-        run: uv run --project integrations/pipecat --with mypy mypy --config-file=/dev/null --ignore-missing-imports --allow-any-generics --disable-error-code=arg-type integrations/pipecat/src
+        run: uv run --project integrations/pipecat --with mypy mypy --config-file=/dev/null --ignore-missing-imports --allow-any-generics integrations/pipecat/src
       - name: Pipecat integration tests
         run: uv run --project integrations/pipecat pytest integrations/pipecat -q
       - name: Pipecat foundational example

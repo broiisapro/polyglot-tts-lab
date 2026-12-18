@@ -368,6 +368,39 @@ async def test_slow_stream_survives_short_stop_frame_timeout(server_factory, mak
     assert sum(isinstance(frame, TTSStoppedFrame) for frame in harness.downstream) == 1
 
 
+async def test_connect_restarts_a_finished_receive_task(server_factory, make_pipeline) -> None:
+    synth = FakeSynthesizer(record=True)
+    server = server_factory(synthesizer=synth)
+    service = make_service(server, reconnect_on_error=False)
+    harness = await make_pipeline(service)
+
+    await speak_sentence(harness, PROMPT, stopped_count=1)
+    old_task = service._receive_task
+    assert old_task is not None
+    old_websocket = service._websocket
+    assert old_websocket is not None
+    await old_websocket.close()
+    await asyncio.wait_for(old_task, timeout=2.0)
+    assert service._receive_task is old_task and old_task.done()
+
+    await service._connect()
+    assert service._is_websocket_open()
+    assert (
+        service._receive_task is not None
+        and service._receive_task is not old_task
+        and not service._receive_task.done()
+    )
+
+    await harness.send(TTSSpeakFrame("ਛੋਟਾ"))
+    await harness.wait_down(
+        lambda frames: sum(isinstance(frame, TTSStoppedFrame) for frame in frames) >= 2,
+        timeout=2.0,
+    )
+    assert service._receive_task is not None and not service._receive_task.done()
+    audio = frame_audio_bytes(harness.downstream)
+    assert len(audio) // 2 == expected_samples(PROMPT) + expected_samples("ਛੋਟਾ")
+
+
 async def test_long_text_is_split_into_requests(server_factory, make_pipeline) -> None:
     synth = FakeSynthesizer(record=True)
     server = server_factory(synthesizer=synth)

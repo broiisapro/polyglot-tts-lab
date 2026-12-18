@@ -10,6 +10,7 @@ import pytest
 from typer.testing import CliRunner
 
 from polyglot_tts.cli import app
+from polyglot_tts.config import load_language_configs
 from polyglot_tts.publish import card as publish_card
 from polyglot_tts.publish import plan as publish_plan
 from polyglot_tts.publish import publisher
@@ -267,3 +268,52 @@ def test_cli_dry_run_works_on_fixture_results_without_artifacts(tmp_path: Path) 
     plan = json.loads((out / "upload-plan.json").read_text(encoding="utf-8"))
     assert plan["files"] == []
     assert plan["languages"] == []
+
+
+def test_card_data_source_bullets_are_generated_from_configs() -> None:
+    configs = load_language_configs(Path("configs/languages"))
+    card = publish_card.generate_card(
+        repo_id=REPO_ID, results=FIXTURE_RESULTS, uploaded_languages=("pa", "uk")
+    )
+    lines = card.splitlines()
+    fleurs_codes = [code for code, cfg in configs.items() if cfg.train_source == "fleurs"]
+    cv_codes = [code for code, cfg in configs.items() if cfg.train_source == "cv"]
+    assert "95%" not in card
+    assert "bootstrap confidence" not in card
+    fleurs_bullet = next(line for line in lines if line.startswith("- FLEURS"))
+    assert f"training data for {', '.join(f'`{code}`' for code in fleurs_codes)}" in fleurs_bullet
+    cv_bullets = [line for line in lines if line.startswith("- Common Voice")]
+    if cv_codes:
+        assert len(cv_bullets) == 1
+        assert f"training data for {', '.join(f'`{code}`' for code in cv_codes)}" in cv_bullets[0]
+        for code in fleurs_codes:
+            assert f"`{code}`" not in cv_bullets[0]
+    else:
+        assert cv_bullets == []
+
+
+def test_plan_requires_every_loader_file(tmp_path: Path) -> None:
+    adapters, tokenizer = workspace(tmp_path)
+    (adapters / "pa" / "text_rows.safetensors").unlink()
+    with pytest.raises(publish_plan.PublishError, match="text_rows.safetensors"):
+        publish_plan.build_plan(repo_id=REPO_ID, adapters_dir=adapters, tokenizer_dir=tokenizer)
+
+    adapters, tokenizer = workspace(tmp_path / "second")
+    (adapters / "ta" / "lora" / "adapter_config.json").unlink()
+    with pytest.raises(publish_plan.PublishError, match="adapter_config.json"):
+        publish_plan.build_plan(repo_id=REPO_ID, adapters_dir=adapters, tokenizer_dir=tokenizer)
+
+    adapters, tokenizer = workspace(tmp_path / "third")
+    (adapters / "pa" / "lora" / "adapter_model.safetensors").unlink()
+    with pytest.raises(publish_plan.PublishError, match="adapter_model.safetensors"):
+        publish_plan.build_plan(repo_id=REPO_ID, adapters_dir=adapters, tokenizer_dir=tokenizer)
+
+    adapters, tokenizer = workspace(tmp_path / "fourth")
+    (tokenizer / "mtl_extended.json").unlink()
+    with pytest.raises(publish_plan.PublishError, match="mtl_extended.json"):
+        publish_plan.build_plan(repo_id=REPO_ID, adapters_dir=adapters, tokenizer_dir=tokenizer)
+
+    adapters, tokenizer = workspace(tmp_path / "fifth")
+    (tokenizer / "added_tokens.json").unlink()
+    with pytest.raises(publish_plan.PublishError, match="added_tokens.json"):
+        publish_plan.build_plan(repo_id=REPO_ID, adapters_dir=adapters, tokenizer_dir=tokenizer)

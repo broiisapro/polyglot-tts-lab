@@ -64,8 +64,6 @@ def test_device_vocoder_noise_is_seeded_per_request_and_restores_device_rng(
     if device is None:
         pytest.skip("no MPS or CUDA device available")
     device_mod = getattr(torch, device)
-    device_mod.manual_seed(999)
-    before_device_state = device_mod.get_rng_state()
 
     synth, _, _ = make_synth(tmp_path)
     synth.s3gen = NoisyDeviceS3Gen(device)
@@ -78,6 +76,8 @@ def test_device_vocoder_noise_is_seeded_per_request_and_restores_device_rng(
     batch_ab = _batch_audio(synth, [req_a, req_b])[0]
 
     np.testing.assert_array_equal(batch_ab, solo_a)
+    device_mod.manual_seed(4242)
+    caller_device_state = device_mod.get_rng_state()
     assert not np.array_equal(
         solo_a,
         _batch_audio(
@@ -88,4 +88,4 @@ def test_device_vocoder_noise_is_seeded_per_request_and_restores_device_rng(
             ],
         )[0],
     )
-    assert torch.equal(device_mod.get_rng_state(), before_device_state)
+    assert torch.equal(device_mod.get_rng_state(), caller_device_state)

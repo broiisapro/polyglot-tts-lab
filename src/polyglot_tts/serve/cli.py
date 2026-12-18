@@ -233,6 +233,8 @@ def say(
     """
     if system not in ("base", "ft"):
         raise typer.BadParameter(f"--system must be base or ft, got {system!r}")
+    if adapter is not None and url != client.DEFAULT_URL:
+        raise typer.BadParameter("--adapter cannot be combined with --url")
     try:
         if adapter is not None:
             from polyglot_tts.model.adapters import resolve_adapter_source

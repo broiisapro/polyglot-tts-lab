@@ -10,7 +10,7 @@ import pytest
 from typer.testing import CliRunner
 
 from polyglot_tts.cli import app
-from polyglot_tts.config import load_language_configs
+from polyglot_tts.config import LANGUAGES, load_language_configs
 from polyglot_tts.publish import card as publish_card
 from polyglot_tts.publish import plan as publish_plan
 from polyglot_tts.publish import publisher
@@ -276,8 +276,8 @@ def test_card_data_source_bullets_are_generated_from_configs() -> None:
         repo_id=REPO_ID, results=FIXTURE_RESULTS, uploaded_languages=("pa", "uk")
     )
     lines = card.splitlines()
-    fleurs_codes = [code for code, cfg in configs.items() if cfg.train_source == "fleurs"]
-    cv_codes = [code for code, cfg in configs.items() if cfg.train_source == "cv"]
+    fleurs_codes = [code for code in LANGUAGES if configs[code].train_source == "fleurs"]
+    cv_codes = [code for code in LANGUAGES if configs[code].train_source == "cv"]
     assert "95%" not in card
     assert "bootstrap confidence" not in card
     fleurs_bullet = next(line for line in lines if line.startswith("- FLEURS"))

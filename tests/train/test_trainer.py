@@ -12,6 +12,7 @@ from peft import get_peft_model_state_dict
 from safetensors.torch import load_file
 
 from polyglot_tts.model import lora
+from polyglot_tts.train import checkpoint as ckpt
 from polyglot_tts.train.trainer import Trainer
 from tests.train.helpers import LANGUAGE, build_tiny_trainable, make_config, make_samples
 
@@ -210,3 +211,70 @@ def test_metrics_have_no_duplicate_step_rows_after_resume(tmp_path: Path) -> Non
     rows = _metric_rows(run_dir)
     assert [row["step"] for row in rows if "loss" in row] == [1, 2, 3, 4, 5, 6]
     assert [row["step"] for row in rows if "val_loss" in row] == [2, 4, 6]
+
+
+def test_resume_into_fresh_model_restores_lora_rows_and_rng(tmp_path: Path) -> None:
+    config = make_config(max_steps=6, ckpt_every=3, eval_every=2)
+    model_a = build_tiny_trainable(tmp_path / "assets_a")
+    trainer_a = Trainer(model_a, config, tmp_path / "run_a", adapter_dir=None)
+    summary_a = trainer_a.train(make_samples(6, seed=1), make_samples(2, seed=2), write_wavs=False)
+
+    model_b = build_tiny_trainable(tmp_path / "assets_b")
+    trainer_b = Trainer(model_b, config, tmp_path / "run_b", adapter_dir=None)
+    trainer_b.train(make_samples(6, seed=1), make_samples(2, seed=2), max_steps=3, write_wavs=False)
+
+    model_b2 = build_tiny_trainable(tmp_path / "assets_b2")
+    torch.manual_seed(999)
+    trainer_b2 = Trainer(model_b2, config, tmp_path / "run_b", adapter_dir=None)
+    resumed = trainer_b2.train(
+        make_samples(6, seed=1), make_samples(2, seed=2), resume=True, write_wavs=False
+    )
+
+    assert len(resumed.losses) == 3
+    for offset, resumed_loss in enumerate(resumed.losses):
+        uninterrupted = summary_a.losses[3 + offset]
+        assert abs(resumed_loss - uninterrupted) <= 1e-4, (offset, resumed_loss, uninterrupted)
+
+
+def _partial_run(tmp_path: Path) -> tuple[Path, Any]:
+    model = build_tiny_trainable(tmp_path / "assets")
+    config = make_config(max_steps=4, ckpt_every=2, eval_every=2)
+    run_dir = tmp_path / "run"
+    trainer = Trainer(model, config, run_dir, adapter_dir=None, manifest_sha256="manifest-a")
+    trainer.train(make_samples(4, seed=1), make_samples(2, seed=2), max_steps=2, write_wavs=False)
+    return run_dir, model
+
+
+@pytest.mark.parametrize("field", ["manifest_sha256", "tokenizer_sha256", "lang"])
+def test_resume_refuses_a_checkpoint_with_mismatched_meta(tmp_path: Path, field: str) -> None:
+    run_dir, model = _partial_run(tmp_path)
+    config = make_config(max_steps=4, ckpt_every=2, eval_every=2)
+    manifest = "manifest-a"
+    tokenizer_sha = model.tokenizer_sha256
+    lang = model.language
+    if field == "manifest_sha256":
+        manifest = "manifest-b"
+    elif field == "tokenizer_sha256":
+        tokenizer_sha = "other-tokenizer"
+    else:
+        info = ckpt.latest_checkpoint(run_dir)
+        assert info is not None
+        state = torch.load(info.path / ckpt.STATE_FILE, map_location="cpu", weights_only=False)
+        state["meta"]["lang"] = "ta"
+        torch.save(state, info.path / ckpt.STATE_FILE)
+        lang = "pa"
+    fresh = build_tiny_trainable(tmp_path / f"fresh-{field}")
+    fresh.language = lang
+    fresh.tokenizer_sha256 = tokenizer_sha
+    trainer = Trainer(fresh, config, run_dir, adapter_dir=None, manifest_sha256=manifest)
+    if field == "lang":
+        # The checkpoint carries the other language; loading must refuse before restoring it.
+        with pytest.raises(ValueError, match="lang"):
+            trainer.train(
+                make_samples(4, seed=1), make_samples(2, seed=2), resume=True, write_wavs=False
+            )
+    else:
+        with pytest.raises(ValueError, match=field):
+            trainer.train(
+                make_samples(4, seed=1), make_samples(2, seed=2), resume=True, write_wavs=False
+            )

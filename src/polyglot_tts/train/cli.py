@@ -141,6 +141,11 @@ def train(
         max_steps=max_steps,
     )
     result = trainer.train(train_samples, val_samples, resume=resume)
+    if not result.losses:
+        typer.echo(
+            f"train {lang}: nothing to train (checkpoint at step {result.steps} is at the limit)"
+        )
+        raise typer.Exit(code=1)
     first = ", ".join(f"{value:.4f}" for value in result.losses[:3])
     typer.echo(f"train {lang}: steps={result.steps} first_losses=[{first}]")
     typer.echo(

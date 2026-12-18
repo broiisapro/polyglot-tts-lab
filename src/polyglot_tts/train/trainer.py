@@ -44,9 +44,10 @@ IGNORE_INDEX = -100
 GRAD_CLIP = 1.0
 VALIDATION_WAVS = 5
 WARMUP_CAP = 100
-# Clear the MPS allocator cache before the driver total approaches the 14 GB
-# budget this training setup is measured against, leaving room for one step's
-# growth. `empty_cache_every` is the routine cadence; this is a hard ceiling.
+# Clear the MPS allocator cache when the driver total exceeds this limit after
+# a step, leaving room for the next step's growth under the 14 GB budget this
+# training setup is measured against. `empty_cache_every` is the routine
+# cadence; this ceiling is checked after each step, not before the first one.
 MPS_DRIVER_CACHE_LIMIT_GB = 12.0
 
 logger = logging.getLogger(__name__)
@@ -551,6 +552,21 @@ class Trainer:
         if resume:
             info = ckpt.latest_checkpoint(self.run_dir)
             if info is not None:
+                meta = ckpt.read_checkpoint_meta(info)
+                expected = {
+                    "lang": self.model.language,
+                    "tokenizer_sha256": self.model.tokenizer_sha256,
+                    "manifest_sha256": self.manifest_sha256,
+                }
+                mismatched = {
+                    key: {"expected": value, "checkpoint": meta.get(key)}
+                    for key, value in expected.items()
+                    if meta.get(key) != value
+                }
+                if mismatched:
+                    raise ValueError(
+                        f"checkpoint {info.path} meta does not match this run: {mismatched}"
+                    )
                 start_step, best_val = ckpt.load_checkpoint(
                     info,
                     backbone=self.model.backbone,

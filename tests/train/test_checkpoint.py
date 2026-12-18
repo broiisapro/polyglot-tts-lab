@@ -112,3 +112,77 @@ def test_prune_warns_instead_of_aborting(
 
     assert "could not prune checkpoint" in caplog.text
     assert stale.exists()
+
+
+def test_state_file_is_written_atomically(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    model, optimizer, scheduler = make_checkpoint_parts(tmp_path)
+    run_dir = tmp_path / "run"
+
+    def failing_torch_save(payload: object, path: object, *args: object, **kwargs: object) -> None:
+        del payload, args, kwargs
+        Path(str(path)).write_bytes(b"partial")
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(torch, "save", failing_torch_save)
+    with pytest.raises(RuntimeError, match="disk full"):
+        ckpt.save_checkpoint(
+            run_dir,
+            250,
+            backbone=model.backbone,
+            adapter_name=model.language,
+            rows=model.row_table.current_rows(model.row_table.new_ids),
+            optimizer=optimizer,
+            scheduler=scheduler,
+            best_val_loss=None,
+            meta={"lang": model.language},
+        )
+
+    target = run_dir / ckpt.CHECKPOINTS_DIR / "step_00000250"
+    assert not (target / ckpt.STATE_FILE).exists()
+    assert not list(target.glob("*.tmp"))
+
+
+def test_checkpoint_saves_and_restores_mps_and_cuda_rng_state(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model, optimizer, scheduler = make_checkpoint_parts(tmp_path)
+    run_dir = tmp_path / "run"
+    mps_state = torch.tensor([1, 2, 3], dtype=torch.uint8)
+    cuda_states = [torch.tensor([4, 5], dtype=torch.uint8)]
+    restored_mps: list[torch.Tensor] = []
+    restored_cuda: list[list[torch.Tensor]] = []
+    monkeypatch.setattr(torch.backends.mps, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.mps, "get_rng_state", lambda: mps_state)
+    monkeypatch.setattr(torch.mps, "set_rng_state", lambda state: restored_mps.append(state))
+    monkeypatch.setattr(torch.cuda, "get_rng_state_all", lambda: cuda_states)
+    monkeypatch.setattr(
+        torch.cuda, "set_rng_state_all", lambda states: restored_cuda.append(states)
+    )
+
+    ckpt.save_checkpoint(
+        run_dir,
+        250,
+        backbone=model.backbone,
+        adapter_name=model.language,
+        rows=model.row_table.current_rows(model.row_table.new_ids),
+        optimizer=optimizer,
+        scheduler=scheduler,
+        best_val_loss=None,
+        meta={"lang": model.language},
+    )
+    info = ckpt.latest_checkpoint(run_dir)
+    assert info is not None
+    restored_mps.clear()
+    ckpt.load_checkpoint(
+        info,
+        backbone=model.backbone,
+        adapter_name=model.language,
+        optimizer=optimizer,
+        scheduler=scheduler,
+    )
+
+    assert len(restored_mps) == 1
+    assert torch.equal(restored_mps[0], mps_state)
+    assert len(restored_cuda) == 1
+    assert torch.equal(restored_cuda[0][0], cuda_states[0])

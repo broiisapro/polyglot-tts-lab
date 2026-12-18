@@ -2,12 +2,11 @@
 
 The image bakes in the project directory (source, configs, manifests, cache,
 eval items and assets, i.e. every path in a job's upload list) via
-`add_local_dir(..., copy=True, ignore=...)` and installs the project with
-`uv sync --frozen`; data/outputs are mounted on a `modal.Volume`. The remote
-function runs precompute, CUDA training with the generated scale config and
-evaluation, returns the adapter
-files plus the evaluation summary, and the local CLI materialises every
-download path.
+`add_local_dir(..., copy=True, ignore=...)` and installs the project into the
+system Python (`uv pip install --system --no-cache /app`); data/outputs are
+mounted on a `modal.Volume`. The remote function runs precompute, CUDA training
+with the generated scale config and evaluation, returns the adapter files plus
+the evaluation summary, and the local CLI materialises every download path.
 """
 
 from __future__ import annotations
@@ -66,8 +65,8 @@ image = (
     .pip_install("uv")
     .add_local_dir(str(PROJECT_ROOT), remote_path=APP_DIR, copy=True, ignore=IMAGE_IGNORE)
     .run_commands(
-        f"cd {APP_DIR} && uv sync --frozen",
-        f"ln -sf {APP_DIR}/.venv/bin/ptl /usr/local/bin/ptl",
+        f"cd {APP_DIR} && uv pip install --system --no-cache /app",
+        'python -c "import polyglot_tts, yaml, pydantic"',
     )
 )
 volume = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)

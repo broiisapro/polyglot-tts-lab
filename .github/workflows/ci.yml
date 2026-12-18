@@ -56,7 +56,9 @@ jobs:
             exit 1
           fi
       - name: Core ML export tests
-        run: uv run python -c 'import coremltools' && uv run pytest tests/model/test_export.py -q -rs
+        run: |
+          uv run python -c 'import coremltools'
+          uv run pytest tests/model/test_export.py tests/model/test_s3gen_export.py tests/serve/test_vocoder_serving.py tests/serve/test_vocoder_windows.py -q -rs
 
   integrations:
     runs-on: ubuntu-latest
@@ -72,10 +74,18 @@ jobs:
             integrations/livekit/uv.lock
       - name: Sync dependencies with the integrations extra
         run: uv sync --frozen --extra integrations
+      - name: Mypy LiveKit plugin
+        run: uv run mypy --ignore-missing-imports --allow-any-generics --disable-error-code=assignment integrations/livekit/src
       - name: LiveKit integration tests
         run: uv run pytest integrations/livekit -q
+      - name: Sync the LiveKit environment
+        run: uv sync --project integrations/livekit --frozen
+      - name: LiveKit project tests
+        run: uv run --project integrations/livekit pytest integrations/livekit -q
       - name: Sync the Pipecat environment
         run: uv sync --project integrations/pipecat --frozen
+      - name: Mypy Pipecat plugin
+        run: uv run --project integrations/pipecat --with mypy mypy --config-file=/dev/null --ignore-missing-imports --allow-any-generics --disable-error-code=arg-type integrations/pipecat/src
       - name: Pipecat integration tests
         run: uv run --project integrations/pipecat pytest integrations/pipecat -q
       - name: Pipecat foundational example

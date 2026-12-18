@@ -9,15 +9,16 @@ python_version: "3.12"
 app_file: app.py
 pinned: false
 license: mit
-hardware: zero-a10g
+suggested_hardware: zero-a10g
 ---
 
 # Polyglot TTS Lab — live ZeroGPU demo
 
 A free Gradio demo of the Polyglot TTS Lab fine-tuned
 Chatterbox-Multilingual V3 models, running on a Hugging Face **ZeroGPU**
-Space (`hardware: zero-a10g`; free personal accounts can host up to two
-ZeroGPU Gradio Spaces).
+Space: ZeroGPU is chosen in the Space hardware settings (the README suggests
+`suggested_hardware: zero-a10g`); free personal accounts can host up to two
+ZeroGPU Gradio Spaces.
 
 - **Preset voices only:** the voice comes from the bundled preset registry
   (`voices/registry.yaml`, currently `default`). There is **no audio input

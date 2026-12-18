@@ -53,7 +53,9 @@ class FakeImage:
     def add_local_dir(self, local_path: str, remote_path: str, **kwargs: object) -> FakeImage:
         self.local_dirs.append((str(local_path), str(remote_path)))
         self.copy_flags.append(bool(kwargs.get("copy", False)))
-        self.ignore.extend(str(pattern) for pattern in kwargs.get("ignore", []))  # type: ignore[union-attr]
+        ignore = kwargs.get("ignore", [])
+        if isinstance(ignore, (list, tuple)):
+            self.ignore.extend(str(pattern) for pattern in ignore)
         if not kwargs.get("copy", False):
             self._uncopied_local = True
         return self

@@ -2,9 +2,10 @@
 
 The image bakes in the project directory (source, configs, manifests, cache,
 eval items and assets, i.e. every path in a job's upload list) via
-`add_local_dir` and installs the project with `uv sync --frozen`; data/outputs
-are mounted on a `modal.Volume`. The remote function runs precompute, CUDA
-training with the generated scale config and evaluation, returns the adapter
+`add_local_dir(..., copy=True, ignore=...)` and installs the project with
+`uv sync --frozen`; data/outputs are mounted on a `modal.Volume`. The remote
+function runs precompute, CUDA training with the generated scale config and
+evaluation, returns the adapter
 files plus the evaluation summary, and the local CLI materialises every
 download path.
 """
@@ -27,12 +28,43 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 APP_DIR = "/app"
 VOLUME_NAME = "polyglot-tts-lab-runs"
 VOLUME_MOUNT = "/app/vol"
+# Dot-prefixed entries cover local environments, VCS metadata, secrets and
+# local tool folders; explicit patterns exclude large or non-runtime trees.
+IMAGE_IGNORE = [
+    ".*",
+    "**/.*",
+    ".env*",
+    "**/.env*",
+    ".git",
+    ".git/**",
+    ".venv",
+    ".venv/**",
+    ".worktrees",
+    ".worktrees/**",
+    "__pycache__",
+    "**/__pycache__",
+    "*.pyc",
+    "**/*.pyc",
+    "artifacts",
+    "results",
+    "tests",
+    "docs",
+    "bench",
+    "voices",
+    "site",
+    "integrations",
+    "space",
+    "data/raw",
+    "data/eval/codeswitch",
+    "data/eval/fleurs_full",
+    "data/eval/fleurs_mini",
+]
 
 app = modal.App(APP_NAME)
 image = (
     modal.Image.debian_slim(python_version="3.12")
     .pip_install("uv")
-    .add_local_dir(str(PROJECT_ROOT), remote_path=APP_DIR)
+    .add_local_dir(str(PROJECT_ROOT), remote_path=APP_DIR, copy=True, ignore=IMAGE_IGNORE)
     .run_commands(
         f"cd {APP_DIR} && uv sync --frozen",
         f"ln -sf {APP_DIR}/.venv/bin/ptl /usr/local/bin/ptl",

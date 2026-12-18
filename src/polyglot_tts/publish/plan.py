@@ -22,6 +22,13 @@ DEFAULT_REPO_NAME = "polyglot-tts-lab-adapters"
 CARD_FILENAME = "README.md"
 TOKENIZER_PREFIX = "tokenizer"
 META_FILE = "meta.json"
+REQUIRED_ADAPTER_FILES = (
+    META_FILE,
+    "text_rows.safetensors",
+    "lora/adapter_config.json",
+    "lora/adapter_model.safetensors",
+)
+REQUIRED_TOKENIZER_FILES = ("mtl_extended.json", "added_tokens.json")
 
 
 class PublishError(Exception):
@@ -91,8 +98,14 @@ def discover_languages(adapters_dir: Path) -> tuple[str, ...]:
         directory = adapters_dir / lang
         if not directory.is_dir():
             continue
-        if not (directory / META_FILE).is_file():
-            raise PublishError(f"adapter directory {directory} has no {META_FILE}")
+        missing = [
+            relative for relative in REQUIRED_ADAPTER_FILES if not (directory / relative).is_file()
+        ]
+        if missing:
+            raise PublishError(
+                f"adapter directory {directory} is missing required loader files: "
+                + ", ".join(missing)
+            )
         if not _visible_files(directory):
             raise PublishError(f"adapter directory {directory} is empty")
         languages.append(lang)
@@ -111,6 +124,14 @@ def build_plan(*, repo_id: str, adapters_dir: Path, tokenizer_dir: Path) -> Uplo
             relative = path.relative_to(directory).as_posix()
             items.append(UploadItem(source=path, repo_path=f"{lang}/{relative}"))
     if tokenizer_dir.is_dir():
+        missing_tokenizer = [
+            name for name in REQUIRED_TOKENIZER_FILES if not (tokenizer_dir / name).is_file()
+        ]
+        if missing_tokenizer:
+            raise PublishError(
+                f"tokenizer directory {tokenizer_dir} is missing required files: "
+                + ", ".join(missing_tokenizer)
+            )
         for path in _visible_files(tokenizer_dir):
             relative = path.relative_to(tokenizer_dir).as_posix()
             items.append(UploadItem(source=path, repo_path=f"{TOKENIZER_PREFIX}/{relative}"))

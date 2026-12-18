@@ -137,6 +137,50 @@ def _data_source_table(language_configs: Mapping[str, LanguageConfig]) -> list[s
     return lines
 
 
+def _data_source_bullets(language_configs: Mapping[str, LanguageConfig]) -> list[str]:
+    groups: dict[str, list[str]] = {}
+    for code in ordered_languages(list(language_configs)):
+        source = language_configs[code].train_source
+        groups.setdefault(source, []).append(code)
+    bullets: list[str] = []
+    fleurs_codes = groups.pop("fleurs", [])
+    if fleurs_codes:
+        codes = ", ".join(f"`{code}`" for code in fleurs_codes)
+        bullets.append(
+            "- FLEURS (`google/fleurs`, CC-BY-4.0): evaluation subsets, benchmark "
+            f"sentences and site sentences for every language; training data for {codes}."
+        )
+    else:
+        bullets.append(
+            "- FLEURS (`google/fleurs`, CC-BY-4.0): evaluation subsets, benchmark "
+            "sentences and site sentences for every language."
+        )
+    cv_codes = groups.pop("cv", [])
+    if cv_codes:
+        codes = ", ".join(f"`{code}`" for code in cv_codes)
+        bullets.append(
+            "- Common Voice Scripted Speech v27.0 (CC0-1.0): training data for "
+            f"{codes}. The audio is never redistributed; speaker ids are stored only "
+            "as salted SHA-256 hashes."
+        )
+    for other_source in sorted(groups):
+        codes = ", ".join(f"`{code}`" for code in groups[other_source])
+        bullets.append(f"- `{other_source}`: training data for {codes}.")
+    return bullets
+
+
+def _training_licences(language_configs: Mapping[str, LanguageConfig]) -> str:
+    used = {config.train_source for config in language_configs.values()}
+    parts: list[str] = []
+    if "fleurs" in used:
+        parts.append("FLEURS (CC-BY-4.0, attributed to Google)")
+    if "cv" in used:
+        parts.append("Common Voice v27.0 (CC0-1.0, not redistributed)")
+    for other_source in sorted(used - {"fleurs", "cv"}):
+        parts.append(f"`{other_source}` (see upstream dataset terms)")
+    return "; ".join(parts) if parts else "none"
+
+
 def render_model_card(
     *,
     repo_id: str,
@@ -185,23 +229,18 @@ def render_model_card(
         "",
         *_data_source_table(language_configs),
         "",
-        "- FLEURS (`google/fleurs`, CC-BY-4.0): training data for `pa`, `ta`, `bn`, "
-        "`ur`, `fa`, `vi`; evaluation subsets, benchmark sentences and site "
-        "sentences for every language.",
-        "- Common Voice Scripted Speech v27.0 (CC0-1.0): training data for `uk` and "
-        "`ro`. The audio is never redistributed; speaker ids are stored only as "
-        "salted SHA-256 hashes.",
+        *_data_source_bullets(language_configs),
         "- Base model weights: `ResembleAI/chatterbox` (MIT).",
         "",
         "## Evaluation",
         "",
         "Corpus-level CER/WER of a forced-language Whisper-large-v3 round trip on "
-        "the 100-utterance FLEURS test subset per language, with 95% bootstrap "
-        "confidence intervals. The ground-truth row is Whisper on the real FLEURS "
-        "recordings (the floor); a fine-tuned CER below it is flagged as suspicious. "
-        "FLEURS has no speaker ids, so each clip is treated as its own hashed "
-        "speaker and FLEURS-trained speakers may appear in both splits; Common "
-        "Voice speaker-disjointness applies only to `cv-scs-27.0` languages.",
+        "the 100-utterance FLEURS test subset per language. The ground-truth row is "
+        "Whisper on the real FLEURS recordings (the floor); a fine-tuned CER below "
+        "it is flagged as suspicious. FLEURS has no speaker ids, so each clip is "
+        "treated as its own hashed speaker and FLEURS-trained speakers may appear "
+        "in both splits; Common Voice speaker-disjointness applies only to "
+        "`cv-scs-27.0` languages.",
         "",
         *eval_table(summaries),
         "",
@@ -243,8 +282,7 @@ def render_model_card(
         "",
         "Adapters and this repository are released under the MIT Licence, derived "
         "from the MIT-licensed Chatterbox-Multilingual V3 base model. Training data "
-        "licences: FLEURS (CC-BY-4.0, attributed to Google) and Common Voice v27.0 "
-        "(CC0-1.0, not redistributed).",
+        f"licences: {_training_licences(language_configs)}.",
         "",
     ]
     return "\n".join(lines)

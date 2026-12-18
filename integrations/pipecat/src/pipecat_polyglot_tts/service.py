@@ -39,6 +39,37 @@ STREAM_PATH = "/v1/stream"
 CANCEL_ACK_TIMEOUT_S = 5.0
 
 
+def split_text(text: str, limit: int = MAX_TEXT_CHARS) -> list[str]:
+    """Split text into requests of at most ``limit`` characters.
+
+    Longer input is split at the last whitespace before the limit when
+    possible, otherwise at the limit; surrounding whitespace is dropped from
+    each piece.
+
+    Args:
+        text: The text to synthesise.
+        limit: Maximum characters per request.
+
+    Returns:
+        The non-empty pieces to send in order.
+    """
+    remaining = text.strip()
+    if not remaining:
+        return []
+    pieces: list[str] = []
+    while len(remaining) > limit:
+        cut = remaining.rfind(" ", 0, limit + 1)
+        if cut <= 0:
+            cut = limit
+        piece = remaining[:cut].strip()
+        if piece:
+            pieces.append(piece)
+        remaining = remaining[cut:].strip()
+    if remaining:
+        pieces.append(remaining)
+    return pieces
+
+
 def _websocket_url(url: str) -> str:
     """Return the ``/v1/stream`` WebSocket URL for a server base URL."""
     base = url.strip().rstrip("/")
@@ -438,10 +469,12 @@ class PolyglotTTSService(WebsocketTTSService):
 
     @traced_tts
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
-        """Send one synthesis request and wait until its stream ends.
+        """Send synthesis requests for ``text`` and wait until each stream ends.
 
-        Waiting keeps the audio context alive while the server streams (or
-        queues) the response, so Pipecat's idle timeout cannot drop it.
+        Text longer than the server limit is split into ordered pieces on the
+        same request slot. Waiting keeps the audio context alive while the
+        server streams (or queues) the response, so Pipecat's idle timeout
+        cannot drop it.
 
         Args:
             text: The text to synthesize.
@@ -451,41 +484,51 @@ class PolyglotTTSService(WebsocketTTSService):
             None: Audio arrives from the websocket receive loop.
         """
         try:
-            await self._wait_for_request_slot()
-            if not self.audio_context_available(context_id):
+            pieces = split_text(text)
+            if not pieces:
                 yield None
                 return
-            if not self._is_websocket_open():
-                await self._connect()
-            if not self._is_websocket_open():
-                await self._close_context(context_id)
-                yield ErrorFrame(error=f"{self}: unable to connect to {self._url}")
-                return
+            for index, piece in enumerate(pieces):
+                await self._wait_for_request_slot()
+                if not self.audio_context_available(context_id):
+                    if index == 0:
+                        yield None
+                    return
+                if not self._is_websocket_open():
+                    await self._connect()
+                if not self._is_websocket_open():
+                    await self._close_context(context_id)
+                    if index == 0:
+                        yield ErrorFrame(error=f"{self}: unable to connect to {self._url}")
+                    return
 
-            request = _Request(request_id=uuid.uuid4().hex, context_id=context_id)
-            self._active_request = request
-            sent = False
-            try:
-                await self._send_json(self._payload(request.request_id, text))
-                sent = True
-                await self.start_tts_usage_metrics(text)
-            except asyncio.CancelledError:
-                if not sent:
+                request = _Request(request_id=uuid.uuid4().hex, context_id=context_id)
+                self._active_request = request
+                sent = False
+                try:
+                    await self._send_json(self._payload(request.request_id, piece))
+                    sent = True
+                    await self.start_tts_usage_metrics(piece)
+                except asyncio.CancelledError:
+                    if not sent:
+                        self._finish_request(request)
+                    else:
+                        await self._mark_request_cancelled(request)
+                    raise
+                except Exception as e:  # noqa: BLE001 - surface transport failures as errors
                     self._finish_request(request)
-                else:
+                    await self._close_context(context_id)
+                    await self.push_error(error_msg=f"{self}: send error: {e}", exception=e)
+                    return
+                if index == 0:
+                    yield None
+                try:
+                    await request.done.wait()
+                except asyncio.CancelledError:
                     await self._mark_request_cancelled(request)
-                raise
-            except Exception as e:  # noqa: BLE001 - surface transport failures as errors
-                self._finish_request(request)
-                await self._close_context(context_id)
-                await self.push_error(error_msg=f"{self}: send error: {e}", exception=e)
-                return
-            yield None
-            try:
-                await request.done.wait()
-            except asyncio.CancelledError:
-                await self._mark_request_cancelled(request)
-                raise
+                    raise
+                if request.cancelled or not self.audio_context_available(context_id):
+                    return
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001 - never leave the context open on failure

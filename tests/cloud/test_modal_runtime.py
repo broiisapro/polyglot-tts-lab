@@ -362,3 +362,61 @@ def test_modal_image_copies_without_secrets_or_local_folders(
     bad.add_local_dir("/tmp/x", remote_path="/x")
     with pytest.raises(RuntimeError, match="copy=True"):
         bad.run_commands("true")
+
+
+def test_modal_function_resolves_job_paths_from_another_cwd(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    install_fake_modal(monkeypatch)
+    module = importlib.import_module("polyglot_tts.cloud.modal_app")
+    app_dir = tmp_path / "app"
+    app_dir.mkdir()
+    other_cwd = tmp_path / "elsewhere"
+    other_cwd.mkdir()
+    monkeypatch.setattr(module, "APP_DIR", str(app_dir))
+    monkeypatch.setattr(module, "VOLUME_MOUNT", str(tmp_path / "vol"))
+    payload = json.loads(
+        (REPO_ROOT / "tests" / "fixtures" / "results" / "eval" / "pa.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    payload["lang"] = "uk"
+    calls: list[dict[str, Any]] = []
+
+    def fake_run(command: list[str], **kwargs: object) -> types.SimpleNamespace:
+        calls.append({"command": command, **kwargs})
+        adapter = app_dir / "artifacts" / "adapters" / "uk"
+        (adapter / "lora").mkdir(parents=True, exist_ok=True)
+        (adapter / "lora" / "adapter_model.safetensors").write_bytes(b"lora")
+        (adapter / "meta.json").write_text('{"lang": "uk"}\n', encoding="utf-8")
+        summary_path = app_dir / "artifacts" / "eval" / "uk.json"
+        summary_path.parent.mkdir(parents=True, exist_ok=True)
+        summary_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    monkeypatch.setattr(module.subprocess, "run", fake_run)
+    job = build_job_payload(
+        "uk",
+        10.0,
+        steps=10000,
+        provider="modal",
+        gpu="A100 40GB",
+        cost_usd=11.11,
+    )
+    monkeypatch.chdir(other_cwd)
+    outcome = module.run_scaling_job(job)
+    assert outcome["eval_summary"]["lang"] == "uk"
+    assert set(outcome["adapter_files"]) == {
+        "meta.json",
+        "lora/adapter_model.safetensors",
+    }
+    assert outcome["adapter_dir"] == str(app_dir / "artifacts" / "adapters" / "uk")
+    assert len(calls) == 3
+    precompute = calls[0]["command"]
+    assert str(app_dir / "data" / "processed" / "uk" / "h10" / "train.jsonl") in precompute
+    evaluate = calls[2]["command"]
+    out_index = evaluate.index("--out") + 1
+    assert evaluate[out_index] == str(app_dir / "artifacts" / "eval" / "uk.json")
+    assert not (other_cwd / "artifacts").exists()
+    assert (tmp_path / "vol" / "artifacts" / "adapters" / "uk" / "meta.json").is_file()
+    assert (tmp_path / "vol" / "results" / "eval" / "uk.json").is_file()

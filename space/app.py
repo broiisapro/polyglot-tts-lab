@@ -3,8 +3,10 @@
 
 A Gradio demo with preset voices only, the eight target languages, a
 server-side 300-character limit, no audio input component, adapters loaded from
-the Hub (``hf://``) inside a ``@spaces.GPU`` function on ZeroGPU (with a CPU
-fallback for local testing), and Perth watermarking on every output.
+the Hub (``hf://``) and the synthesizer built once at app startup (ZeroGPU
+pattern; only synthesis runs inside the ``@spaces.GPU`` function, with a CPU
+fallback for local testing), inputs validated before the GPU call, and Perth
+watermarking on every output.
 
 Local check with the fake engine and a fake watermark detector (no model
 weights, no network)::
@@ -127,6 +129,46 @@ class FakeWatermarker:
         return float(np.clip(score, 0.0, 1.0))
 
 
+def validate_request(
+    text: str,
+    language: str,
+    voice: str,
+    *,
+    preset_voices: tuple[str, ...] = PRESET_VOICES,
+) -> SynthRequest:
+    """Validate UI inputs and build a synthesis request.
+
+    Raises:
+        ValueError: For empty text, text over 300 characters, an unsupported
+            language or an unknown preset voice.
+    """
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("Enter some text to synthesise.")
+    if len(text) > MAX_TEXT_CHARS:
+        raise ValueError(
+            f"Text is {len(text)} characters; the limit is {MAX_TEXT_CHARS} characters."
+        )
+    if language not in LANGUAGES:
+        raise ValueError(f"Unsupported language {language!r}.")
+    if voice not in preset_voices:
+        raise ValueError(f"Unknown preset voice {voice!r}.")
+    return SynthRequest(
+        text=text.strip(),
+        language=language,
+        voice_id=voice,
+        system="ft",
+        seed=DEFAULT_SEED,
+    )
+
+
+def _write_wav(audio: Audio) -> str:
+    """Write ``audio`` to a temporary WAV file and return its path."""
+    fd, path = tempfile.mkstemp(prefix="polyglot-tts-", suffix=".wav")
+    os.close(fd)
+    save_wav(audio, path)
+    return path
+
+
 class DemoBackend:
     """Validation, synthesis and watermarking behind the Gradio callback."""
 
@@ -149,6 +191,14 @@ class DemoBackend:
         """The preset voice ids accepted by the demo."""
         return self._voices
 
+    def synthesize_validated(self, request: SynthRequest) -> Audio:
+        """Synthesise an already validated request and watermark if needed."""
+        result = self._engine.synthesize(request)
+        audio = result.audio
+        if not getattr(self._engine, "watermarked", False):
+            audio = self._watermarker.apply(audio)
+        return audio
+
     def synthesize(self, text: str, language: str, voice: str) -> Audio:
         """Validate the inputs and return watermarked audio.
 
@@ -156,36 +206,12 @@ class DemoBackend:
             ValueError: For empty text, text over 300 characters, an
                 unsupported language or an unknown preset voice.
         """
-        if not isinstance(text, str) or not text.strip():
-            raise ValueError("Enter some text to synthesise.")
-        if len(text) > MAX_TEXT_CHARS:
-            raise ValueError(
-                f"Text is {len(text)} characters; the limit is {MAX_TEXT_CHARS} characters."
-            )
-        if language not in LANGUAGES:
-            raise ValueError(f"Unsupported language {language!r}.")
-        if voice not in self._voices:
-            raise ValueError(f"Unknown preset voice {voice!r}.")
-        request = SynthRequest(
-            text=text.strip(),
-            language=language,
-            voice_id=voice,
-            system="ft",
-            seed=DEFAULT_SEED,
-        )
-        result = self._engine.synthesize(request)
-        audio = result.audio
-        if not getattr(self._engine, "watermarked", False):
-            audio = self._watermarker.apply(audio)
-        return audio
+        request = validate_request(text, language, voice, preset_voices=self._voices)
+        return self.synthesize_validated(request)
 
     def synthesize_to_wav(self, text: str, language: str, voice: str) -> str:
         """Synthesise ``text`` and return the path of a temporary WAV file."""
-        audio = self.synthesize(text, language, voice)
-        fd, path = tempfile.mkstemp(prefix="polyglot-tts-", suffix=".wav")
-        os.close(fd)
-        save_wav(audio, path)
-        return path
+        return _write_wav(self.synthesize(text, language, voice))
 
 
 def adapters_repo_id() -> str:
@@ -267,26 +293,54 @@ def load_real_engine() -> Synthesizer:
 _REAL_BACKEND: DemoBackend | None = None
 
 
-def _get_real_backend() -> DemoBackend:
-    """Return the lazily loaded real engine backend."""
+def _build_real_backend() -> DemoBackend:
+    """Build the real backend once at app startup (never inside the GPU call)."""
     global _REAL_BACKEND
     if _REAL_BACKEND is None:
         _REAL_BACKEND = DemoBackend(load_real_engine())
     return _REAL_BACKEND
 
 
+def _require_real_backend() -> DemoBackend:
+    """Return the startup-built backend, or fail if it was not built yet."""
+    if _REAL_BACKEND is None:
+        raise RuntimeError(
+            "the real TTS synthesizer must be built at app startup before the GPU call"
+        )
+    return _REAL_BACKEND
+
+
+if spaces is not None and os.environ.get("SPACE_ID"):
+    # ZeroGPU pattern: load the base model and Hub adapters once when the Space
+    # starts (module import), outside any @spaces.GPU call.
+    _build_real_backend()
+
+
+def _synthesize_with_startup_backend(text: str, language: str, voice: str) -> str:
+    """Synthesise a pre-validated request using the startup-built backend."""
+    request = SynthRequest(
+        text=text,
+        language=language,
+        voice_id=voice,
+        system="ft",
+        seed=DEFAULT_SEED,
+    )
+    audio = _require_real_backend().synthesize_validated(request)
+    return _write_wav(audio)
+
+
 if spaces is not None:
 
     @spaces.GPU(duration=60)
     def synthesize_on_gpu(text: str, language: str, voice: str) -> str:
-        """Synthesise on ZeroGPU: load Hub adapters + model, apply Perth, return WAV."""
-        return _get_real_backend().synthesize_to_wav(text, language, voice)
+        """Synthesise on ZeroGPU; the synthesizer was built at startup."""
+        return _synthesize_with_startup_backend(text, language, voice)
 
 else:
 
     def synthesize_on_gpu(text: str, language: str, voice: str) -> str:
         """Local CPU fallback when the ZeroGPU ``spaces`` package is unavailable."""
-        return _get_real_backend().synthesize_to_wav(text, language, voice)
+        return _synthesize_with_startup_backend(text, language, voice)
 
 
 def dropdown_values(dropdown: gr.Dropdown) -> list[str]:
@@ -322,9 +376,13 @@ def build_demo(backend: DemoBackend | None = None) -> gr.Blocks:
 
     def speak(text: str, language: str, voice: str) -> str:
         try:
+            request = validate_request(text, language, voice, preset_voices=PRESET_VOICES)
+        except ValueError as exc:
+            raise gr.Error(str(exc)) from exc
+        try:
             if backend is not None:
-                return backend.synthesize_to_wav(text, language, voice)
-            return synthesize_on_gpu(text, language, voice)
+                return _write_wav(backend.synthesize_validated(request))
+            return synthesize_on_gpu(request.text, request.language, request.voice_id)
         except ValueError as exc:
             raise gr.Error(str(exc)) from exc
 
@@ -435,6 +493,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     if args.check:
         return run_check()
+    _build_real_backend()
     demo = build_demo()
     demo.queue()
     demo.launch(server_name=args.host, server_port=args.port)

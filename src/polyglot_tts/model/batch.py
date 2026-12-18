@@ -472,19 +472,15 @@ class BatchedDecoder:
     def _prefill_alone(self, state: _RequestState) -> Any:
         self._enter_guard()
         mask = torch.ones(2, state.prefill_len, dtype=torch.long, device=self._t3.device)
-        try:
-            with torch.inference_mode():
-                output = self._forward(
-                    inputs_embeds=state.prefill_embeds,
-                    attention_mask=mask,
-                    position_ids=None,
-                    cache_position=None,
-                    past_key_values=None,
-                )
-                self._feed_alignment(output, [(0, state)], prefill=True)
-        except BaseException:
-            self.close()
-            raise
+        with torch.inference_mode():
+            output = self._forward(
+                inputs_embeds=state.prefill_embeds,
+                attention_mask=mask,
+                position_ids=None,
+                cache_position=None,
+                past_key_values=None,
+            )
+            self._feed_alignment(output, [(0, state)], prefill=True)
         return output
 
     def _step_decode(self) -> list[StepToken]:

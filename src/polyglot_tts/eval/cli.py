@@ -52,6 +52,7 @@ from polyglot_tts.eval.runner import (
     EvaluationContext,
     ScorerSet,
     UtteranceScore,
+    adapter_audio_root,
     load_eval_items,
     resolve_anchor,
     run_evaluation,
@@ -335,6 +336,7 @@ def evaluate_language(
     except (OSError, ValueError) as error:
         return _fail(str(error), RUNTIME_EXIT)
 
+    eval_audio_root = adapter_audio_root(audio_root, adapter, adapter_info.sha256)
     context = EvaluationContext(
         lang=lang,
         fleurs_config=language.fleurs_config,
@@ -360,7 +362,7 @@ def evaluate_language(
             synthesizer_factory=factory,
             scorers=scorers,
             systems=requested,
-            audio_root=audio_root,
+            audio_root=eval_audio_root,
             anchor=anchor,
             bootstrap=eval_config.bootstrap,
             seeds=seeds,
@@ -453,6 +455,7 @@ def evaluate_codeswitch(
     except (OSError, ValueError) as error:
         return _fail(str(error), RUNTIME_EXIT)
     result_out = out if out is not None else results_dir / "codeswitch" / f"{lang}.json"
+    eval_audio_root = adapter_audio_root(audio_root, adapter, adapter_info.sha256)
     try:
         result, _scores = run_codeswitch(
             rows,
@@ -462,7 +465,7 @@ def evaluate_codeswitch(
             asr=backend,
             systems=requested,
             voice_id=voice,
-            audio_root=audio_root,
+            audio_root=eval_audio_root,
             allow_unreviewed=allow_unreviewed,
             adapter=adapter_info,
             base_model=BaseModelInfo(

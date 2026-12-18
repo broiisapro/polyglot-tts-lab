@@ -181,7 +181,7 @@ spend money unless **both** conditions hold:
    path) contains a line `APPROVED cloud-spend <max USD>` whose amount covers
    **cumulative** spend:
    already-spent USD from the gitignored JSON spend ledger
-   (`--spend-ledger`, default `artifacts/cloud/spend_ledger.json`) plus the
+   (`--spend-ledger`, default repo-root `artifacts/cloud/spend_ledger.json`) plus the
    estimated cost for this run must not exceed the approved maximum.
 
 The guard runs before any Modal call; refusals exit with code 1 and write

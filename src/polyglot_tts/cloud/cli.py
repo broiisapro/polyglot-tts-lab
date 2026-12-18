@@ -11,8 +11,8 @@ from typing import Any
 
 import typer
 
+from polyglot_tts.cloud import guard as cloud_guard
 from polyglot_tts.cloud.guard import (
-    DEFAULT_SPEND_LEDGER,
     SpendGuardError,
     compute_timeout_seconds,
     ledger_spent,
@@ -43,6 +43,17 @@ from polyglot_tts.config import LANGUAGES
 app = typer.Typer(help="Plan and run the Phase 3 cloud-GPU scaling curve.")
 USAGE_EXIT = 2
 RUNTIME_EXIT = 1
+DEFAULT_SPEND_LEDGER = cloud_guard.DEFAULT_SPEND_LEDGER
+_INITIAL_DEFAULT_SPEND_LEDGER = DEFAULT_SPEND_LEDGER
+
+
+def resolve_spend_ledger(spend_ledger: Path | None) -> Path:
+    """Resolve an explicit `--spend-ledger` or the repo-root anchored default."""
+    if spend_ledger is not None:
+        return Path(spend_ledger)
+    if DEFAULT_SPEND_LEDGER != _INITIAL_DEFAULT_SPEND_LEDGER:
+        return Path(DEFAULT_SPEND_LEDGER)
+    return Path(cloud_guard.DEFAULT_SPEND_LEDGER)
 
 
 def _parse_langs(raw: str) -> list[str]:
@@ -131,10 +142,11 @@ def run_command(
     scale_dir: Path = typer.Option(
         DEFAULT_SCALE_DIR, "--scale-dir", help="Directory for generated scale configs."
     ),
-    spend_ledger: Path = typer.Option(
-        DEFAULT_SPEND_LEDGER,
+    spend_ledger: Path | None = typer.Option(
+        None,
         "--spend-ledger",
-        help="Gitignored JSON ledger of cumulative cloud spend.",
+        help="Gitignored JSON ledger of cumulative cloud spend (default: repo-root "
+        "artifacts/cloud/spend_ledger.json).",
     ),
     dry_run: bool = typer.Option(
         False, "--dry-run", help="Validate and print the plan without calling Modal."
@@ -161,6 +173,7 @@ def run_command(
     row = plan.rows[0]
     budget_hours = row.requested_hours
     approvals_file = approvals
+    spend_ledger = resolve_spend_ledger(spend_ledger)
 
     def approval_line(budget: float, spent: float) -> str:
         return (

@@ -184,11 +184,17 @@ spend money unless **both** conditions hold:
    (`--spend-ledger`, default `artifacts/cloud/spend_ledger.json`) plus the
    estimated cost for this run must not exceed the approved maximum.
 
-The guard runs before any Modal import or cloud call; refusals exit with code 1
-and write nothing. Every real (non-dry-run) run appends its estimated cost to
-the ledger after the downloads are materialised; the Modal function timeout is
-bounded by the remaining budget (`min(12 h, (approved - spent) ÷
-gpu-usd-per-hour)` seconds) and passed via `run_scaling_job.with_options`.
+The guard runs before any Modal call; refusals exit with code 1 and write
+nothing. For a real (non-dry-run) run, a reservation entry priced at
+`timeout × gpu-usd-per-hour` is written to the ledger under a file lock before
+Modal is called and reconciled in `finally`: a successful run settles the entry
+to the estimated cost, while a failed or timed-out run leaves the reservation
+in place so it still counts against the approved budget. Concurrent runs see
+each other's reservations under the lock and cannot reserve past the approved
+total. The Modal function timeout is
+`min(remaining budget, 1.25 × estimate) ÷ gpu-usd-per-hour` (in seconds, capped
+at 12 h) and passed via `run_scaling_job.with_options`. Costs, the estimated
+budget inputs and ledger entries must be finite and non-negative.
 `--dry-run` runs the plan and guard, generates the scale config and prints the
 upload/download lists, timeout and cost without contacting Modal or touching
 the ledger.

@@ -45,18 +45,27 @@ def save_checkpoint(
     target.mkdir(parents=True, exist_ok=True)
     lora.save_lora(backbone, adapter_name, target / LORA_DIR)
     save_text_rows(target / ROWS_FILE, rows)
-    torch.save(
-        {
-            "step": step,
-            "best_val_loss": best_val_loss,
-            "optimizer": optimizer.state_dict(),
-            "scheduler": scheduler.state_dict(),
-            "torch_rng_state": torch.get_rng_state(),
-            "python_rng_state": random.getstate(),
-            "meta": meta,
-        },
-        target / STATE_FILE,
-    )
+    payload: dict[str, Any] = {
+        "step": step,
+        "best_val_loss": best_val_loss,
+        "optimizer": optimizer.state_dict(),
+        "scheduler": scheduler.state_dict(),
+        "torch_rng_state": torch.get_rng_state(),
+        "python_rng_state": random.getstate(),
+        "meta": meta,
+    }
+    if torch.backends.mps.is_available():
+        payload["mps_rng_state"] = torch.mps.get_rng_state()
+    if torch.cuda.is_available():
+        payload["cuda_rng_state_all"] = torch.cuda.get_rng_state_all()
+    state_path = target / STATE_FILE
+    tmp_path = target / f".{STATE_FILE}.tmp"
+    try:
+        torch.save(payload, tmp_path)
+        tmp_path.replace(state_path)
+    finally:
+        if tmp_path.exists():
+            tmp_path.unlink()
     prune_checkpoints(run_dir, keep=2)
     return target
 
@@ -131,6 +140,10 @@ def load_checkpoint(
     _restore_last_lr(optimizer, scheduler)
     torch.set_rng_state(state["torch_rng_state"])
     random.setstate(state["python_rng_state"])
+    if "mps_rng_state" in state and torch.backends.mps.is_available():
+        torch.mps.set_rng_state(state["mps_rng_state"])
+    if "cuda_rng_state_all" in state and torch.cuda.is_available():
+        torch.cuda.set_rng_state_all(state["cuda_rng_state_all"])
     return int(state["step"]), state.get("best_val_loss")
 
 

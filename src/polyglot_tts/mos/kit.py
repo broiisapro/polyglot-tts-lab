@@ -6,9 +6,10 @@ FLEURS recording), shuffles all clips with a fixed kit seed so neither the
 item id nor the file order reveals the system, and writes:
 
 - `mos/kits/<kit_id>/kit.json` and `key.json` (the private mapping);
-- `site/dist/mos/<kit_id>/index.html`, `rater.js` and `items/*.mp3`, the
-  static rater page that collects 1-5 scores and downloads
-  `ratings_<rater_id>.json` without sending anything anywhere.
+- `site/mos/<kit_id>/index.html`, `rater.js` and `items/*.mp3`, the
+  committed static rater page (key-free) that `ptl site build` copies into
+  the site and that collects 1-5 scores and downloads `ratings_<rater_id>.json`
+  without sending anything anywhere.
 
 The rater page shuffles the clips again per rater with a seed derived from
 the rater id, so two raters see different orders.
@@ -43,7 +44,7 @@ from polyglot_tts.site.sentences import (
 from polyglot_tts.types import Synthesizer, SynthRequest, System
 
 DEFAULT_KITS_DIR = Path("mos/kits")
-DEFAULT_SITE_OUT = Path("site/dist/mos")
+DEFAULT_SITE_OUT = Path("site/mos")
 RATER_PAGE_DIR = Path(__file__).resolve().parent / "rater_page"
 RATER_TEMPLATE = "index.html.j2"
 RATER_SCRIPT = "rater.js"

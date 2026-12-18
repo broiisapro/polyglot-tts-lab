@@ -31,6 +31,7 @@ DIALOGUE_REFERENCE_RE = re.compile(r'src="(audio/dialogue/[^"]+\.mp3)"')
 CIRCLE_RE = re.compile(r"<circle\b[^>]*>", re.IGNORECASE)
 DATA_SOURCE_RE = re.compile(r'\bdata-source="([^"]*)"')
 SCALING_SOURCE_RE = re.compile(r"^(?:eval/[a-z]{2}\.json|scaling/[a-z]{2}-[0-9.]+h\.json)$")
+MOS_SYSTEM_LABEL_RE = re.compile(r"\b(?:gt|base|ft)\b")
 
 
 @dataclass(frozen=True)
@@ -79,6 +80,7 @@ def check_site(out: str | Path = DEFAULT_DIST_DIR) -> CheckResult:
     if EXTERNAL_ASSET_RE.search(html):
         problems.append("the page loads a script or stylesheet from an external host")
     _check_optional_sections(html, out, problems)
+    _check_mos_pages(out, problems)
     grid = _grid_size(dimensions, problems, empty=empty_page)
     return CheckResult(ok=not problems, grid=grid, problems=problems)
 
@@ -156,6 +158,41 @@ def _check_optional_sections(html: str, out: Path, problems: list[str]) -> None:
             tbody = re.search(r"<tbody\b[^>]*>(.*?)</tbody>", table, re.DOTALL | re.IGNORECASE)
             if tbody is None or not re.search(r"<tr\b", tbody.group(1), re.IGNORECASE):
                 problems.append("benchmarks table is empty")
+
+
+def _check_mos_pages(out: Path, problems: list[str]) -> None:
+    """Validate committed MOS rater pages in the built site."""
+    mos_root = out / "mos"
+    if not mos_root.is_dir():
+        return
+    for key_path in sorted(mos_root.rglob("key.json")):
+        problems.append(f"MOS rater pages must not contain key.json: {key_path.relative_to(out)}")
+    kit_dirs = sorted(path for path in mos_root.iterdir() if path.is_dir())
+    if not kit_dirs:
+        problems.append("MOS pages directory has no kit directories")
+    for kit_dir in kit_dirs:
+        index = kit_dir / "index.html"
+        script = kit_dir / "rater.js"
+        if not index.is_file():
+            problems.append(f"MOS kit {kit_dir.name} is missing index.html")
+        if not script.is_file():
+            problems.append(f"MOS kit {kit_dir.name} is missing rater.js")
+        for path in sorted(candidate for candidate in kit_dir.rglob("*") if candidate.is_file()):
+            if path.name == "key.json":
+                continue
+            if path.suffix.lower() in (".html", ".htm", ".js", ".json", ".css", ".txt", ".md"):
+                text = path.read_text(encoding="utf-8", errors="replace")
+                match = MOS_SYSTEM_LABEL_RE.search(text)
+                if match is not None:
+                    problems.append(
+                        f"MOS rater page {path.relative_to(out)} leaks system label "
+                        f"{match.group(0)!r}"
+                    )
+        if index.is_file():
+            html_text = index.read_text(encoding="utf-8")
+            for audio in re.findall(r'"audio":\s*"([^"]+)"', html_text):
+                if not (kit_dir / audio).is_file():
+                    problems.append(f"MOS kit {kit_dir.name} is missing clip {audio}")
 
 
 def _grid_size(

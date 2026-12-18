@@ -373,3 +373,67 @@ def test_check_rejects_an_empty_benchmarks_table(base_audio: Path, tmp_path: Pat
     checked = site_check.check_site(dist)
     assert not checked.ok
     assert any("benchmarks table is empty" in problem for problem in checked.problems)
+
+
+def _make_mos_page(tmp_path: Path) -> Path:
+    from polyglot_tts.mos.kit import build_kit
+    from tests.site.helpers import write_eval_subset
+
+    eval_dir = tmp_path / "mos_eval"
+    write_eval_subset(eval_dir, "pa", 1)
+    pages = tmp_path / "mos_pages"
+    build_kit(
+        lang="pa",
+        items=1,
+        engine="fake",
+        eval_dir=eval_dir,
+        out=tmp_path / "mos_kits",
+        site_out=pages,
+    )
+    return pages
+
+
+def test_site_build_copies_mos_pages_and_check_accepts(base_audio: Path, tmp_path: Path) -> None:
+    results = copy_results(tmp_path)
+    pages = _make_mos_page(tmp_path)
+    dist = tmp_path / "dist"
+    report = site_build.build_site(results=results, audio=base_audio, out=dist, mos=pages)
+    assert report.mos_pages == 1
+    page = dist / "mos" / "pa-01"
+    assert (page / "index.html").is_file()
+    assert (page / "rater.js").is_file()
+    assert len(list((page / "items").glob("*.mp3"))) == 3
+    assert not list((dist / "mos").rglob("key.json"))
+    checked = site_check.check_site(dist)
+    assert checked.ok, checked.problems
+
+
+def test_site_check_rejects_mos_key_json(base_audio: Path, tmp_path: Path) -> None:
+    results = copy_results(tmp_path)
+    pages = _make_mos_page(tmp_path)
+    dist = tmp_path / "dist"
+    site_build.build_site(results=results, audio=base_audio, out=dist, mos=pages)
+    (dist / "mos" / "pa-01" / "key.json").write_text("{}\n", encoding="utf-8")
+    checked = site_check.check_site(dist)
+    assert not checked.ok
+    assert any("key.json" in problem for problem in checked.problems)
+
+
+def test_site_check_rejects_mos_system_labels(base_audio: Path, tmp_path: Path) -> None:
+    results = copy_results(tmp_path)
+    pages = _make_mos_page(tmp_path)
+    dist = tmp_path / "dist"
+    site_build.build_site(results=results, audio=base_audio, out=dist, mos=pages)
+    script = dist / "mos" / "pa-01" / "rater.js"
+    script.write_text(script.read_text(encoding="utf-8") + "\n// base\n", encoding="utf-8")
+    checked = site_check.check_site(dist)
+    assert not checked.ok
+    assert any("system label" in problem for problem in checked.problems)
+
+
+def test_site_build_refuses_mos_source_with_key(base_audio: Path, tmp_path: Path) -> None:
+    results = copy_results(tmp_path)
+    pages = _make_mos_page(tmp_path)
+    (pages / "pa-01" / "key.json").write_text("{}\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="key.json"):
+        site_build.build_site(results=results, audio=base_audio, out=tmp_path / "dist", mos=pages)

@@ -288,6 +288,8 @@ def test_cloud_run_uses_modal_and_writes_downloads_locally(
             "--confirm-spend",
             "--approvals",
             str(approvals),
+            "--spend-ledger",
+            str(tmp_path / "artifacts" / "cloud" / "spend_ledger.json"),
             "--throughput-config",
             str(throughput),
             "--scale-dir",

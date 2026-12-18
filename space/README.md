@@ -54,8 +54,30 @@ variables if the adapters live elsewhere:
 | `POLYGLOT_ADAPTERS_REVISION` | Optional revision to append to every `hf://` source |
 
 The base model weights (`ResembleAI/chatterbox` at the pinned revision) and
-the adapters are downloaded on the first synthesis call, which therefore takes
-longer than later requests.
+the adapters are downloaded and the synthesizer is built at app startup
+(module import on a Space, before `launch()` locally). The first synthesis
+request therefore does not pay the download; startup takes longer instead.
+
+## ZeroGPU PyTorch compatibility
+
+ZeroGPU accepts PyTorch 2.8.0 or newer (the supported list starts at
+`2.8.0`; see <https://huggingface.co/docs/hub/spaces-zerogpu>).
+`chatterbox-tts==0.1.7` requires `torch==2.6.0` and `torchaudio==2.6.0`, and
+`polyglot-tts-lab` depends on `chatterbox-tts`, so a normal
+`pip install -r requirements.txt` would pull an unsupported torch. Repository
+pins in `pyproject.toml` and `uv.lock` are unchanged; the Space works around
+the pin as follows:
+
+- `requirements.txt` pins `torch==2.8.0` and `torchaudio==2.8.0`
+  (ZeroGPU-supported), lists the runtime dependencies of `polyglot-tts-lab`
+  and `chatterbox-tts`, and keeps the pinned project commit and
+  `chatterbox-tts==0.1.7` in `# nodeps:` lines. It does not list `gradio` or
+  `spaces`, which are preinstalled and version-managed by the Space runtime
+  (the Gradio version comes from `sdk_version` above).
+- At Space startup (`SPACE_ID` set), `app.py` installs those two pinned
+  packages with `pip install --no-deps` before importing `polyglot_tts`
+  (`bootstrap_space_dependencies`), so their torch pin cannot downgrade the
+  ZeroGPU runtime. Local runs and tests skip this bootstrap.
 
 ## Local check and tests
 
@@ -76,7 +98,7 @@ to the published adapters repo and run `python space/app.py --host 127.0.0.1
 | File | Purpose |
 |---|---|
 | `app.py` | Gradio Blocks app, `@spaces.GPU` synthesis function, Hub adapter resolution, `--check` CLI |
-| `requirements.txt` | Pinned Space requirements (`gradio==6.8.0`, `spaces==0.53.0`, pinned `polyglot-tts-lab` git commit) |
+| `requirements.txt` | ZeroGPU runtime dependencies (`torch==2.8.0`, `torchaudio==2.8.0`, project/chatterbox deps) and `# nodeps:` pinned `polyglot-tts-lab` commit + `chatterbox-tts==0.1.7` installed at startup with `--no-deps` |
 | `configs/` | Model and language configs shipped with the Space (`model.yaml`, `languages/*.yaml`) so the real engine never has to look them up in the repository checkout |
 | `voices/registry.yaml` | Preset voice registry (no audio input or cloning path) |
 | `tests/test_app.py` | Local tests for the graph, limits, languages and watermarking |

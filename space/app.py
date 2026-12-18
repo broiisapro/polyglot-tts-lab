@@ -17,7 +17,11 @@ weights, no network)::
 from __future__ import annotations
 
 import argparse
+import importlib
+import importlib.util
 import os
+import site
+import subprocess
 import sys
 import tempfile
 from collections.abc import Sequence
@@ -32,13 +36,8 @@ try:
 except ImportError:  # local environment without the ZeroGPU helper package
     spaces = None  # type: ignore[assignment]
 
-from polyglot_tts.audio import save_wav
-from polyglot_tts.config import LANGUAGES
-from polyglot_tts.fakes import FakeSynthesizer
-from polyglot_tts.model.voices import voice_ids
-from polyglot_tts.types import Audio, Synthesizer, SynthRequest
-
 SPACE_DIR = Path(__file__).resolve().parent
+REQUIREMENTS_PATH = SPACE_DIR / "requirements.txt"
 VOICES_PATH = SPACE_DIR / "voices" / "registry.yaml"
 CONFIGS_DIR = SPACE_DIR / "configs"
 MODEL_CONFIG_PATH = CONFIGS_DIR / "model.yaml"
@@ -48,7 +47,9 @@ MAX_TEXT_CHARS = 300
 DEFAULT_LANGUAGE = "pa"
 DEFAULT_VOICE = "default"
 DEFAULT_SEED = 1337
-PRESET_VOICES: tuple[str, ...] = tuple(voice_ids(VOICES_PATH))
+
+NODEPS_PREFIX = "# nodeps: "
+NODEPS_PACKAGES = ("polyglot_tts", "chatterbox")
 
 ADAPTERS_REPO_ENV = "POLYGLOT_ADAPTERS_REPO"
 ADAPTERS_REVISION_ENV = "POLYGLOT_ADAPTERS_REVISION"
@@ -60,6 +61,64 @@ DISCLAIMER = (
     "voice cloning. Outputs are watermarked. Do not use it for impersonation or "
     "misleading content."
 )
+
+
+def space_nodeps_requirements(path: Path = REQUIREMENTS_PATH) -> list[str]:
+    """Return the pinned packages installed with ``--no-deps`` on the Space."""
+    requirements: list[str] = []
+    for raw in path.read_text(encoding="utf-8").splitlines():
+        line = raw.strip()
+        if line.startswith(NODEPS_PREFIX):
+            requirement = line[len(NODEPS_PREFIX) :].strip()
+            if requirement:
+                requirements.append(requirement)
+    return requirements
+
+
+def _missing_nodeps_packages() -> bool:
+    """Whether this Space startup still needs to install the pinned packages."""
+    return any(importlib.util.find_spec(name) is None for name in NODEPS_PACKAGES)
+
+
+def _ensure_user_site_on_path() -> None:
+    """Make a user-site install from this process importable immediately."""
+    user_site = site.getusersitepackages()
+    if user_site and Path(user_site).is_dir() and user_site not in sys.path:
+        sys.path.append(user_site)
+    importlib.invalidate_caches()
+
+
+def bootstrap_space_dependencies() -> None:
+    """Install the project and chatterbox with ``--no-deps`` on ZeroGPU Spaces.
+
+    ZeroGPU accepts PyTorch >= 2.8, while the project's pinned
+    ``chatterbox-tts==0.1.7`` requires ``torch==2.6.0``. The Space image
+    installs the runtime dependencies from ``requirements.txt`` and this
+    bootstrap installs the pinned project revision and chatterbox themselves
+    without their torch pin. Repository pins are unchanged; it only runs on a
+    Space (``SPACE_ID`` set) when either package is missing.
+    """
+    if not os.environ.get("SPACE_ID") or not _missing_nodeps_packages():
+        return
+    requirements = space_nodeps_requirements()
+    if not requirements:
+        return
+    subprocess.run(
+        [sys.executable, "-m", "pip", "install", "--no-deps", *requirements],
+        check=True,
+    )
+    _ensure_user_site_on_path()
+
+
+bootstrap_space_dependencies()
+
+from polyglot_tts.audio import save_wav  # noqa: E402
+from polyglot_tts.config import LANGUAGES  # noqa: E402
+from polyglot_tts.fakes import FakeSynthesizer  # noqa: E402
+from polyglot_tts.model.voices import voice_ids  # noqa: E402
+from polyglot_tts.types import Audio, Synthesizer, SynthRequest  # noqa: E402
+
+PRESET_VOICES: tuple[str, ...] = tuple(voice_ids(VOICES_PATH))
 
 
 class Watermarker(Protocol):

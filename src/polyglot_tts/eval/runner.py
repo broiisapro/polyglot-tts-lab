@@ -158,6 +158,23 @@ def audio_path(root: Path, lang: str, system: str, utt_id: str, seed_index: int 
     return root / lang / system / name
 
 
+def adapter_audio_root(
+    audio_root: Path, adapter: str | None, adapter_sha256: str | None = None
+) -> Path:
+    """Per-adapter phase-1 cache root; unchanged when no explicit adapter is set.
+
+    The cache key is the adapter content hash when available, otherwise the
+    explicit adapter source string. Reusing the default audio root would score
+    clips synthesised by another adapter.
+    """
+    if adapter is None:
+        return audio_root
+    identity = adapter_sha256 if adapter_sha256 not in (None, "", "fixture", "n/a") else adapter
+    assert identity is not None
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
+    return Path(audio_root) / "adapters" / digest
+
+
 def load_eval_items(path: str | Path) -> list[EvalItem]:
     """Read an eval JSONL file, one `EvalItem` per line."""
     items: list[EvalItem] = []

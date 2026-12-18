@@ -644,11 +644,16 @@ class Trainer:
                     },
                 )
 
-        if self.adapter_dir is not None and losses:
-            final_val = self.validate(val_samples) if val_samples else None
-            if final_val is not None and (best_val is None or final_val <= best_val):
-                best_val = final_val
+        adapter_exists = (
+            self.adapter_dir is not None and (self.adapter_dir / lora.META_FILE).is_file()
+        )
+        if self.adapter_dir is not None and losses and not adapter_exists:
+            # No validation set: save the final weights once, after the loop.
+            # With validation, the in-loop evaluation at step_limit already
+            # saved the best-by-val adapter and must not be overwritten here.
             adapter_dir = self._save_adapter(step_limit, best_val)
+        if adapter_dir is None and adapter_exists:
+            adapter_dir = self.adapter_dir
         self.model.t3.eval()
         self._empty_cache()
         logger.info("run %s: %d distinct padded shapes", self.model.language, len(self._shapes))

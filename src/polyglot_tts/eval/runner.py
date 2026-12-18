@@ -170,7 +170,8 @@ def adapter_audio_root(
     if adapter is None:
         return audio_root
     identity = adapter_sha256 if adapter_sha256 not in (None, "", "fixture", "n/a") else adapter
-    assert identity is not None
+    if not identity:
+        raise ValueError("adapter audio cache requires a non-empty adapter source or sha256")
     digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
     return Path(audio_root) / "adapters" / digest
 
@@ -531,6 +532,7 @@ def run_evaluation(
         lang=context.lang,
         fleurs_config=context.fleurs_config,
         n_utts=len(items),
+        n_rows=len(rows),
         asr=context.asr,
         voice_id=context.voice_id,
         seed_policy=SEED_POLICY,

@@ -1,8 +1,8 @@
 """Modal app for the Phase 3 cloud-GPU scaling run.
 
-The image bakes in the project directory (source, configs, manifests, cache,
-eval items and assets, i.e. every path in a job's upload list) via
-`add_local_dir(..., copy=True, ignore=...)` and installs the project into the
+The image bakes in only the job's upload paths (from its payload) plus
+`src`, `pyproject.toml`, `uv.lock` and `LICENSE` via `add_local_dir`/
+`add_local_file(..., copy=True, ignore=...)`, and installs the project into the
 system Python (`uv pip install --system --no-cache /app`); data/outputs are
 mounted on a `modal.Volume`. The remote function runs precompute, CUDA training
 with the generated scale config and evaluation, returns the adapter files plus
@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import shutil
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -59,16 +60,54 @@ IMAGE_IGNORE = [
     "data/eval/fleurs_mini",
 ]
 
-app = modal.App(APP_NAME)
-image = (
-    modal.Image.debian_slim(python_version="3.12")
-    .pip_install("uv")
-    .add_local_dir(str(PROJECT_ROOT), remote_path=APP_DIR, copy=True, ignore=IMAGE_IGNORE)
-    .run_commands(
+STATIC_IMAGE_PATHS = ("src", "pyproject.toml", "uv.lock", "LICENSE")
+
+
+def _image_allowlist(upload_paths: Sequence[str]) -> list[str]:
+    """Relative repo paths mounted in the image: static files plus job uploads."""
+    paths = list(STATIC_IMAGE_PATHS)
+    for entry in upload_paths:
+        path = Path(entry)
+        if path.is_absolute():
+            try:
+                relative = path.resolve().relative_to(PROJECT_ROOT)
+            except ValueError as error:
+                raise ValueError(
+                    f"cloud upload path must be inside the project directory: {entry}"
+                ) from error
+        else:
+            relative = path
+        paths.append(relative.as_posix())
+    return list(dict.fromkeys(paths))
+
+
+def _build_image(upload_paths: Sequence[str]) -> Any:
+    image = modal.Image.debian_slim(python_version="3.12").pip_install("uv")
+    for relative in _image_allowlist(upload_paths):
+        local = PROJECT_ROOT / relative
+        remote = f"{APP_DIR}/{relative}"
+        if local.is_dir():
+            image = image.add_local_dir(
+                str(local), remote_path=remote, copy=True, ignore=IMAGE_IGNORE
+            )
+        else:
+            image = image.add_local_file(str(local), remote_path=remote, copy=True)
+    return image.run_commands(
         f"cd {APP_DIR} && uv pip install --system --no-cache /app",
         'python -c "import polyglot_tts, yaml, pydantic"',
     )
-)
+
+
+def build_image_for_job(job: dict[str, Any]) -> Any:
+    """Image mounting only this job's upload paths plus the static source files."""
+    upload = job.get("upload")
+    if not isinstance(upload, list):
+        raise ValueError("cloud job payload has no upload list")
+    return _build_image([str(path) for path in upload])
+
+
+app = modal.App(APP_NAME)
+image = _build_image([])
 volume = modal.Volume.from_name(VOLUME_NAME, create_if_missing=True)
 
 _PATH_FLAGS = {
@@ -143,14 +182,7 @@ def _persist_outputs_to_volume(job: dict[str, Any]) -> None:
         shutil.copyfile(summary, summary_target)
 
 
-@app.function(
-    image=image,
-    gpu=GPU,
-    timeout=TIMEOUT_S,
-    volumes={VOLUME_MOUNT: volume},
-)  # type: ignore[untyped-decorator]
-def run_scaling_job(job: dict[str, Any]) -> dict[str, Any]:
-    """Run precompute -> train -> eval in the cloud GPU container."""
+def _execute_scaling_job(job: dict[str, Any]) -> dict[str, Any]:
     remote_job = _resolve_job_paths(job)
     for command in remote_job["commands"]:
         completed = subprocess.run(
@@ -167,6 +199,34 @@ def run_scaling_job(job: dict[str, Any]) -> dict[str, Any]:
             )
     _persist_outputs_to_volume(remote_job)
     return collect_remote_outcome(remote_job)
+
+
+@app.function(
+    image=image,
+    gpu=GPU,
+    timeout=TIMEOUT_S,
+    volumes={VOLUME_MOUNT: volume},
+)  # type: ignore[untyped-decorator]
+def run_scaling_job(job: dict[str, Any]) -> dict[str, Any]:
+    """Run precompute -> train -> eval in the cloud GPU container."""
+    return _execute_scaling_job(job)
+
+
+def app_for_job(job: dict[str, Any]) -> tuple[Any, Any]:
+    """Build an app whose image mounts only this job's upload allowlist."""
+    job_app = modal.App(APP_NAME)
+    job_image = build_image_for_job(job)
+
+    @job_app.function(
+        image=job_image,
+        gpu=GPU,
+        timeout=TIMEOUT_S,
+        volumes={VOLUME_MOUNT: volume},
+    )  # type: ignore[untyped-decorator]
+    def run_scaling_job(job_payload: dict[str, Any]) -> dict[str, Any]:
+        return _execute_scaling_job(job_payload)
+
+    return job_app, run_scaling_job
 
 
 @app.local_entrypoint()  # type: ignore[untyped-decorator]

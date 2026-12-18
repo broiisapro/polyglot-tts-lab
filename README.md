@@ -63,8 +63,8 @@ uv run ptl eval --lang pa --systems gt,base,ft
 
 ```mermaid
 flowchart LR
-  F["FLEURS (CC-BY-4.0)"] -->|"pa ta bn ur fa vi"| D["ptl data<br/>eval subsets + train manifests"]
-  CV["Common Voice v27.0 (CC0-1.0)<br/>uk ro"] --> D
+  F["FLEURS (CC-BY-4.0)"] -->|"pa ta bn ur fa vi ro"| D["ptl data<br/>eval subsets + train manifests"]
+  CV["Common Voice v27.0 (CC0-1.0)<br/>uk"] --> D
   D --> T["ptl model extend-tokenizer<br/>new graphemes + 8 language tokens"]
   T --> W["warm start<br/>new text rows"]
   W --> L["LoRA r=32 on t3.tfmr<br/>+ new text_emb / text_head rows"]
@@ -98,18 +98,19 @@ Training uses at most 3.0 hours per language. Evaluation uses 100 seeded FLEURS 
 | `fa` | Persian | Perso-Arabic | FLEURS train | CC-BY-4.0 |
 | `uk` | Ukrainian | Cyrillic | Common Voice Scripted Speech v27.0 | CC0-1.0 (never redistributed) |
 | `vi` | Vietnamese | Latin + diacritics | FLEURS train | CC-BY-4.0 |
-| `ro` | Romanian | Latin + diacritics | Common Voice Scripted Speech v27.0 | CC0-1.0 (never redistributed) |
+| `ro` | Romanian | Latin + diacritics | FLEURS train | CC-BY-4.0 |
 
-FLEURS-trained languages are trained in-domain with the evaluation corpus, so their gains are labelled as such in the report; Common Voice is used for `uk` and `ro` (and FLEURS for `vi`, where the English-trained UTMOS filter rejected most Common Voice clips).
+FLEURS-trained languages are trained in-domain with the evaluation corpus, so their gains are labelled as such in the report; Common Voice is used only for `uk` (FLEURS is used for the other seven languages, including `vi` and `ro`).
 
 **Sources and licences:**
 
-- [FLEURS](https://huggingface.co/datasets/google/fleurs) (`google/fleurs`, CC-BY-4.0): evaluation subsets, bench texts, site sentences, fixtures, and training data for `pa`, `ta`, `bn`, `ur`, `fa`, `vi`. Bundled fixture attribution is in [tests/fixtures/ATTRIBUTION.txt](tests/fixtures/ATTRIBUTION.txt) and [bench/ATTRIBUTION.txt](bench/ATTRIBUTION.txt).
-- [Common Voice Scripted Speech v27.0](https://mozilladatacollective.com) (CC0-1.0): training data for `uk` and `ro`. Audio is never redistributed; speaker ids are stored only as salted SHA-256 hashes.
+- [FLEURS](https://huggingface.co/datasets/google/fleurs) (`google/fleurs`, CC-BY-4.0): evaluation subsets, bench texts, site sentences, fixtures, and training data for `pa`, `ta`, `bn`, `ur`, `fa`, `vi`, `ro`. Bundled fixture attribution is in [tests/fixtures/ATTRIBUTION.txt](tests/fixtures/ATTRIBUTION.txt) and [bench/ATTRIBUTION.txt](bench/ATTRIBUTION.txt).
+- [Common Voice Scripted Speech v27.0](https://mozilladatacollective.com) (CC0-1.0): training data for `uk`. Audio is never redistributed; speaker ids are stored only as salted SHA-256 hashes.
 - [Chatterbox-Multilingual V3](https://huggingface.co/ResembleAI/chatterbox) (`ResembleAI/chatterbox` pinned revision, MIT): base model.
 - `mlx-community/whisper-large-v3-mlx` (MIT): ASR round-trip; `faster-whisper` is the CPU fallback.
 - `microsoft/wavlm-base-plus-sv` (MIT) and `speechbrain/spkrec-ecapa-voxceleb` (Apache-2.0): speaker similarity.
 - [UTMOS22 strong](https://github.com/tarepan/SpeechMOS) (`tarepan/SpeechMOS:v1.2.0`, MIT): predicted naturalness.
+- [AudioSeal](https://github.com/facebookresearch/audioseal) (`audioseal` 0.2.1, MIT): second watermarker in the robustness study, compared with Perth.
 
 Pinned revisions live in [configs/model.yaml](configs/model.yaml) and [configs/eval.yaml](configs/eval.yaml); per-language settings live in [configs/languages/](configs/languages).
 
@@ -124,7 +125,7 @@ Pinned revisions live in [configs/model.yaml](configs/model.yaml) and [configs/e
 
 ## Serving and benchmarks
 
-`ptl serve` starts the FastAPI server with `/healthz`, `/v1/voices`, `/v1/languages`, `POST /v1/tts` and `WS /v1/stream`. The server exposes preset voices only, accepts no audio input, and returns watermarked audio. `ptl say` streams one sentence over the WebSocket and prints `ttfa_ms`, `rtf` and `seconds`; `ptl bench` drives concurrent clients at the requested concurrency levels and writes `results/bench/<chip-slug>.json` with TTFA/TTFB/RTF percentiles, errors, throughput and the streamed watermark detection rate.
+`ptl serve` starts the FastAPI server with `/healthz`, `/v1/voices`, `/v1/languages`, `POST /v1/tts` and `WS /v1/stream`. The server exposes preset voices only, accepts no audio input, and returns watermarked audio. `ptl say` streams one sentence over the WebSocket and prints `ttfa_ms`, `rtf` and `seconds`; `ptl bench` drives concurrent clients at the requested concurrency levels and writes `results/bench/<chip-slug>.json` with TTFA and RTF percentiles, errors, throughput and the streamed watermark detection rate.
 
 ### Voice-agent integrations
 
@@ -175,7 +176,7 @@ integrations/            voice-agent plugins, each with its own project environm
 space/                   ZeroGPU Gradio demo (`app.py`, pinned requirements, tests, voice registry)
 tests/                   pytest suite (fixtures, recorded ASR, fake synth)
 docs/                    architecture notes and write-ups
-data/eval/codeswitch/    committed reviewed code-switch evaluation sets
+data/eval/codeswitch/    committed draft code-switch sets (pending native review)
 bench/                   benchmark sentences (FLEURS validation, CC-BY-4.0)
 voices/                  preset voice registry
 .github/workflows/       ci.yml (lint, test, integrations), attribution.yml, secrets.yml, pages.yml

@@ -298,6 +298,31 @@ def locate_spans(reference_norm: str, spans: Sequence[str], lang: str) -> list[t
     return regions
 
 
+def _span_edits_for_variant(
+    reference_norm: str,
+    hypothesis_norm: str,
+    start: int,
+    end: int,
+    variant_norm: str,
+) -> int:
+    """Span edits after substituting `variant_norm` for the primary span."""
+    variant_reference = reference_norm[:start] + variant_norm + reference_norm[end:]
+    columns = align_chars(variant_reference, hypothesis_norm)
+    variant_end = start + len(variant_norm)
+    positions = [
+        column
+        for column, (ref_index, _hyp_index) in enumerate(columns)
+        if ref_index is not None and start <= ref_index < variant_end
+    ]
+    first, last = positions[0], positions[-1]
+    hyp_slice = "".join(
+        hypothesis_norm[hyp_index]
+        for ref_index, hyp_index in columns[first : last + 1]
+        if hyp_index is not None
+    )
+    return _alignment_edit_distance(variant_norm, hyp_slice)
+
+
 def score_utterance(
     reference_plain: str,
     spans: Sequence[str | SpanSpec],
@@ -306,10 +331,12 @@ def score_utterance(
 ) -> UtteranceCodeSwitchScore:
     """Score one row's full CER edits and English-span CER edits.
 
-    Each span is located by its primary text in the normalised reference; the
-    hypothesis slice projected onto the span region is compared with the
-    primary text and every native-script alternative, and the variant with the
-    fewest edits is scored (ties keep the primary first). The matched variant
+    Each span is located by its primary text in the normalised reference. For
+    the primary and every native-script alternative, the candidate is
+    substituted into the reference in place of the primary span and the whole
+    hypothesis is re-aligned against that variant reference; the variant with
+    the fewest span-region edits wins (ties keep the primary first) and its
+    normalised length is the span reference denominator. The matched variant
     text is recorded per span.
     """
     specs = [span if isinstance(span, SpanSpec) else SpanSpec(str(span)) for span in spans]
@@ -328,24 +355,14 @@ def score_utterance(
     span_chars = 0
     matched_variants: list[str] = []
     for spec, (start, end) in zip(specs, regions, strict=True):
-        positions = [
-            column
-            for column, (ref_index, _hyp_index) in enumerate(columns)
-            if ref_index is not None and start <= ref_index < end
-        ]
-        first, last = positions[0], positions[-1]
-        region_columns = columns[first : last + 1]
-        hyp_slice = "".join(
-            hypothesis_norm[hyp_index]
-            for ref_index, hyp_index in region_columns
-            if hyp_index is not None
-        )
         best_variant = spec.text
         best_norm = normalize_for_eval(spec.text, lang)
-        best_edits = _alignment_edit_distance(best_norm, hyp_slice)
+        best_edits = _span_edits_for_variant(reference_norm, hypothesis_norm, start, end, best_norm)
         for alternative in spec.alternatives:
             alt_norm = normalize_for_eval(alternative, lang)
-            edits = _alignment_edit_distance(alt_norm, hyp_slice)
+            if not alt_norm:
+                raise ValueError(f"alternative {alternative!r} is empty after normalisation")
+            edits = _span_edits_for_variant(reference_norm, hypothesis_norm, start, end, alt_norm)
             if edits < best_edits:
                 best_edits = edits
                 best_variant = alternative

@@ -61,17 +61,20 @@ records `false` and `0`.
    character level with a unit-cost Levenshtein dynamic program (substitution,
    insertion and deletion each cost 1). Backtracking prefers a diagonal
    match/substitution on ties, then a reference deletion, then a hypothesis
-   insertion, so equal-cost alignments are deterministic. For each span region
-   `[start, end)` in the reference, the alignment columns from the first to the
-   last column that consumes a reference character in `[start, end)` form the
-   aligned span region: every reference character of the span must appear
-   there, and hypothesis insertions strictly inside the region are included
-   while insertions before the first or after the last span character are not.
-   A column counts as an edit when it is a substitution, a reference deletion
-   or a hypothesis insertion. The hypothesis characters aligned to the span
-   region are then compared with the normalised primary text and with each
-   normalised alternative; the variant with the fewest edits wins (ties keep
-   the primary) and its character length is the span reference denominator.
+   insertion, so equal-cost alignments are deterministic. For each candidate
+   variant (primary or alternative), the candidate's normalised text is
+   substituted for the primary span in the normalised reference, the whole
+   hypothesis is re-aligned to that variant reference, and the alignment
+   columns from the first to the last column consuming a variant-reference
+   character in the substituted span region define the aligned span region.
+   Every variant character must appear there, and hypothesis insertions
+   strictly inside the region are included while insertions before or after the
+   span are not. Re-aligning with the substituted reference is necessary when
+   the alternative has a different character length (for example Gurmukhi
+   `ਸਤ ਸ੍ਰੀ ਅਕਾਲ` for `hello`), because a slice taken from the Latin-primary
+   alignment cannot match the longer/shorter spelling. The variant with the
+   fewest aligned-region edits wins (ties keep the primary) and its normalised
+   character length is the span reference denominator.
    The matched variant text is recorded per utterance (`matched_variants` in
    the per-utterance rows) and counted per system in `variant_matches` in
    `results/codeswitch/<code>.json`. Span CER is total span edits divided by
@@ -226,5 +229,8 @@ The reported CER/WER confidence interval resamples **utterances as clusters**:
 all seed rows of one `utt_id` are drawn together (keeping every seed of the
 drawn utterance), so correlated seeds are not treated as independent
 observations. When seeds produce identical transcripts the clustered interval
-therefore equals the single-seed interval. `gt` is the same real recording for
-every seed and is scored once, so it carries no `*_seed_*` fields.
+therefore equals the single-seed interval. `BootstrapResult.n_utts` counts
+utterances (clusters) while `n_rows` reports the pooled rows separately (for
+example 4 utterances with 2 seeds give `n_utts=4`, `n_rows=8`). `gt` is the
+same real recording for every seed and is scored once, so it carries no
+`*_seed_*` fields.

@@ -44,3 +44,19 @@ def test_rejects_bad_arguments() -> None:
         bootstrap_corpus(["a"], ["a"], ci=1.0)
     with pytest.raises(ValueError):
         bootstrap_corpus([], [])
+
+
+def test_clustered_result_reports_utterances_and_rows_separately() -> None:
+    references = ["abc", "def", "ghi", "abc", "def", "ghi"]
+    hypotheses = ["abc", "def", "ghi", "abc", "def", "ghi"]
+    clustered = bootstrap_corpus(
+        references,
+        hypotheses,
+        cluster_ids=["u1", "u2", "u3", "u1", "u2", "u3"],
+        n_resamples=10,
+    )
+    assert clustered.n_utts == 3
+    assert clustered.n_rows == 6
+    unclustered = bootstrap_corpus(references, hypotheses, n_resamples=10)
+    assert unclustered.n_utts == 6
+    assert unclustered.n_rows == 6

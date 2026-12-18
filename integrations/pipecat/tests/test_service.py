@@ -366,3 +366,24 @@ async def test_slow_stream_survives_short_stop_frame_timeout(server_factory, mak
     assert not [frame for frame in harness.upstream if isinstance(frame, ErrorFrame)]
     assert sum(isinstance(frame, TTSStartedFrame) for frame in harness.downstream) == 1
     assert sum(isinstance(frame, TTSStoppedFrame) for frame in harness.downstream) == 1
+
+
+async def test_long_text_is_split_into_requests(server_factory, make_pipeline) -> None:
+    synth = FakeSynthesizer(record=True)
+    server = server_factory(synthesizer=synth)
+    service = make_service(server)
+    harness = await make_pipeline(service)
+    long_text = "ਸਤ ਸ੍ਰੀ ਅਕਾਲ " * 40
+    assert len(long_text) > 400
+
+    await speak_sentence(harness, long_text)
+
+    assert len(synth.requests) >= 2
+    assert all(len(request.text) <= 400 for request in synth.requests)
+    assert not [frame for frame in harness.upstream if isinstance(frame, ErrorFrame)]
+    audio = frame_audio_bytes(harness.downstream)
+    assert len(audio) // 2 == sum(expected_samples(request.text) for request in synth.requests)
+    text_frames = [frame for frame in harness.downstream if isinstance(frame, TTSTextFrame)]
+    assert "".join(frame.text for frame in text_frames).strip() == long_text.strip()
+    assert sum(isinstance(frame, TTSStartedFrame) for frame in harness.downstream) == 1
+    assert sum(isinstance(frame, TTSStoppedFrame) for frame in harness.downstream) == 1

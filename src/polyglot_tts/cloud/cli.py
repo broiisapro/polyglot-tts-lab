@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import json
 import math
+import time
 from pathlib import Path
 from typing import Any
 
@@ -252,6 +253,7 @@ def run_command(
     exit_code: int | None = None
     written_paths: list[Path] = []
     succeeded = False
+    remote_elapsed_s = 0.0
     try:
         job_path = scale_dir / f"job-{lang}-{format_hours(budget_hours)}h.json"
         job_path.write_text(json.dumps(job, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -260,7 +262,9 @@ def run_command(
             if hasattr(call, "with_options"):
                 call = call.with_options(timeout=timeout_s)
             with modal_app.app.run():
+                remote_started = time.monotonic()
                 outcome: dict[str, Any] = call.remote(job)
+                remote_elapsed_s = time.monotonic() - remote_started
             written_paths = materialize_remote_outcome(outcome, job)
             succeeded = True
         except (KeyError, OSError, ValueError, RuntimeError) as error:
@@ -271,10 +275,14 @@ def run_command(
         exit_code = RUNTIME_EXIT
     finally:
         try:
+            actual_cost_usd: float | None = None
+            if succeeded:
+                elapsed_cost = max(0.0, remote_elapsed_s) / 3600.0 * plan.gpu_usd_per_hour
+                actual_cost_usd = min(reservation.reserved_usd, elapsed_cost)
             reconcile_spend(
                 spend_ledger,
                 reservation.entry_id,
-                actual_cost_usd=row.cost_usd if succeeded else None,
+                actual_cost_usd=actual_cost_usd,
             )
         except (OSError, ValueError) as error:
             typer.echo(f"error: failed to reconcile spend ledger: {error}", err=True)

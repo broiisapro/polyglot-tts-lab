@@ -169,4 +169,7 @@ def smoke() -> None:
         f"rows_frozen={report['rows_frozen']}"
     )
     typer.echo(f"smoke {report['lang']}: elapsed_s={report['elapsed_s']:.1f}")
+    if not report["rows_frozen"]:
+        typer.echo("smoke failed: the original text rows changed during training")
+        raise typer.Exit(code=1)
     typer.echo("SMOKE OK")

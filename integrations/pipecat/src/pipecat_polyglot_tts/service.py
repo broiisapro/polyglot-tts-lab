@@ -256,7 +256,9 @@ class PolyglotTTSService(WebsocketTTSService):
         """Connect to the server and start the receive task if needed."""
         await super()._connect()
         await self._connect_websocket()
-        if self._websocket is not None and self._receive_task is None:
+        if self._websocket is not None and (
+            self._receive_task is None or self._receive_task.done()
+        ):
             self._receive_task = self.create_task(self._receive_task_handler(self._report_error))
 
     async def _disconnect(self) -> None:

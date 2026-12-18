@@ -128,7 +128,10 @@ def test_modal_app_mounts_project_data_and_output_volume(
     assert FakeImage.instances, "an image must be built"
     image = FakeImage.instances[0]
     assert image.local_dirs, "add_local_dir must be called"
-    assert any("uv sync --frozen" in command for command in image.commands)
+    assert any(
+        "uv pip install --system" in command and "/app" in command for command in image.commands
+    )
+    assert not any("uv sync --frozen" in command for command in image.commands)
     assert FakeVolume.instances, "a modal.Volume must be created"
     function_kwargs = module.app.functions["run_scaling_job"]
     volumes = function_kwargs.get("volumes")
@@ -422,3 +425,23 @@ def test_modal_function_resolves_job_paths_from_another_cwd(
     assert not (other_cwd / "artifacts").exists()
     assert (tmp_path / "vol" / "artifacts" / "adapters" / "uk" / "meta.json").is_file()
     assert (tmp_path / "vol" / "results" / "eval" / "uk.json").is_file()
+
+
+def test_modal_image_installs_into_the_running_interpreter_and_docs_the_smoke_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_fake_modal(monkeypatch)
+    module = importlib.import_module("polyglot_tts.cloud.modal_app")
+    image = FakeImage.instances[0]
+    install_commands = [
+        command for command in image.commands if "uv pip install" in command or "uv sync" in command
+    ]
+    assert install_commands
+    assert all("--system" in command for command in install_commands)
+    assert any("--system" in command and "/app" in command for command in install_commands)
+    assert not any(".venv" in command for command in image.commands)
+    assert module.APP_DIR == "/app"
+    docs = (REPO_ROOT / "docs" / "scaling.md").read_text(encoding="utf-8")
+    assert "modal shell" in docs
+    assert "polyglot_tts" in docs
+    assert "before any paid run" in docs

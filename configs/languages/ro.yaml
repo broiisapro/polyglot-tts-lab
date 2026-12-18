@@ -5,7 +5,7 @@ fleurs_config: ro_ro
 cv_locale: ro
 whisper_code: ro
 proxy_lang: it
-train_source: cv
+train_source: fleurs
 train_hours: 3.0
 filters:
   min_up_votes: 2

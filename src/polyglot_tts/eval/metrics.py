@@ -13,6 +13,8 @@ from collections.abc import Sequence
 import jiwer
 from jiwer import transforms as tr
 
+from polyglot_tts.text.normalize import normalize_for_eval
+
 CER_TRANSFORM = tr.Compose([tr.ReduceToListOfListOfChars()])
 WER_TRANSFORM = tr.Compose([tr.ReduceToListOfListOfWords()])
 
@@ -42,6 +44,11 @@ def corpus_wer(references: Sequence[str], hypotheses: Sequence[str]) -> float:
 def utterance_cer(reference: str, hypothesis: str) -> float:
     """CER of a single utterance."""
     return corpus_cer([reference], [hypothesis])
+
+
+def cer(reference: str, hypothesis: str, *, lang: str) -> float:
+    """CER of one raw reference/hypothesis pair after language normalisation."""
+    return utterance_cer(normalize_for_eval(reference, lang), normalize_for_eval(hypothesis, lang))
 
 
 def utterance_wer(reference: str, hypothesis: str) -> float:

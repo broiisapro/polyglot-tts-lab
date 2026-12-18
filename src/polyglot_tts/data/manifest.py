@@ -1,7 +1,8 @@
 """Shared helpers for writing training manifests (FR-1.2, FR-1.3, FR-1.4).
 
-Text is stored NFC, `text_norm` always comes from `normalize_for_eval`, and a
-speaker is only ever a salted SHA-256 of the underlying id.
+Text is stored NFC (plus language letter folds such as Romanian
+cedilla→comma-below), `text_norm` always comes from `normalize_for_eval`, and
+a speaker is only ever a salted SHA-256 of the underlying id.
 """
 
 from __future__ import annotations
@@ -9,13 +10,12 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import unicodedata
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
 from polyglot_tts.audio import save_wav
 from polyglot_tts.schemas import ManifestRow
-from polyglot_tts.text.normalize import normalize_for_eval
+from polyglot_tts.text.normalize import normalize_for_eval, normalize_source_text
 from polyglot_tts.types import Audio
 
 SPEAKER_SALT_ENV = "PTL_SPEAKER_SALT"
@@ -61,8 +61,8 @@ def manifest_row(
     text: str,
     speaker_id: str,
 ) -> ManifestRow:
-    """Build one validated manifest row with NFC text and eval normalisation."""
-    normalized_text = unicodedata.normalize("NFC", text)
+    """Build one validated manifest row with normalized source text and eval norm."""
+    normalized_text = normalize_source_text(text, lang)
     return ManifestRow(
         utt_id=utt_id,
         lang=lang,

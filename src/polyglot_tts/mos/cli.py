@@ -43,7 +43,7 @@ def kit(
     ),
     out: Path = typer.Option(Path("mos/kits"), "--out", help="Directory for the kits."),
     site_out: Path = typer.Option(
-        Path("site/dist/mos"), "--site-out", help="Directory for the rater pages."
+        Path("site/mos"), "--site-out", help="Directory for the committed rater pages."
     ),
 ) -> None:
     """Build blind rating kits and their rater pages (FR-1.27)."""

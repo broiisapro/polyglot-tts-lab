@@ -62,6 +62,11 @@ def build(
     adapters_url: str = typer.Option(
         site_build.DEFAULT_ADAPTERS_URL, "--adapters-url", help="Adapters link shown on the page."
     ),
+    mos: Path = typer.Option(
+        site_build.DEFAULT_MOS_DIR,
+        "--mos",
+        help="Directory with committed key-free MOS rater pages.",
+    ),
 ) -> None:
     """Build the static site into site/dist/ (FR-1.26)."""
     try:
@@ -71,6 +76,7 @@ def build(
             out=out,
             repo_url=repo_url,
             adapters_url=adapters_url,
+            mos=mos,
         )
     except (OSError, ValueError) as error:
         typer.echo(f"error: {error}", err=True)

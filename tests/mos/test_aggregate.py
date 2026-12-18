@@ -148,13 +148,39 @@ def test_both_exclusion_rules_and_a_good_rater(tmp_path: Path) -> None:
     assert summary.excluded == 2
 
 
-def test_rater_without_gt_ratings_is_excluded(tmp_path: Path) -> None:
+def test_partial_rating_file_is_rejected(tmp_path: Path) -> None:
     ratings = tmp_path / "ratings"
     write_ratings(ratings, "partial", {"item_0002": 5, "item_0003": 5})
+    with pytest.raises(ValueError, match="missing item ids"):
+        aggregate_kit(kit_id="unit", ratings_dir=ratings, kits_dir=_kits(tmp_path), out=tmp_path)
     write_ratings(ratings, "complete", {"item_0001": 4, "item_0002": 5, "item_0003": 5})
-    summary = _aggregate(tmp_path, ratings)
-    assert summary.n_raters == 1
-    assert summary.excluded == 1
+    with pytest.raises(ValueError, match="missing item ids"):
+        aggregate_kit(kit_id="unit", ratings_dir=ratings, kits_dir=_kits(tmp_path), out=tmp_path)
+
+
+def test_duplicate_rater_id_across_files_is_rejected(tmp_path: Path) -> None:
+    ratings = tmp_path / "ratings"
+    scores = {"item_0001": 4, "item_0002": 5, "item_0003": 5}
+    write_ratings(ratings, "r1", scores)
+    write_ratings(ratings, "second", scores)
+    second = ratings / "ratings_second.json"
+    payload = json.loads(second.read_text(encoding="utf-8"))
+    payload["rater_id"] = "r1"
+    second.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate rater_id"):
+        aggregate_kit(kit_id="unit", ratings_dir=ratings, kits_dir=_kits(tmp_path), out=tmp_path)
+
+
+def test_ratings_lang_must_match_kit(tmp_path: Path) -> None:
+    ratings = tmp_path / "ratings"
+    write_ratings(
+        ratings,
+        "r1",
+        {"item_0001": 4, "item_0002": 5, "item_0003": 5},
+        lang="ta",
+    )
+    with pytest.raises(ValueError, match="lang"):
+        aggregate_kit(kit_id="unit", ratings_dir=ratings, kits_dir=_kits(tmp_path), out=tmp_path)
 
 
 def test_every_rater_excluded_is_an_error(tmp_path: Path) -> None:

@@ -246,6 +246,24 @@ def test_cli_rejects_an_unknown_language(tmp_path: Path) -> None:
     assert "unknown language" in result.stderr
 
 
+def test_all_kit_clips_share_the_same_24khz_sample_rate(kit: KitFixture) -> None:
+    import soundfile
+
+    clips = sorted((kit.page_dir / "items").glob("*.mp3"))
+    assert len(clips) == 60
+    rates = {soundfile.info(clip).samplerate for clip in clips}
+    assert rates == {24000}
+
+
+def test_rater_page_shows_download_errors_and_defers_revoke(kit: KitFixture) -> None:
+    html = (kit.page_dir / "index.html").read_text(encoding="utf-8")
+    rating_section = html.split('<section id="rating"', 1)[1].split("</section>", 1)[0]
+    assert 'id="download-error"' in rating_section
+    assert "downloadError.hidden = false" in html
+    assert "downloadError.hidden = true" in html
+    assert re.search(r"setTimeout\([\s\S]*?URL\.revokeObjectURL", html)
+
+
 def test_kit_default_site_out_is_committed_site_mos(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

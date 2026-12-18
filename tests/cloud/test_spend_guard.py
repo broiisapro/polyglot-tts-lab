@@ -238,13 +238,13 @@ def test_cloud_run_ledger_timeout_and_cumulative_refusal(
     ]
     dry = runner.invoke(cloud_cli.app, [*base, "--confirm-spend", "--dry-run"])
     assert dry.exit_code == 0, dry.output
-    assert "timeout_s=36000" in dry.output
+    assert "timeout_s=25000" in dry.output
     assert not ledger.exists()
 
     first = runner.invoke(cloud_cli.app, [*base, "--confirm-spend"])
     assert first.exit_code == 0, first.output
     assert ledger_spent(ledger) == pytest.approx(10000 / 0.5 / 3600 * 2.0)
-    assert fake_function.timeouts == [36000]
+    assert fake_function.timeouts == [25000]
     assert (tmp_path / "results" / "scaling" / "uk-10h.json").is_file()
 
     # Second run: spent + estimate exceeds the 20 USD budget (2 * 11.11 > 20).

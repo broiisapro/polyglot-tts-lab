@@ -37,6 +37,7 @@ NON_RETRYABLE_CODES: frozenset[str] = frozenset(
 )
 
 STREAM_PATH = "/v1/stream"
+CANCEL_ACK_TIMEOUT_S = 5.0
 
 
 def _websocket_url(url: str) -> str:
@@ -111,6 +112,7 @@ class _Request:
     done: asyncio.Event = field(default_factory=asyncio.Event)
     cancelled: bool = False
     received_audio: bool = False
+    ack_task: asyncio.Task[None] | None = None
 
 
 class PolyglotTTSService(WebsocketTTSService):
@@ -294,8 +296,7 @@ class PolyglotTTSService(WebsocketTTSService):
             self._flushed_contexts.clear()
             active = self._active_request
             if active is not None and not active.done.is_set():
-                self._active_request = None
-                active.done.set()
+                self._finish_request(active)
             await self._call_event_handler("on_disconnected")
 
     # -- Request serialization and contexts --------------------------------
@@ -308,11 +309,46 @@ class PolyglotTTSService(WebsocketTTSService):
         return None
 
     def _finish_request(self, request: _Request) -> None:
-        """Mark a request complete and release the connection slot."""
+        """Mark a request complete, release the connection slot and cancel timers."""
+        ack_task = request.ack_task
+        request.ack_task = None
+        if ack_task is not None and ack_task is not asyncio.current_task() and not ack_task.done():
+            ack_task.cancel()
         if not request.done.is_set():
             request.done.set()
         if self._active_request is request:
             self._active_request = None
+
+    def _start_cancel_ack_deadline(self, request: _Request) -> None:
+        """Start the deadline for a cancelled request's acknowledgement."""
+        if request.ack_task is not None and not request.ack_task.done():
+            return
+        request.ack_task = asyncio.create_task(
+            self._cancel_ack_deadline(request), name="polyglot-cancel-ack-deadline"
+        )
+
+    async def _cancel_ack_deadline(self, request: _Request) -> None:
+        """Free the slot and reconnect if a cancelled request is never acknowledged."""
+        try:
+            await asyncio.sleep(CANCEL_ACK_TIMEOUT_S)
+        except asyncio.CancelledError:
+            return
+        if self._active_request is not request:
+            return
+        logger.warning(
+            f"{self}: no cancellation acknowledgement for request {request.request_id} "
+            f"within {CANCEL_ACK_TIMEOUT_S:g}s; reconnecting"
+        )
+        request.ack_task = None
+        try:
+            await self._disconnect()
+            await self._connect()
+        except Exception as e:  # noqa: BLE001 - the next request retries the connection
+            logger.warning(
+                f"{self}: reconnect after missing cancellation acknowledgement failed: {e}"
+            )
+        finally:
+            self._finish_request(request)
 
     async def _wait_for_request_slot(self) -> None:
         """Wait until no other request is active on the connection."""
@@ -355,11 +391,13 @@ class PolyglotTTSService(WebsocketTTSService):
             if self._is_websocket_open():
                 try:
                     await self._send_json({"type": "cancel", "request_id": active.request_id})
-                except Exception as e:  # noqa: BLE001 - a dead socket drops the request
+                except Exception as e:  # noqa: BLE001 - the deadline handles a stuck socket
                     logger.warning(f"{self}: error sending cancel: {e}")
+            if self._active_request is active:
+                if self._is_websocket_open():
+                    self._start_cancel_ack_deadline(active)
+                else:
                     self._finish_request(active)
-            else:
-                self._finish_request(active)
         await super().on_audio_context_interrupted(context_id)
 
     async def on_audio_context_completed(self, context_id: str) -> None:
@@ -416,10 +454,14 @@ class PolyglotTTSService(WebsocketTTSService):
                                 ),
                                 timeout=0.5,
                             )
-                        except Exception as e:  # noqa: BLE001 - socket teardown clears the slot
+                        except asyncio.CancelledError:
+                            self._finish_request(request)
+                        except Exception as e:  # noqa: BLE001 - the deadline handles the slot
                             logger.warning(f"{self}: error sending cancel: {e}")
                     else:
                         self._finish_request(request)
+                    if self._active_request is request:
+                        self._start_cancel_ack_deadline(request)
                 raise
             except Exception as e:  # noqa: BLE001 - surface transport failures as errors
                 self._finish_request(request)

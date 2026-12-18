@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import tempfile
 from pathlib import Path
 
 import typer
 
 from polyglot_tts.config import LANGUAGES
-from polyglot_tts.mos.aggregate import aggregate_kit
+from polyglot_tts.mos.aggregate import DEFAULT_OUT_DIR, aggregate_kit, kit_resolves_from_ratings
 from polyglot_tts.mos.kit import build_kit
 
 app = typer.Typer(help="Build and aggregate mini-MOS rating kits.")
@@ -43,7 +44,7 @@ def kit(
     ),
     out: Path = typer.Option(Path("mos/kits"), "--out", help="Directory for the kits."),
     site_out: Path = typer.Option(
-        Path("site/dist/mos"), "--site-out", help="Directory for the rater pages."
+        Path("site/mos"), "--site-out", help="Directory for the committed rater pages."
     ),
 ) -> None:
     """Build blind rating kits and their rater pages (FR-1.27)."""
@@ -75,15 +76,39 @@ def aggregate(
     kits_dir: Path = typer.Option(
         Path("mos/kits"), "--kits-dir", help="Kit directory used when the ratings carry no kit."
     ),
-    out: Path = typer.Option(Path("results/mos"), "--out", help="Directory for the MOS results."),
+    out: Path | None = typer.Option(
+        None,
+        "--out",
+        help=(
+            "Directory for MOS results; defaults to results/mos, or a temporary directory "
+            "when the kit comes from the ratings directory."
+        ),
+    ),
 ) -> None:
     """Aggregate rater files into per-language MOS results (FR-1.28)."""
+    bundled = kit_resolves_from_ratings(kit_id, ratings)
+    if out is not None:
+        try:
+            report = aggregate_kit(kit_id=kit_id, ratings_dir=ratings, kits_dir=kits_dir, out=out)
+        except (OSError, ValueError) as error:
+            typer.echo(f"error: {error}", err=True)
+            raise typer.Exit(code=1) from error
+        typer.echo(f"MOS OK langs=1 raters={report.kept} excluded={report.excluded}")
+        return
+    if bundled:
+        try:
+            with tempfile.TemporaryDirectory(prefix="ptl-mos-") as temp_dir:
+                report = aggregate_kit(
+                    kit_id=kit_id, ratings_dir=ratings, kits_dir=kits_dir, out=temp_dir
+                )
+        except (OSError, ValueError) as error:
+            typer.echo(f"error: {error}", err=True)
+            raise typer.Exit(code=1) from error
+        typer.echo(f"MOS OK langs=1 raters={report.kept} excluded={report.excluded}")
+        return
     try:
         report = aggregate_kit(
-            kit_id=kit_id,
-            ratings_dir=ratings,
-            kits_dir=kits_dir,
-            out=out,
+            kit_id=kit_id, ratings_dir=ratings, kits_dir=kits_dir, out=DEFAULT_OUT_DIR
         )
     except (OSError, ValueError) as error:
         typer.echo(f"error: {error}", err=True)

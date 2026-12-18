@@ -35,6 +35,7 @@ from polyglot_tts.site.sentences import (
 )
 
 DEFAULT_DIST_DIR = Path("site/dist")
+DEFAULT_MOS_DIR = Path("site/mos")
 DEFAULT_RESULTS_DIR = Path("results")
 DEFAULT_LANGUAGES_DIR = Path("configs/languages")
 DEFAULT_REPO_URL = "https://github.com/broiisapro/polyglot-tts-lab"
@@ -220,6 +221,7 @@ class BuildReport:
     empty: bool = False
     empty_audio: bool = False
     dialogue: int = 0
+    mos_pages: int = 0
 
 
 def _fmt(value: float | None, digits: int = 3) -> str:
@@ -495,6 +497,25 @@ def _scaling_chart(
     )
 
 
+def _copy_mos_pages(mos: Path, out: Path) -> int:
+    """Copy committed key-free MOS rater pages into ``out/mos/<kit>/``."""
+    if not mos.is_dir():
+        return 0
+    key_files = sorted(path for path in mos.rglob("key.json") if path.is_file())
+    if key_files:
+        raise ValueError(
+            "refusing to copy MOS rater pages: private key file "
+            f"{key_files[0]} must not be published"
+        )
+    copied = 0
+    for kit_dir in sorted(path for path in mos.iterdir() if path.is_dir()):
+        if not (kit_dir / "index.html").is_file():
+            continue
+        shutil.copytree(kit_dir, out / "mos" / kit_dir.name, dirs_exist_ok=True)
+        copied += 1
+    return copied
+
+
 def _copy_dialogue_clips(audio: Path, out: Path) -> list[DialogueClip]:
     directory = audio / "dialogue"
     if not directory.is_dir():
@@ -522,6 +543,7 @@ def build_site(
     repo_url: str = DEFAULT_REPO_URL,
     adapters_url: str = DEFAULT_ADAPTERS_URL,
     languages_dir: str | Path = DEFAULT_LANGUAGES_DIR,
+    mos: str | Path = DEFAULT_MOS_DIR,
 ) -> BuildReport:
     """Render `index.html` and copy the referenced assets into `out`."""
     results = Path(results)
@@ -553,6 +575,7 @@ def build_site(
 
     out.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(STATIC_DIR / STYLESHEET, out / STYLESHEET)
+    mos_pages = _copy_mos_pages(Path(mos), out)
     clips = 0
     for block in grid:
         for sentence in block.sentences:
@@ -614,4 +637,5 @@ def build_site(
         empty=empty,
         empty_audio=empty_audio,
         dialogue=len(dialogue_clips),
+        mos_pages=mos_pages,
     )

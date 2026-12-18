@@ -87,6 +87,17 @@ def resolve_kit(
     return _read_kit(directory / "kit.json"), _read_key(key_path)
 
 
+def kit_resolves_from_ratings(kit_id: str, ratings_dir: str | Path) -> bool:
+    """True when ``kit_id`` resolves to the kit copy next to the ratings."""
+    candidate = Path(ratings_dir) / "kit" / "kit.json"
+    if not candidate.is_file():
+        return False
+    try:
+        return _read_kit(candidate).kit_id == kit_id
+    except ValueError:
+        return False
+
+
 def load_ratings(ratings_dir: str | Path, *, kit: MosKit, key: MosKey) -> list[_RaterFile]:
     """Read and validate every rater file against the kit and its key."""
     paths = sorted(Path(ratings_dir).glob(RATINGS_GLOB))

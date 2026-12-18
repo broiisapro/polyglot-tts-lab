@@ -258,3 +258,90 @@ async def test_cancellation_after_send_keeps_slot_until_cancelled_error(monkeypa
             with suppress(Exception):
                 await websocket.close()
             service._websocket = None
+
+
+async def test_cancel_ack_deadline_frees_slot_and_reconnects(monkeypatch) -> None:
+    from pipecat_polyglot_tts import service as pipecat_service
+
+    assert pipecat_service.CANCEL_ACK_TIMEOUT_S == 5.0
+    monkeypatch.setattr(pipecat_service, "CANCEL_ACK_TIMEOUT_S", 0.02)
+
+    received: list[dict[str, object]] = []
+    connections: list[int] = []
+    reconnected = asyncio.Event()
+
+    async def handler(websocket: websockets.ServerConnection) -> None:
+        connections.append(len(connections) + 1)
+        connection_number = connections[-1]
+        if connection_number >= 2:
+            reconnected.set()
+        try:
+            async for raw in websocket:
+                message = json.loads(raw)
+                received.append(message)
+                kind = message.get("type")
+                if kind == "synthesize":
+                    await websocket.send(
+                        json.dumps(
+                            {
+                                "type": "start",
+                                "request_id": message["request_id"],
+                                "sample_rate": 24000,
+                                "encoding": "pcm_s16le",
+                                "channels": 1,
+                            }
+                        )
+                    )
+                    await websocket.send(b"\x00\x00" * 2400)
+                    if connection_number >= 2:
+                        await websocket.send(
+                            json.dumps(
+                                {
+                                    "type": "end",
+                                    "request_id": message["request_id"],
+                                    "audio_s": 0.1,
+                                    "ttfa_ms": 1,
+                                    "rtf": 0.01,
+                                    "watermarked": False,
+                                }
+                            )
+                        )
+                elif kind == "cancel":
+                    continue
+        except ConnectionClosed:
+            pass
+
+    async with websockets.serve(handler, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        service = PolyglotTTSService(url=f"ws://127.0.0.1:{port}")
+        harness = await start_pipeline(service)
+        try:
+            await harness.send(TTSSpeakFrame("first"))
+            await harness.wait_down(
+                lambda frames: any(isinstance(frame, TTSAudioRawFrame) for frame in frames)
+            )
+            await harness.send(InterruptionFrame())
+            await harness.wait_down(
+                lambda frames: any(isinstance(frame, InterruptionFrame) for frame in frames)
+            )
+            await asyncio.wait_for(reconnected.wait(), timeout=3.0)
+            loop = asyncio.get_running_loop()
+            deadline = loop.time() + 2.0
+            while loop.time() < deadline:
+                if service._active_request is None and service._is_websocket_open():
+                    break
+                await asyncio.sleep(0.01)
+            else:
+                raise AssertionError("service did not reconnect after the cancel ack deadline")
+            await harness.send(TTSSpeakFrame("second"))
+            await harness.wait_down(
+                lambda frames: any(isinstance(frame, TTSStoppedFrame) for frame in frames)
+            )
+            assert len(connections) == 2
+            cancels = [message for message in received if message.get("type") == "cancel"]
+            assert len(cancels) == 1
+            assert [
+                message["text"] for message in received if message.get("type") == "synthesize"
+            ] == ["first", "second"]
+        finally:
+            await harness.close()

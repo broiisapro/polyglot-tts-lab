@@ -172,6 +172,7 @@ integrations/            voice-agent plugins, each with its own project environm
   pipecat/               `pipecat-polyglot-tts` Pipecat 1.18 service and foundational example
   livekit/               `livekit-plugins-polyglot` LiveKit Agents 1.8 plugin and example agent
   conformance/           shared WebSocket protocol conformance suite
+space/                   ZeroGPU Gradio demo (`app.py`, pinned requirements, tests, voice registry)
 tests/                   pytest suite (fixtures, recorded ASR, fake synth)
 docs/                    architecture notes and write-ups
 data/eval/codeswitch/    committed reviewed code-switch evaluation sets

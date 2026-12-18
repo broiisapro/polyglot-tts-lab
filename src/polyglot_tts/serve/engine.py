@@ -205,11 +205,12 @@ class _JobQueue:
         *,
         key: Callable[[StreamJob], Any],
     ) -> list[StreamJob]:
-        """Remove up to ``limit`` queued jobs compatible with ``anchor``.
+        """Remove up to ``limit`` compatible jobs from the FIFO prefix.
 
-        Jobs keep FIFO order: the anchor is always the oldest job, scanning
-        stops at a shutdown sentinel, and incompatible jobs stay queued at the
-        front for the next batch, so no language can be starved.
+        Scanning stops at the first incompatible queued job (another language,
+        system, chunk schedule, offline request or shutdown sentinel), which
+        stays ahead of all later jobs for the next batch. This prevents an
+        actively topped-up batch from skipping an older waiting language.
         """
         if limit <= 0:
             return []
@@ -227,9 +228,8 @@ class _JobQueue:
                 ):
                     selected.append(item)
                     continue
+                stopped = True
                 remaining.append(item)
-                if item is None:
-                    stopped = True
             self._items = remaining
         return selected
 
@@ -566,7 +566,7 @@ class Engine:
                         finish_job(slot, completed=False)
                 if not jobs_by_slot:
                     break
-                if admit_fn is not None:
+                if admit_fn is not None and bool(getattr(session, "accepting_admissions", True)):
                     capacity = self._batching - len(jobs_by_slot)
                     if capacity > 0:
                         candidates = queue.take_compatible(anchor, capacity, key=_batch_key)

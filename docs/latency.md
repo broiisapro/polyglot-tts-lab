@@ -115,7 +115,13 @@ batching only combines requests already queued when the anchor is picked.
   first token, pads and merges its KV cache rows into the active cache (keeping
   per-request attention masks and RoPE positions), and reuses freed rows from
   finished or cancelled requests; finished rows are dropped instead of running
-  dummy forwards.
+  dummy forwards. Cache columns no active row's mask uses are trimmed after
+  steps/admissions, so a long-lived churning batch keeps its cache bounded by
+  the active prefills plus `MAX_NEW_TOKENS`. The worker only tops up from the
+  compatible FIFO prefix of the queue (stopping at the first older waiting job
+  of another language/system/schedule) and stops admitting once the batch is
+  `MAX_NEW_TOKENS` decode steps old, so a same-language stream cannot starve
+  other languages.
 
 ## Vocoder export (FR-2.6)
 

@@ -380,3 +380,79 @@ def test_space_configs_match_repo_configs_byte_for_byte() -> None:
         str(path.relative_to(space_configs)) for path in space_configs.rglob("*") if path.is_file()
     )
     assert shipped == sorted(["model.yaml", *(f"languages/{name}" for name in repo_files)])
+
+
+def test_space_requirements_use_zerogpu_torch_and_nodeps_bootstrap() -> None:
+    requirements = SPACE_DIR / "requirements.txt"
+    active = [
+        line.strip()
+        for line in requirements.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    active_names = {
+        line.split("=")[0].split("<")[0].split(">")[0].split(" ")[0].lower() for line in active
+    }
+    assert "torch==2.8.0" in active
+    assert "torchaudio==2.8.0" in active
+    for banned in ("gradio", "spaces", "chatterbox-tts", "polyglot-tts-lab"):
+        assert banned not in active_names
+
+    nodeps = space.space_nodeps_requirements()
+    assert len(nodeps) == 2
+    assert nodeps[1] == "chatterbox-tts==0.1.7"
+    prefix = "polyglot-tts-lab @ git+https://github.com/broiisapro/polyglot-tts-lab.git@"
+    assert nodeps[0].startswith(prefix)
+    sha = nodeps[0][len(prefix) :]
+    assert len(sha) == 40 and all(char in "0123456789abcdef" for char in sha)
+
+
+def test_bootstrap_space_dependencies_installs_with_no_deps(monkeypatch) -> None:
+    calls: list[Any] = []
+
+    def fake_run(command, **kwargs):
+        calls.append((command, kwargs))
+        return subprocess.CompletedProcess(command, 0)
+
+    monkeypatch.setattr(space.subprocess, "run", fake_run)
+    monkeypatch.setenv("SPACE_ID", "test/space")
+    monkeypatch.setattr(space, "_missing_nodeps_packages", lambda: True)
+
+    space.bootstrap_space_dependencies()
+
+    assert len(calls) == 1
+    command, kwargs = calls[0]
+    assert command == [
+        sys.executable,
+        "-m",
+        "pip",
+        "install",
+        "--no-deps",
+        *space.space_nodeps_requirements(),
+    ]
+    assert kwargs.get("check") is True
+
+    calls.clear()
+    monkeypatch.delenv("SPACE_ID")
+    space.bootstrap_space_dependencies()
+    assert calls == []
+
+    calls.clear()
+    monkeypatch.setenv("SPACE_ID", "test/space")
+    monkeypatch.setattr(space, "_missing_nodeps_packages", lambda: False)
+    space.bootstrap_space_dependencies()
+    assert calls == []
+
+
+def test_app_bootstraps_dependencies_before_importing_polyglot_tts() -> None:
+    source = (SPACE_DIR / "app.py").read_text(encoding="utf-8")
+    assert "\nbootstrap_space_dependencies()\n" in source
+    assert source.index("\nbootstrap_space_dependencies()\n") < source.index("from polyglot_tts")
+
+
+def test_space_readme_documents_startup_loading_and_zerogpu_torch() -> None:
+    readme = (SPACE_DIR / "README.md").read_text(encoding="utf-8")
+    assert "downloaded on the first synthesis call" not in readme
+    assert "torch==2.8.0" in readme
+    assert "ZeroGPU" in readme
+    assert "--no-deps" in readme
+    assert "app startup" in readme

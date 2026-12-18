@@ -665,15 +665,13 @@ class BatchedDecoder:
         old_width = self._cache_width
         width = max(old_width, state.prefill_len)
         if not existing:
-            if width == state.prefill_len:
-                self._past = prefill_past
-                self._row_slots = [state.index]
-                self._cache_width = width
-                state.valid = [True] * state.prefill_len
-                return
-            # Defensive: an empty active batch should have zero width.
-            old_width = 0
-            self._past = None
+            # No active rows remain: install the new prefill cache directly,
+            # discarding any stale width from a previously finished batch.
+            self._past = prefill_past
+            self._row_slots = [state.index]
+            self._cache_width = state.prefill_len
+            state.valid = [True] * state.prefill_len
+            return
         if self._past is not None:
             old_rows = {slot: pos for pos, slot in enumerate(self._row_slots)}
             for layer_idx, old_layer in enumerate(self._past.layers):

@@ -14,7 +14,6 @@ from pipecat.frames.frames import (
     ErrorFrame,
     Frame,
     TTSAudioRawFrame,
-    TTSStoppedFrame,
 )
 from pipecat.services.settings import TTSSettings
 from pipecat.services.tts_service import WebsocketTTSService
@@ -190,6 +189,7 @@ class PolyglotTTSService(WebsocketTTSService):
 
         super().__init__(
             push_start_frame=True,
+            push_stop_frames=True,
             settings=default_settings,
             **kwargs,
         )
@@ -356,10 +356,9 @@ class PolyglotTTSService(WebsocketTTSService):
             await self._active_request.done.wait()
 
     async def _close_context(self, context_id: str) -> None:
-        """Queue a TTSStoppedFrame for the context and mark it for removal."""
+        """Close the audio context; the base class emits its TTSStoppedFrame."""
         self._flushed_contexts.discard(context_id)
         if self.audio_context_available(context_id):
-            await self.append_to_audio_context(context_id, TTSStoppedFrame(context_id=context_id))
             await self.remove_audio_context(context_id)
 
     async def flush_audio(self, context_id: str | None = None) -> None:
@@ -387,8 +386,9 @@ class PolyglotTTSService(WebsocketTTSService):
         self._flushed_contexts.discard(context_id)
         active = self._active_request
         if active is not None and active.context_id == context_id and not active.done.is_set():
+            already_cancelled = active.cancelled
             active.cancelled = True
-            if self._is_websocket_open():
+            if not already_cancelled and self._is_websocket_open():
                 try:
                     await self._send_json({"type": "cancel", "request_id": active.request_id})
                 except Exception as e:  # noqa: BLE001 - the deadline handles a stuck socket
@@ -411,9 +411,35 @@ class PolyglotTTSService(WebsocketTTSService):
 
     # -- Synthesis ----------------------------------------------------------
 
+    async def _mark_request_cancelled(self, request: _Request) -> None:
+        """Cancel an active request after task cancellation and start its ack deadline."""
+        if self._active_request is not request or request.done.is_set():
+            return
+        already_cancelled = request.cancelled
+        request.cancelled = True
+        if not already_cancelled and self._is_websocket_open():
+            try:
+                await asyncio.wait_for(
+                    self._send_json({"type": "cancel", "request_id": request.request_id}),
+                    timeout=0.5,
+                )
+            except asyncio.CancelledError:
+                self._finish_request(request)
+                raise
+            except Exception as e:  # noqa: BLE001 - the ack deadline handles the stuck socket
+                logger.warning(f"{self}: error sending cancel: {e}")
+        if self._active_request is request:
+            if self._is_websocket_open():
+                self._start_cancel_ack_deadline(request)
+            else:
+                self._finish_request(request)
+
     @traced_tts
     async def run_tts(self, text: str, context_id: str) -> AsyncGenerator[Frame | None, None]:
-        """Send one synthesis request and let the receive loop stream its audio.
+        """Send one synthesis request and wait until its stream ends.
+
+        Waiting keeps the audio context alive while the server streams (or
+        queues) the response, so Pipecat's idle timeout cannot drop it.
 
         Args:
             text: The text to synthesize.
@@ -445,23 +471,7 @@ class PolyglotTTSService(WebsocketTTSService):
                 if not sent:
                     self._finish_request(request)
                 else:
-                    request.cancelled = True
-                    if self._is_websocket_open():
-                        try:
-                            await asyncio.wait_for(
-                                self._send_json(
-                                    {"type": "cancel", "request_id": request.request_id}
-                                ),
-                                timeout=0.5,
-                            )
-                        except asyncio.CancelledError:
-                            self._finish_request(request)
-                        except Exception as e:  # noqa: BLE001 - the deadline handles the slot
-                            logger.warning(f"{self}: error sending cancel: {e}")
-                    else:
-                        self._finish_request(request)
-                    if self._active_request is request:
-                        self._start_cancel_ack_deadline(request)
+                    await self._mark_request_cancelled(request)
                 raise
             except Exception as e:  # noqa: BLE001 - surface transport failures as errors
                 self._finish_request(request)
@@ -469,6 +479,11 @@ class PolyglotTTSService(WebsocketTTSService):
                 await self.push_error(error_msg=f"{self}: send error: {e}", exception=e)
                 return
             yield None
+            try:
+                await request.done.wait()
+            except asyncio.CancelledError:
+                await self._mark_request_cancelled(request)
+                raise
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001 - never leave the context open on failure

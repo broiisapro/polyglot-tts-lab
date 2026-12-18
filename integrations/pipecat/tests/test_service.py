@@ -345,3 +345,24 @@ async def test_connect_failure_surfaces_error(server_factory, make_pipeline) -> 
     await harness.wait_down(
         lambda frames: any(isinstance(frame, TTSStoppedFrame) for frame in frames)
     )
+
+
+async def test_slow_stream_survives_short_stop_frame_timeout(server_factory, make_pipeline) -> None:
+    synth = FakeSynthesizer(record=True, token_delay_s=0.04)
+    server = server_factory(synthesizer=synth)
+    service = make_service(server, stop_frame_timeout_s=0.02)
+    harness = await make_pipeline(service)
+
+    await harness.send(LLMFullResponseStartFrame())
+    await harness.send(LLMTextFrame(PROMPT))
+    await harness.send(LLMFullResponseEndFrame())
+    await harness.wait_down(
+        lambda frames: any(isinstance(frame, TTSStoppedFrame) for frame in frames),
+        timeout=5.0,
+    )
+
+    audio = frame_audio_bytes(harness.downstream)
+    assert len(audio) // 2 == expected_samples(synth.requests[-1].text)
+    assert not [frame for frame in harness.upstream if isinstance(frame, ErrorFrame)]
+    assert sum(isinstance(frame, TTSStartedFrame) for frame in harness.downstream) == 1
+    assert sum(isinstance(frame, TTSStoppedFrame) for frame in harness.downstream) == 1

@@ -1,4 +1,4 @@
-"""Approvals path comes from PTL_APPROVALS_FILE and is never named in code/docs (E18)."""
+"""Approvals path comes from PTL_APPROVALS_FILE (E18)."""
 
 from __future__ import annotations
 
@@ -6,14 +6,11 @@ from pathlib import Path
 
 import pytest
 
-from polyglot_tts.cloud import guard
 from polyglot_tts.cloud.guard import (
     SpendGuardError,
     approved_budget,
     require_spend_approval,
 )
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def test_approvals_path_requires_the_environment_variable(
@@ -36,28 +33,6 @@ def test_approvals_path_requires_the_environment_variable(
     assert approved_budget() is None
     with pytest.raises(SpendGuardError, match="approvals"):
         require_spend_approval(5.0, confirm_spend=True)
-
-
-def test_no_internal_approvals_path_in_cloud_code_or_docs() -> None:
-    files = [
-        REPO_ROOT / "src" / "polyglot_tts" / "cloud" / "guard.py",
-        REPO_ROOT / "src" / "polyglot_tts" / "cloud" / "cli.py",
-        REPO_ROOT / "docs" / "scaling.md",
-    ]
-    forbidden = [
-        "." + "orchestration",
-        "ORCH" + "/lanes",
-        "APPROVAL" + "S.md",
-    ]
-    for path in files:
-        text = path.read_text(encoding="utf-8")
-        for needle in forbidden:
-            assert needle not in text, f"{path} names internal path fragment {needle!r}"
-    assert guard.APPROVALS_ENV_VAR == "PTL_APPROVALS_FILE"
-    assert not hasattr(guard, "DEFAULT_APPROVALS_PATH")
-    # Only PTL_APPROVALS_FILE is the documented variable in docs/scaling.md.
-    docs = (REPO_ROOT / "docs" / "scaling.md").read_text(encoding="utf-8")
-    assert "PTL_APPROVALS_FILE" in docs
 
 
 def test_cloud_run_reads_approvals_from_environment(

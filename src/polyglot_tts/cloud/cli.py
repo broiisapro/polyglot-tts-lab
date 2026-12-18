@@ -15,8 +15,9 @@ from polyglot_tts.cloud.guard import (
     SpendGuardError,
     compute_timeout_seconds,
     ledger_spent,
-    record_spend,
+    reconcile_spend,
     require_spend_approval,
+    reserve_spend,
 )
 from polyglot_tts.cloud.pipeline import (
     build_job_payload,
@@ -157,41 +158,41 @@ def run_command(
         raise typer.Exit(code=USAGE_EXIT) from error
     row = plan.rows[0]
     approvals_file = approvals
-    try:
-        spent = ledger_spent(spend_ledger)
-        budget = require_spend_approval(
-            row.cost_usd,
-            confirm_spend=confirm_spend,
-            approvals_path=approvals_file,
-            spent_usd=spent,
-        )
-        timeout_s = compute_timeout_seconds(
-            remaining_budget_usd=budget - spent,
-            gpu_usd_per_hour=plan.gpu_usd_per_hour,
-        )
-    except (SpendGuardError, ValueError) as error:
-        typer.echo(f"error: {error}", err=True)
-        raise typer.Exit(code=RUNTIME_EXIT) from error
-
-    scale_config = write_scale_config(lang, row.hours, out_dir=scale_dir)
-    model_config = write_cloud_model_config(scale_dir / "model_cuda.json")
-    job = build_job_payload(
-        lang,
-        row.hours,
-        steps=row.steps,
-        provider=plan.provider,
-        gpu=plan.gpu,
-        cost_usd=row.cost_usd,
-        scale_config=scale_config,
-        cloud_model_config=model_config,
-        timeout_s=timeout_s,
-    )
-    approval_line = (
-        f"lang={lang} hours={format_hours(row.hours)} steps={row.steps} "
-        f"cost_usd={row.cost_usd:.2f} approved_budget_usd={budget:.2f} "
-        f"spent_usd={spent:.2f}"
-    )
     if dry_run:
+        try:
+            spent = ledger_spent(spend_ledger)
+            budget = require_spend_approval(
+                row.cost_usd,
+                confirm_spend=confirm_spend,
+                approvals_path=approvals_file,
+                spent_usd=spent,
+            )
+            timeout_s = compute_timeout_seconds(
+                remaining_budget_usd=budget - spent,
+                gpu_usd_per_hour=plan.gpu_usd_per_hour,
+                estimated_cost_usd=row.cost_usd,
+            )
+        except (SpendGuardError, ValueError) as error:
+            typer.echo(f"error: {error}", err=True)
+            raise typer.Exit(code=RUNTIME_EXIT) from error
+        scale_config = write_scale_config(lang, row.hours, out_dir=scale_dir)
+        model_config = write_cloud_model_config(scale_dir / "model_cuda.json")
+        job = build_job_payload(
+            lang,
+            row.hours,
+            steps=row.steps,
+            provider=plan.provider,
+            gpu=plan.gpu,
+            cost_usd=row.cost_usd,
+            scale_config=scale_config,
+            cloud_model_config=model_config,
+            timeout_s=timeout_s,
+        )
+        approval_line = (
+            f"lang={lang} hours={format_hours(row.hours)} steps={row.steps} "
+            f"cost_usd={row.cost_usd:.2f} approved_budget_usd={budget:.2f} "
+            f"spent_usd={spent:.2f}"
+        )
         typer.echo(
             f"CLOUD RUN DRY-RUN {approval_line} timeout_s={timeout_s} scale_config={scale_config}"
         )
@@ -205,26 +206,74 @@ def run_command(
     except ImportError as error:
         typer.echo(f"error: the cloud extra (modal) is not installed: {error}", err=True)
         raise typer.Exit(code=RUNTIME_EXIT) from error
-    job_path = scale_dir / f"job-{lang}-{format_hours(row.hours)}h.json"
-    job_path.write_text(json.dumps(job, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     try:
-        call = modal_app.run_scaling_job
-        if hasattr(call, "with_options"):
-            call = call.with_options(timeout=timeout_s)
-        with modal_app.app.run():
-            outcome: dict[str, Any] = call.remote(job)
-        written_paths = materialize_remote_outcome(outcome, job)
-        record_spend(
+        reservation = reserve_spend(
             spend_ledger,
             lang=lang,
             hours=row.hours,
-            cost_usd=row.cost_usd,
+            estimated_cost_usd=row.cost_usd,
+            gpu_usd_per_hour=plan.gpu_usd_per_hour,
             provider=plan.provider,
             gpu=plan.gpu,
+            confirm_spend=confirm_spend,
+            approvals_path=approvals_file,
         )
-    except (KeyError, OSError, ValueError, RuntimeError) as error:
-        typer.echo(f"error: cloud run failed: {error}", err=True)
+    except (SpendGuardError, ValueError) as error:
+        typer.echo(f"error: {error}", err=True)
         raise typer.Exit(code=RUNTIME_EXIT) from error
+    timeout_s = reservation.timeout_s
+    budget = reservation.budget_usd
+    spent = reservation.spent_before_usd
+    approval_line = (
+        f"lang={lang} hours={format_hours(row.hours)} steps={row.steps} "
+        f"cost_usd={row.cost_usd:.2f} approved_budget_usd={budget:.2f} "
+        f"spent_usd={spent:.2f}"
+    )
+    exit_code: int | None = None
+    written_paths: list[Path] = []
+    succeeded = False
+    try:
+        scale_config = write_scale_config(lang, row.hours, out_dir=scale_dir)
+        model_config = write_cloud_model_config(scale_dir / "model_cuda.json")
+        job = build_job_payload(
+            lang,
+            row.hours,
+            steps=row.steps,
+            provider=plan.provider,
+            gpu=plan.gpu,
+            cost_usd=row.cost_usd,
+            scale_config=scale_config,
+            cloud_model_config=model_config,
+            timeout_s=timeout_s,
+        )
+        job_path = scale_dir / f"job-{lang}-{format_hours(row.hours)}h.json"
+        job_path.write_text(json.dumps(job, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        try:
+            call = modal_app.run_scaling_job
+            if hasattr(call, "with_options"):
+                call = call.with_options(timeout=timeout_s)
+            with modal_app.app.run():
+                outcome: dict[str, Any] = call.remote(job)
+            written_paths = materialize_remote_outcome(outcome, job)
+            succeeded = True
+        except (KeyError, OSError, ValueError, RuntimeError) as error:
+            typer.echo(f"error: cloud run failed: {error}", err=True)
+            exit_code = RUNTIME_EXIT
+    except (OSError, ValueError) as error:
+        typer.echo(f"error: cloud run failed: {error}", err=True)
+        exit_code = RUNTIME_EXIT
+    finally:
+        try:
+            reconcile_spend(
+                spend_ledger,
+                reservation.entry_id,
+                actual_cost_usd=row.cost_usd if succeeded else None,
+            )
+        except (OSError, ValueError) as error:
+            typer.echo(f"error: failed to reconcile spend ledger: {error}", err=True)
+            exit_code = RUNTIME_EXIT
+    if exit_code is not None:
+        raise typer.Exit(code=exit_code)
     written = next(
         (path for path in written_paths if str(path).startswith(str(Path("results")))),
         written_paths[-1],

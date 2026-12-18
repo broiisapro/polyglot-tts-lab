@@ -185,9 +185,15 @@ python integrations/livekit/examples/agent.py --live \
 
 `POLYGLOT_STT_PROVIDER NAME` imports `livekit.plugins.<NAME>.STT` and
 `POLYGLOT_LLM_PROVIDER NAME` imports `livekit.plugins.<NAME>.LLM`; both are
-constructed with their defaults (environment credentials). The TTS flags
-(`--url`, `--language`, `--voice`, `--system`, `--seed`) are passed to the
-worker process through `POLYGLOT_TTS_URL`, `POLYGLOT_TTS_LANGUAGE`,
+constructed with their defaults (environment credentials). A non-streaming
+STT (for example `openai`, Whisper) needs a VAD to stream speech recognition:
+`POLYGLOT_VAD_PROVIDER NAME` imports `livekit.plugins.<NAME>.VAD` (for example
+`silero` from `livekit-plugins-silero`); when unset, an installed silero
+plugin is used, then the Silero VAD bundled with `livekit-agents`. If no VAD
+can be created the worker reports that you should install a VAD plugin or use
+a streaming STT. Streaming STT providers need no VAD configuration. The TTS
+flags (`--url`, `--language`, `--voice`, `--system`, `--seed`) are passed to
+the worker process through `POLYGLOT_TTS_URL`, `POLYGLOT_TTS_LANGUAGE`,
 `POLYGLOT_TTS_VOICE`, `POLYGLOT_TTS_SYSTEM` and `POLYGLOT_TTS_SEED`. Join the
 room with any LiveKit client or the Agents Playground to talk to the agent.
 

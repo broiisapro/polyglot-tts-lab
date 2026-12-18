@@ -28,12 +28,16 @@ and set the provider names plus credentials in environment variables::
 
 ``POLYGLOT_STT_PROVIDER NAME`` imports ``livekit.plugins.<NAME>.STT`` and
 ``POLYGLOT_LLM_PROVIDER NAME`` imports ``livekit.plugins.<NAME>.LLM``; install
-the matching packages (for example ``livekit-plugins-openai``) yourself. The
-TTS options (``--url``, ``--language``, ``--voice``, ``--system``, ``--seed``)
-are passed to the worker process through ``POLYGLOT_TTS_*`` environment
-variables. Live mode runs the LiveKit Agents CLI in dev mode (``dev``). Join
-the room with any LiveKit client or the Agents Playground to talk to the
-agent.
+the matching packages (for example ``livekit-plugins-openai``) yourself. For a
+non-streaming STT such as ``openai`` (Whisper), the example adds a Silero VAD:
+``POLYGLOT_VAD_PROVIDER NAME`` selects ``livekit.plugins.<NAME>.VAD``; without
+it, an installed ``livekit-plugins-silero`` is used, falling back to the VAD
+bundled with ``livekit-agents``. If no VAD is available the worker exits with
+a message telling you to install a VAD or use a streaming STT. The TTS options
+(``--url``, ``--language``, ``--voice``, ``--system``, ``--seed``) are passed to
+the worker process through ``POLYGLOT_TTS_*`` environment variables. Live mode
+runs the LiveKit Agents CLI in dev mode (``dev``). Join the room with any
+LiveKit client or the Agents Playground to talk to the agent.
 """
 
 from __future__ import annotations
@@ -67,6 +71,7 @@ DEFAULT_TEXTS: dict[str, str] = {
 
 ENV_STT_PROVIDER = "POLYGLOT_STT_PROVIDER"
 ENV_LLM_PROVIDER = "POLYGLOT_LLM_PROVIDER"
+ENV_VAD_PROVIDER = "POLYGLOT_VAD_PROVIDER"
 ENV_URL = "POLYGLOT_TTS_URL"
 ENV_LANGUAGE = "POLYGLOT_TTS_LANGUAGE"
 ENV_VOICE = "POLYGLOT_TTS_VOICE"
@@ -85,6 +90,7 @@ class LiveConfig:
     seed: int
     stt_provider: str
     llm_provider: str
+    vad_provider: str = ""
 
 
 def default_text(language: str) -> str:
@@ -211,6 +217,7 @@ def live_config_from_env() -> LiveConfig:
     """Read the live worker configuration from ``POLYGLOT_*`` environment variables."""
     stt_provider = os.environ.get(ENV_STT_PROVIDER, "").strip()
     llm_provider = os.environ.get(ENV_LLM_PROVIDER, "").strip()
+    vad_provider = os.environ.get(ENV_VAD_PROVIDER, "").strip()
     if not stt_provider or not llm_provider:
         raise ValueError(
             f"live mode needs {ENV_STT_PROVIDER} and {ENV_LLM_PROVIDER} set to "
@@ -236,6 +243,7 @@ def live_config_from_env() -> LiveConfig:
         seed=seed,
         stt_provider=stt_provider,
         llm_provider=llm_provider,
+        vad_provider=vad_provider,
     )
 
 
@@ -244,6 +252,57 @@ def _load_provider(provider: str, attr: str) -> Any:
     module = importlib.import_module(f"livekit.plugins.{provider}")
     factory = getattr(module, attr)
     return factory()
+
+
+def _instantiate_vad(module: Any) -> Any:
+    """Create a VAD from a plugin module, preferring its ``VAD.load()`` factory."""
+    factory = module.VAD
+    loader = getattr(factory, "load", None)
+    if callable(loader):
+        return loader()
+    return factory()
+
+
+def load_vad(provider: str = "") -> Any:
+    """Create a voice-activity detector for a non-streaming STT.
+
+    Non-streaming STT providers need a VAD for streaming speech recognition in
+    ``AgentSession``. ``POLYGLOT_VAD_PROVIDER NAME`` (or ``provider``) imports
+    ``livekit.plugins.<NAME>.VAD``; without it, the optional
+    ``livekit-plugins-silero`` package is used when installed, falling back to
+    the Silero VAD bundled with ``livekit-agents``.
+    """
+    name = provider.strip()
+    if name:
+        try:
+            module = importlib.import_module(f"livekit.plugins.{name}")
+            return _instantiate_vad(module)
+        except Exception as exc:  # noqa: BLE001 - report the configuration problem
+            raise ValueError(
+                f"{ENV_VAD_PROVIDER}={name!r} is unavailable ({exc}); install "
+                f"livekit-plugins-{name} or set {ENV_VAD_PROVIDER} to an installed "
+                "VAD provider"
+            ) from exc
+    try:
+        return _instantiate_vad(importlib.import_module("livekit.plugins.silero"))
+    except Exception:  # noqa: BLE001 - optional package; use the bundled VAD
+        pass
+    try:
+        from livekit.agents import inference
+
+        return inference.VAD(model="silero")
+    except Exception as exc:  # noqa: BLE001 - no VAD can be constructed here
+        raise ValueError(
+            "non-streaming STT requires a VAD; install livekit-plugins-silero, "
+            f"set {ENV_VAD_PROVIDER}, or use a streaming STT"
+        ) from exc
+
+
+def build_session(stt: Any, llm: Any, tts: Any, vad_provider: str = "") -> AgentSession:
+    """Create the ``AgentSession``, adding a VAD when the STT is not streaming."""
+    if getattr(getattr(stt, "capabilities", None), "streaming", False):
+        return AgentSession(stt=stt, llm=llm, tts=tts)
+    return AgentSession(stt=stt, llm=llm, tts=tts, vad=load_vad(vad_provider))
 
 
 async def entrypoint(ctx: JobContext) -> None:
@@ -259,7 +318,7 @@ async def entrypoint(ctx: JobContext) -> None:
         system=config.system,
         seed=config.seed,
     )
-    session = AgentSession(stt=stt, llm=llm, tts=service)
+    session = build_session(stt, llm, service, config.vad_provider)
     await session.start(
         room=ctx.room,
         agent=Agent(

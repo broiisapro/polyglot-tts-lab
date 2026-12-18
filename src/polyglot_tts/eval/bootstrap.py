@@ -26,6 +26,7 @@ class BootstrapResult:
     n_utts: int
     n_resamples: int
     seed: int
+    n_rows: int = 0
 
 
 def bootstrap_corpus(
@@ -96,7 +97,8 @@ def bootstrap_corpus(
         cer_ci95=(float(cer_lo), float(cer_hi)),
         wer=point_wer,
         wer_ci95=(float(wer_lo), float(wer_hi)),
-        n_utts=len(cluster_list),
+        n_utts=n_clusters,
         n_resamples=n_resamples,
         seed=seed,
+        n_rows=len(references),
     )

@@ -47,8 +47,9 @@ records `false` and `0`.
 
 1. **Normalisation.** The plain reference sentence and the forced-language ASR
    hypothesis both go through `polyglot_tts.text.normalize.normalize_for_eval`
-   (NFC, lowercase, punctuation/symbol removal, whitespace collapse, and the
-   Urdu/Persian yeh/kaf mapping).
+   (NFC, lowercase, punctuation/symbol removal, whitespace collapse, the
+   Urdu/Persian yeh/kaf mapping, and Romanian cedilla ş/ţ folded to comma-below
+   ș/ț for references, hypotheses and stored manifest text).
 2. **Full-sentence CER.** Character edits over the whole normalised sentence,
    pooled across utterances as total edits divided by total reference
    characters.

@@ -30,7 +30,7 @@ from pydantic import BaseModel
 from polyglot_tts.audio import save_wav
 from polyglot_tts.config import LANGUAGES, EvalConfig, LanguageConfig
 from polyglot_tts.schemas import EvalItem
-from polyglot_tts.text.normalize import normalize_for_eval
+from polyglot_tts.text.normalize import normalize_for_eval, normalize_source_text
 from polyglot_tts.types import Audio
 
 FLEURS_REPO = "google/fleurs"
@@ -261,7 +261,7 @@ def write_eval_subset(
         utt_id = eval_utt_id(lang_config.fleurs_config, clip.stem)
         wav_path = audio_dir / f"{utt_id}.wav"
         save_wav(decode_clip(clip), wav_path)
-        text = unicodedata.normalize("NFC", clip.text)
+        text = normalize_source_text(clip.text, lang_config.code)
         items.append(
             EvalItem(
                 utt_id=utt_id,
@@ -374,7 +374,7 @@ def fetch_fleurs_full(
 def _bench_text_row(lang: str, clip: FleursClip) -> dict[str, Any]:
     return {
         "lang": lang,
-        "text": unicodedata.normalize("NFC", clip.text),
+        "text": normalize_source_text(clip.text, lang),
         "fleurs_id": clip.fleurs_id,
     }
 
@@ -420,7 +420,7 @@ def build_bench_texts(
             downloaded.append(Path(parquet))
         by_sentence: dict[int, FleursClip] = {}
         for clip in read_fleurs_clips(parquet):
-            text = unicodedata.normalize("NFC", clip.text)
+            text = normalize_source_text(clip.text, code)
             words = text.split()
             if min_words <= len(words) <= max_words:
                 by_sentence.setdefault(clip.fleurs_id, clip)

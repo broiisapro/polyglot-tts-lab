@@ -24,7 +24,8 @@ from pathlib import Path
 from typing import Any
 
 APPROVALS_ENV_VAR = "PTL_APPROVALS_FILE"
-DEFAULT_SPEND_LEDGER = Path("artifacts") / "cloud" / "spend_ledger.json"
+REPO_ROOT = Path(__file__).resolve().parents[3]
+DEFAULT_SPEND_LEDGER = REPO_ROOT / "artifacts" / "cloud" / "spend_ledger.json"
 DEFAULT_MAX_TIMEOUT_S = 12 * 3600
 APPROVAL_PATTERN = re.compile(r"^APPROVED cloud-spend\s+(\d+(?:\.\d+)?)\s*$")
 BUDGET_EPSILON = 1e-6
@@ -32,6 +33,11 @@ BUDGET_EPSILON = 1e-6
 
 class SpendGuardError(ValueError):
     """Raised when a cloud run is not allowed to spend money."""
+
+
+def _ledger_path(ledger_path: str | Path | None) -> Path:
+    """Resolve an explicit ledger path or the repo-root anchored default."""
+    return Path(ledger_path) if ledger_path is not None else Path(DEFAULT_SPEND_LEDGER)
 
 
 @dataclass(frozen=True)
@@ -198,14 +204,14 @@ def _ledger_lock(path: Path) -> Iterator[None]:
                 fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
 
 
-def ledger_spent(ledger_path: str | Path = DEFAULT_SPEND_LEDGER) -> float:
+def ledger_spent(ledger_path: str | Path | None = None) -> float:
     """Total already spent or reserved according to the JSON spend ledger (0 when absent)."""
-    payload = _load_ledger(Path(ledger_path))
+    payload = _load_ledger(_ledger_path(ledger_path))
     return sum(float(entry["cost_usd"]) for entry in payload["entries"])
 
 
 def record_spend(
-    ledger_path: str | Path = DEFAULT_SPEND_LEDGER,
+    ledger_path: str | Path | None = None,
     *,
     lang: str,
     hours: float,
@@ -216,7 +222,7 @@ def record_spend(
     """Append one spend entry to the gitignored JSON ledger and return its path."""
     hours_value = _finite_non_negative(hours, "hours")
     cost = _finite_non_negative(cost_usd, "cost_usd")
-    path = Path(ledger_path)
+    path = _ledger_path(ledger_path)
     with _ledger_lock(path):
         payload = _load_ledger(path)
         entries = list(payload["entries"])
@@ -234,7 +240,7 @@ def record_spend(
 
 
 def reserve_spend(
-    ledger_path: str | Path = DEFAULT_SPEND_LEDGER,
+    ledger_path: str | Path | None = None,
     *,
     lang: str,
     hours: float,
@@ -249,7 +255,7 @@ def reserve_spend(
     """Validate approval and write a timeout-priced reservation under a file lock."""
     hours_value = _finite_non_negative(hours, "hours")
     estimate = _finite_non_negative(estimated_cost_usd, "estimated cost")
-    path = Path(ledger_path)
+    path = _ledger_path(ledger_path)
     with _ledger_lock(path):
         payload = _load_ledger(path)
         entries = list(payload["entries"])
@@ -297,7 +303,7 @@ def reserve_spend(
 
 
 def reconcile_spend(
-    ledger_path: str | Path,
+    ledger_path: str | Path | None,
     entry_id: str,
     *,
     actual_cost_usd: float | None = None,
@@ -306,7 +312,7 @@ def reconcile_spend(
     actual: float | None = None
     if actual_cost_usd is not None:
         actual = _finite_non_negative(actual_cost_usd, "actual cost")
-    path = Path(ledger_path)
+    path = _ledger_path(ledger_path)
     with _ledger_lock(path):
         payload = _load_ledger(path)
         entries = list(payload["entries"])

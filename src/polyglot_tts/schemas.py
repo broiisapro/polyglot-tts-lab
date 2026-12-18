@@ -109,6 +109,7 @@ class EvalSummary(BaseModel):
     lang: str
     fleurs_config: str
     n_utts: int
+    n_rows: int | None = None
     asr: AsrInfo
     voice_id: str
     seed_policy: str

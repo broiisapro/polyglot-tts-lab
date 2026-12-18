@@ -272,10 +272,14 @@ def run_command(
         job_path = scale_dir / f"job-{lang}-{format_hours(budget_hours)}h.json"
         job_path.write_text(json.dumps(job, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         try:
-            call = modal_app.run_scaling_job
+            if hasattr(modal_app, "app_for_job"):
+                job_app, remote_call = modal_app.app_for_job(job)
+            else:
+                job_app, remote_call = modal_app.app, modal_app.run_scaling_job
+            call = remote_call
             if hasattr(call, "with_options"):
                 call = call.with_options(timeout=timeout_s)
-            with modal_app.app.run():
+            with job_app.run():
                 remote_started = time.monotonic()
                 outcome: dict[str, Any] = call.remote(job)
                 remote_elapsed_s = time.monotonic() - remote_started

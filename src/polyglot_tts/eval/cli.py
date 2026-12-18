@@ -234,8 +234,9 @@ def format_eval_line(
         return sum(1 for row in non_gt if getattr(row, attribute) is None)
 
     metrics = " ".join(f"{name}_cer={value.cer:.4f}" for name, value in summary.systems.items())
+    rows_part = f" n_rows={summary.n_rows}" if summary.n_rows is not None else ""
     return (
-        f"EVAL {summary.lang} n_utts={summary.n_utts} {metrics} "
+        f"EVAL {summary.lang} n_utts={summary.n_utts}{rows_part} {metrics} "
         f"short_outputs={sum(1 for row in rows if row.short_output)} "
         f"sim_wavlm_excluded={excluded('sim_wavlm', scorers.sim_wavlm is not None)} "
         f"sim_ecapa_excluded={excluded('sim_ecapa', scorers.sim_ecapa is not None)} "

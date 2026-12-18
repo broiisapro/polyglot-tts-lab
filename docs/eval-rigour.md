@@ -231,6 +231,8 @@ drawn utterance), so correlated seeds are not treated as independent
 observations. When seeds produce identical transcripts the clustered interval
 therefore equals the single-seed interval. `BootstrapResult.n_utts` counts
 utterances (clusters) while `n_rows` reports the pooled rows separately (for
-example 4 utterances with 2 seeds give `n_utts=4`, `n_rows=8`). `gt` is the
-same real recording for every seed and is scored once, so it carries no
-`*_seed_*` fields.
+example 4 utterances with 2 seeds give `n_utts=4`, `n_rows=8`). The written
+`EvalSummary` also records `n_utts` (utterances/clusters) and `n_rows` (scored
+rows, including every system and seed) side by side; older result files without
+`n_rows` still validate. `gt` is the same real recording for every seed and is
+scored once, so it carries no `*_seed_*` fields.

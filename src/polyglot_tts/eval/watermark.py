@@ -1,9 +1,11 @@
 """Watermark robustness study (FR-2.8): Perth vs AudioSeal under attacks.
 
-Every adaptation is evaluated on 16 kHz mono audio: each language's synced
-`ft` eval clips (synthesised by `ptl eval`, or by the normal synthesizer when
-missing) are watermarked, passed through each attack (`none`, MP3 64 kbps,
-resample to 8 kHz and back, white Gaussian noise at 10 dB SNR), and detected.
+Every adaptation is evaluated on 16 kHz mono audio: each language's clean
+FLEURS ground-truth recordings (`gt_audio_path`) are watermarked, passed
+through each attack (`none`, MP3 64 kbps, resample to 8 kHz and back, white
+Gaussian noise at 10 dB SNR), and detected. Missing ground-truth audio is an
+error; the study never falls back to synthesised `ft` clips that already carry
+the Perth watermark.
 Detection rate is the fraction of clips whose detector score is at least 0.5;
 the mean score is reported alongside. Real weights are loaded lazily only
 when a real watermarker runs; unit tests use deterministic fake watermarkers.
@@ -22,17 +24,14 @@ import numpy as np
 import soundfile as sf
 from pydantic import BaseModel, ConfigDict
 
-from polyglot_tts.audio import load_audio, resample, save_mp3, save_wav
+from polyglot_tts.audio import load_audio, resample, save_mp3
 from polyglot_tts.config import LANGUAGES
 from polyglot_tts.errors import SampleRateError
 from polyglot_tts.eval.runner import (
-    DEFAULT_VOICE,
-    audio_path,
     load_eval_items,
-    seed_for_utt,
 )
 from polyglot_tts.eval.speaker import to_16k
-from polyglot_tts.types import Audio, Synthesizer, SynthRequest
+from polyglot_tts.types import Audio, Synthesizer
 
 WATERMARK_SAMPLE_RATE = 16000
 DETECT_THRESHOLD = 0.5
@@ -275,6 +274,7 @@ class WatermarkCell(BaseModel):
     mean_score: float
     detector: str | None = None
     control: bool = False
+    input_source: str = "unknown"
 
 
 class WatermarkResult(BaseModel):
@@ -323,7 +323,7 @@ def run_watermark_study(
     if not watermarkers:
         raise ValueError("at least one watermarker is required")
 
-    synthesizer: Synthesizer | None = None
+    del synthesizer_factory  # kept in the signature for callers; never used as a fallback
     clips: dict[str, int] = {}
     cells: list[WatermarkCell] = []
     for lang in langs:
@@ -334,45 +334,18 @@ def run_watermark_study(
         if len(all_items) < n:
             raise ValueError(f"{items_path} has {len(all_items)} items, requested n={n}")
         items = all_items[:n]
-
-        def clean_gt_path(item: Any) -> Path | None:
-            if item.gt_audio_path:
-                candidate = Path(item.gt_audio_path)
-                if candidate.is_file():
-                    return candidate
-            return None
-
-        for item in items:
-            if clean_gt_path(item) is not None:
-                continue
-            path = audio_path(audio_root, lang, "ft", item.utt_id)
-            if path.exists():
-                continue
-            if synthesizer_factory is None:
-                raise FileNotFoundError(
-                    f"missing clean gt audio and ft eval clip {path} "
-                    "and no synthesizer_factory was given"
-                )
-            if synthesizer is None:
-                synthesizer = synthesizer_factory()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            request = SynthRequest(
-                text=item.text,
-                language=lang,
-                voice_id=DEFAULT_VOICE,
-                system="ft",
-                seed=seed_for_utt(item.utt_id),
-            )
-            result = synthesizer.synthesize(request)
-            save_wav(result.audio, path)
         clips[lang] = len(items)
         prepared: list[tuple[Any, Audio]] = []
         for item in items:
-            gt_path = clean_gt_path(item)
-            source_path = (
-                gt_path if gt_path is not None else audio_path(audio_root, lang, "ft", item.utt_id)
-            )
-            prepared.append((item, to_16k(load_audio(source_path))))
+            gt_path = Path(item.gt_audio_path) if item.gt_audio_path else None
+            if gt_path is None or not gt_path.is_file():
+                raise FileNotFoundError(
+                    f"missing clean ground-truth audio for {lang}/{item.utt_id} "
+                    f"(gt_audio_path={item.gt_audio_path!r}); the watermark study "
+                    "requires unwatermarked FLEURS recordings and does not fall back "
+                    "to synthesised ft clips"
+                )
+            prepared.append((item, to_16k(load_audio(gt_path))))
         for watermarker in watermarkers:
             scores: dict[str, list[float]] = {attack: [] for attack in ATTACKS}
             control_scores: dict[str, list[float]] = {attack: [] for attack in ATTACKS}
@@ -400,6 +373,7 @@ def run_watermark_study(
                         n=len(values),
                         detection_rate=detected / len(values),
                         mean_score=float(np.mean(values)),
+                        input_source="gt",
                     )
                 )
             for attack in ATTACKS:
@@ -415,6 +389,7 @@ def run_watermark_study(
                         n=len(values),
                         detection_rate=detected / len(values),
                         mean_score=float(np.mean(values)),
+                        input_source="gt",
                     )
                 )
     return WatermarkResult(

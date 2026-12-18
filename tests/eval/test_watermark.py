@@ -14,7 +14,7 @@ from polyglot_tts.audio import save_wav
 from polyglot_tts.errors import SampleRateError
 from polyglot_tts.eval.cli import app as eval_app
 from polyglot_tts.eval.report import check_report, render_report, write_report
-from polyglot_tts.eval.runner import audio_path, seed_for_utt
+from polyglot_tts.eval.runner import audio_path
 from polyglot_tts.eval.watermark import (
     ATTACKS,
     PerthWatermarker,
@@ -53,12 +53,20 @@ class FakeWatermarker:
         return self.score
 
 
-def write_items(tmp_path: Path, lang: str = "pa", count: int = 2) -> Path:
+def write_items(
+    tmp_path: Path, lang: str = "pa", count: int = 2, *, with_gt_audio: bool = True
+) -> Path:
     directory = tmp_path / "items"
     directory.mkdir(parents=True, exist_ok=True)
     rows = []
     for index in range(count):
         text = f"ਟੈਸਟ ਵਾਕ {index}"
+        gt_audio_path = ""
+        if with_gt_audio:
+            gt_path = directory / "audio" / f"fleurs_pa_in_test_{index}.wav"
+            gt_path.parent.mkdir(parents=True, exist_ok=True)
+            save_wav(sine(220.0 + index, 1.0, sample_rate=16000), gt_path)
+            gt_audio_path = str(gt_path)
         rows.append(
             EvalItem(
                 utt_id=f"fleurs_pa_in_test_{index}",
@@ -66,7 +74,7 @@ def write_items(tmp_path: Path, lang: str = "pa", count: int = 2) -> Path:
                 fleurs_id=index,
                 text=text,
                 text_norm=normalize_for_eval(text, lang),
-                gt_audio_path="",
+                gt_audio_path=gt_audio_path,
                 english=None,
             ).model_dump(mode="json")
         )
@@ -143,62 +151,47 @@ def test_attack_chain_with_fake_watermarkers_reports_every_combination(tmp_path:
     assert low.applied == 2
     assert high.detected == 2 * 2 * len(ATTACKS)
     assert low.detected == 2 * 2 * len(ATTACKS)
+    assert all(cell.input_source == "gt" for cell in result.results)
 
     restored = WatermarkResult.model_validate_json(result.model_dump_json())
     assert restored == result
 
 
-def test_missing_eval_clips_are_synthesised_lazily_by_the_normal_synth(tmp_path: Path) -> None:
-    items_dir = write_items(tmp_path, count=2)
+def test_missing_gt_audio_is_not_replaced_by_ft_clips(tmp_path: Path) -> None:
+    items_dir = write_items(tmp_path, count=2, with_gt_audio=False)
     audio_root = tmp_path / "audio"
-    synth = FakeSynthesizer(record=True)
-    fake = FakeWatermarker("fake", 0.8)
-    result = run_watermark_study(
-        langs=["pa"],
-        n=2,
-        audio_root=audio_root,
-        items_dir=items_dir,
-        watermarkers=[fake],
-        synthesizer_factory=lambda: synth,
-    )
-    assert result.clips == {"pa": 2}
-    assert len(synth.requests) == 2
-    assert sorted(request.system for request in synth.requests) == ["ft", "ft"]
-    assert all(request.language == "pa" for request in synth.requests)
-    assert {request.seed for request in synth.requests} == {
-        seed_for_utt("fleurs_pa_in_test_0"),
-        seed_for_utt("fleurs_pa_in_test_1"),
-    }
     for index in range(2):
-        path = audio_path(audio_root, "pa", "ft", f"fleurs_pa_in_test_{index}")
-        assert path.exists()
+        put_eval_audio(audio_root, "pa", f"fleurs_pa_in_test_{index}")
+    synth = FakeSynthesizer(record=True)
+    with pytest.raises(FileNotFoundError, match="ground-truth"):
+        run_watermark_study(
+            langs=["pa"],
+            n=2,
+            audio_root=audio_root,
+            items_dir=items_dir,
+            watermarkers=[FakeWatermarker("fake", 0.8)],
+            synthesizer_factory=lambda: synth,
+        )
+    assert synth.requests == []
+    assert audio_path(audio_root, "pa", "ft", "fleurs_pa_in_test_0").exists()
 
-    def fail_factory() -> FakeSynthesizer:
-        raise AssertionError("synthesizer must be lazy once clips exist")
-
-    run_watermark_study(
-        langs=["pa"],
-        n=2,
-        audio_root=audio_root,
-        items_dir=items_dir,
-        watermarkers=[FakeWatermarker("fake", 0.8)],
-        synthesizer_factory=fail_factory,
-    )
-
-    # One clip deleted: only that clip is re-synthesised.
-    path = audio_path(audio_root, "pa", "ft", "fleurs_pa_in_test_1")
-    path.unlink()
+    # Missing gt files and missing ft clips are also refused without synthesis.
+    items_with_paths = write_items(tmp_path / "missing-file", count=1)
+    item_path = items_with_paths / "pa.jsonl"
+    row = json.loads(item_path.read_text(encoding="utf-8").splitlines()[0])
+    Path(row["gt_audio_path"]).unlink()
+    item_path.write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
     second = FakeSynthesizer(record=True)
-    run_watermark_study(
-        langs=["pa"],
-        n=2,
-        audio_root=audio_root,
-        items_dir=items_dir,
-        watermarkers=[FakeWatermarker("fake", 0.8)],
-        synthesizer_factory=lambda: second,
-    )
-    assert len(second.requests) == 1
-    assert second.requests[0].seed == seed_for_utt("fleurs_pa_in_test_1")
+    with pytest.raises(FileNotFoundError, match="ground-truth"):
+        run_watermark_study(
+            langs=["pa"],
+            n=1,
+            audio_root=tmp_path / "empty-audio",
+            items_dir=items_with_paths,
+            watermarkers=[FakeWatermarker("fake", 0.8)],
+            synthesizer_factory=lambda: second,
+        )
+    assert second.requests == []
 
 
 def test_noise_snr_math_and_seeded_determinism() -> None:
@@ -363,7 +356,8 @@ def test_watermark_study_cli_with_fake_engine_and_watermarker(tmp_path: Path) ->
     assert payload.watermarkers == ["fake"]
     assert len(payload.results) == 2 * len(ATTACKS)
     assert any(cell.watermark == "none" and cell.control for cell in payload.results)
-    assert audio_path(audio_root, "pa", "ft", "fleurs_pa_in_test_0").exists()
+    assert all(cell.input_source == "gt" for cell in payload.results)
+    assert not audio_path(audio_root, "pa", "ft", "fleurs_pa_in_test_0").exists()
 
     for bad in (
         ["--langs", "xx", "--n", "1"],
@@ -432,3 +426,4 @@ def test_attack_is_applied_before_detection(tmp_path: Path) -> None:
     assert by_attack["noise_10db_snr"].detection_rate == pytest.approx(0.0)
     assert by_attack["noise_10db_snr"].mean_score == pytest.approx(0.1)
     assert by_attack["noise_10db_snr"].mean_score < by_attack["none"].mean_score
+    assert all(cell.input_source == "gt" for cell in result.results)

@@ -72,6 +72,7 @@ def test_control_false_positive_rate_on_clean_gt_clips(tmp_path: Path) -> None:
         assert cell.detection_rate == 1.0
         assert cell.mean_score == 0.9
         assert cell.n == 1
+        assert cell.input_source == "gt"
 
     results_dir = tmp_path / "results"
     shutil.copytree(FIXTURE_RESULTS, results_dir)

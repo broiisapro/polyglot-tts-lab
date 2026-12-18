@@ -280,3 +280,34 @@ def test_missing_ratings_and_missing_kit_are_clear_errors(tmp_path: Path) -> Non
             kits_dir=tmp_path / "no-kits",
             out=tmp_path,
         )
+
+
+def test_cli_fixture_without_out_leaves_results_untouched(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fixture = (Path(__file__).resolve().parents[2] / FIXTURE_RATINGS).resolve()
+    monkeypatch.chdir(tmp_path)
+    result = runner.invoke(mos_app, ["aggregate", "--kit", "fixture", "--ratings", str(fixture)])
+    assert result.exit_code == 0, result.output
+    assert result.output == "MOS OK langs=1 raters=4 excluded=1\n"
+    assert not (tmp_path / "results").exists()
+
+
+def test_cli_fixture_with_out_writes_only_there(tmp_path: Path) -> None:
+    fixture = (Path(__file__).resolve().parents[2] / FIXTURE_RATINGS).resolve()
+    out = tmp_path / "mos-out"
+    result = runner.invoke(
+        mos_app,
+        [
+            "aggregate",
+            "--kit",
+            "fixture",
+            "--ratings",
+            str(fixture),
+            "--out",
+            str(out),
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert (out / "pa.json").is_file()
+    assert not (tmp_path / "results").exists()

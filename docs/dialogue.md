@@ -59,7 +59,8 @@ Options:
   deterministic tones without model weights, useful for checking a script.
 Voices are always resolved from the repository `voices/registry.yaml`; there is
 no CLI option to point at a different registry YAML. Register a consenting
-recording in that file (see `OS-S5` owner steps) to make it available.
+recording in that file (`source: recording`, its `audio` path and the written
+`consent` text) to make it available.
 - `--gap-ms N`: silence between turns in milliseconds (default `300`).
 
 On success the command prints:

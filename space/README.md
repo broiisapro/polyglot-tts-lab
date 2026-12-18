@@ -28,9 +28,12 @@ ZeroGPU Gradio Spaces).
 - **Adapters loaded from the Hub:** the app resolves all eight adapters and the
   tokenizer through the `hf://` adapter loader
   (`polyglot_tts.model.adapters.resolve_adapter_source`, one
-  `hf://<repo>/<lang>` source per language) inside the `@spaces.GPU` synthesis
-  function. On ZeroGPU that runs on CUDA; locally (no CUDA or without the
-  `spaces` package) the same function falls back to CPU.
+  `hf://<repo>/<lang>` source per language) and builds the synthesizer once at
+  app startup (module import on a Space; before `launch()` locally), following
+  the ZeroGPU pattern. Only synthesis runs inside the `@spaces.GPU(duration=60)`
+  function (CUDA on ZeroGPU; CPU fallback locally). Text, language and voice
+  are validated before the GPU function is called, so invalid or over-long
+  requests never consume a GPU call.
 - **Perth watermark on every output:** outputs from the fine-tuned synthesizer
   are Perth-watermarked; if a non-watermarked engine is injected (local
   checks/tests), the Space backend applies its watermarker before returning

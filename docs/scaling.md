@@ -209,6 +209,19 @@ stay capped. Before any spend reservation or Modal call, `ptl cloud run` checks
 locally that every upload path exists and exits 1 listing missing paths without
 touching the ledger.
 
+Before any paid run (and after any image change), smoke-check that the image's
+executing Python can import the installed project and dependencies with one
+command:
+
+```bash
+uv run --extra cloud modal shell src/polyglot_tts/cloud/modal_app.py::run_scaling_job \
+  -c 'python -c "import polyglot_tts, yaml, pydantic; print(\"MODAL IMAGE OK\")"'
+```
+
+It must print `MODAL IMAGE OK` before any paid run. The image installs the
+project into the system interpreter (`uv pip install --system --no-cache /app`)
+rather than an isolated `.venv` that Modal's function interpreter does not use.
+
 `ptl cloud run` builds a job payload (validated by tests) and calls the Modal
 app in `src/polyglot_tts/cloud/modal_app.py` (`App("polyglot-tts-scale")`,
 GPU `A100-40GB`). The Modal image bakes in the project directory with

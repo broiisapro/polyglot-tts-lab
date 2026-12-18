@@ -76,7 +76,9 @@ def say(
     system: str = typer.Option("ft", "--system", help="System to use: base or ft."),
     out: Path = typer.Option(..., "--out", help="Output WAV path."),
     stream: bool = typer.Option(False, "--stream", help="Stream through the WebSocket endpoint."),
-    url: str = typer.Option("ws://127.0.0.1:8000", "--url", help="Server base URL."),
+    url: str | None = typer.Option(
+        None, "--url", help="Server base URL (default ws://127.0.0.1:8000)."
+    ),
     adapter: str | None = typer.Option(
         None,
         "--adapter",
@@ -84,6 +86,8 @@ def say(
     ),
 ) -> None:
     """Synthesise one sentence through a running server or a one-shot local server."""
+    if adapter is not None and url is not None:
+        raise typer.BadParameter("--adapter cannot be combined with --url")
     serve_cli.say(
         text=text,
         lang=lang,
@@ -91,7 +95,7 @@ def say(
         system=system,
         out=out,
         stream=stream,
-        url=url,
+        url=url or "ws://127.0.0.1:8000",
         adapter=adapter,
     )
 

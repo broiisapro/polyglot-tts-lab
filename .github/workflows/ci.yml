@@ -49,6 +49,12 @@ jobs:
         run: uv run pytest -m "not model and not slow" -q
       - name: Space tests
         run: uv run pytest space/tests -q
+      - name: No tracked MOS keys
+        run: |
+          if git ls-files | grep -E '(^|/)key\.json$' | grep -v '^tests/fixtures/'; then
+            echo "tracked key.json outside tests/fixtures" >&2
+            exit 1
+          fi
       - name: Core ML export tests
         run: uv run python -c 'import coremltools' && uv run pytest tests/model/test_export.py -q -rs
 

@@ -244,3 +244,15 @@ def test_cli_rejects_an_unknown_language(tmp_path: Path) -> None:
     )
     assert result.exit_code == 1
     assert "unknown language" in result.stderr
+
+
+def test_kit_default_site_out_is_committed_site_mos(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    eval_dir = tmp_path / "eval"
+    write_eval_subset(eval_dir, "pa", 1)
+    monkeypatch.chdir(tmp_path)
+    report = build_kit(lang="pa", items=1, engine="fake", eval_dir=eval_dir, out=tmp_path / "kits")
+    assert report.page == Path("site/mos/pa-01")
+    assert (report.page / "index.html").is_file()
+    assert not (report.page / "key.json").exists()

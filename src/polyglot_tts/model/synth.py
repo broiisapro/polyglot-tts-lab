@@ -109,8 +109,18 @@ class StreamEmitter:
         self.gen_ref = gen_ref
         self.first_chunk_tokens = first_chunk_tokens
         self.chunk_tokens = chunk_tokens
+        self._seed = int(seed)
         self._rng = torch.Generator()
-        self._rng.manual_seed(int(seed))
+        self._rng.manual_seed(self._seed)
+        raw_device = getattr(
+            getattr(synth, "s3gen", None), "device", getattr(synth, "device", "cpu")
+        )
+        try:
+            vocoder_device = torch.device(str(raw_device))
+        except (RuntimeError, TypeError):
+            vocoder_device = torch.device("cpu")
+        self._vocoder_device = vocoder_device if vocoder_device.type in ("cuda", "mps") else None
+        self._device_rng_state: torch.Tensor | None = None
         self.tokens: list[int] = []
         self.emitted_tokens = 0
         self.next_emit_at = first_chunk_tokens
@@ -150,17 +160,33 @@ class StreamEmitter:
         return np.concatenate([self.pending, wav])
 
     def _emit(self, tokens_until: int, *, final: bool) -> FloatArray:
-        # Vocoding draws noise from the global CPU RNG. Each emitter owns a
-        # generator seeded from its request seed, so batch mates and prior
-        # global RNG history cannot change a request's audio, and the caller's
-        # global RNG state (used by single-request decoding) is restored after.
+        # Vocoding draws noise from the global CPU RNG and, on MPS/CUDA, the
+        # device RNG. Each emitter owns a generator seeded from its request
+        # seed and a fork/seed of the device RNG around each vocoder call, so
+        # batch mates, prior global history and the caller's RNG state cannot
+        # change a request's audio; both RNG states are restored afterwards.
         previous_rng = torch.get_rng_state()
         torch.set_rng_state(self._rng.get_state())
+        device = self._vocoder_device
+        device_fork: Any = None
         try:
+            if device is not None:
+                device_mod = getattr(torch, device.type)
+                device_index = device.index if device.index is not None else 0
+                device_fork = torch.random.fork_rng(devices=[device_index], device_type=device.type)
+                device_fork.__enter__()
+                device_state = self._device_rng_state
+                if device_state is None:
+                    generator = torch.Generator(device=device)
+                    generator.manual_seed(self._seed)
+                    device_state = generator.get_state()
+                device_mod.set_rng_state(device_state, device)
             start = self.emitted_tokens
             context_start = max(0, start - LEFT_CONTEXT_TOKENS)
             segment = torch.tensor(self.tokens[context_start:tokens_until], dtype=torch.int64)
             wav = generate.vocode_speech_tokens(self.synth.s3gen, segment, self.gen_ref)
+            if device is not None:
+                self._device_rng_state = getattr(torch, device.type).get_rng_state(device)
             if context_start < start:
                 context_share = (start - context_start) / (tokens_until - context_start)
                 context_samples = int(round(len(wav) * context_share))
@@ -181,6 +207,8 @@ class StreamEmitter:
             self._rng.set_state(torch.get_rng_state())
             return self.synth._watermark(chunk)
         finally:
+            if device_fork is not None:
+                device_fork.__exit__(None, None, None)
             torch.set_rng_state(previous_rng)
 
 

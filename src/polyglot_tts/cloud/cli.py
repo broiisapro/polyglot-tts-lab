@@ -5,6 +5,7 @@ from __future__ import annotations
 import importlib
 import json
 import math
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -54,6 +55,14 @@ def resolve_spend_ledger(spend_ledger: Path | None) -> Path:
     if DEFAULT_SPEND_LEDGER != _INITIAL_DEFAULT_SPEND_LEDGER:
         return Path(DEFAULT_SPEND_LEDGER)
     return Path(cloud_guard.DEFAULT_SPEND_LEDGER)
+
+
+def _is_modal_error(modal_app: Any, error: BaseException) -> bool:
+    """Whether `error` is a `modal.exception.Error` without importing modal."""
+    modal_module = getattr(modal_app, "modal", None) or sys.modules.get("modal")
+    exception_module = getattr(modal_module, "exception", None)
+    error_type = getattr(exception_module, "Error", None)
+    return isinstance(error_type, type) and isinstance(error, error_type)
 
 
 def _parse_langs(raw: str) -> list[str]:
@@ -268,6 +277,7 @@ def run_command(
     written_paths: list[Path] = []
     succeeded = False
     remote_elapsed_s = 0.0
+    remote_started = False
     try:
         job_path = scale_dir / f"job-{lang}-{format_hours(budget_hours)}h.json"
         job_path.write_text(json.dumps(job, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -280,12 +290,18 @@ def run_command(
             if hasattr(call, "with_options"):
                 call = call.with_options(timeout=timeout_s)
             with job_app.run():
-                remote_started = time.monotonic()
+                started = time.monotonic()
+                remote_started = True
                 outcome: dict[str, Any] = call.remote(job)
-                remote_elapsed_s = time.monotonic() - remote_started
+                remote_elapsed_s = time.monotonic() - started
             written_paths = materialize_remote_outcome(outcome, job)
             succeeded = True
         except (KeyError, OSError, ValueError, RuntimeError) as error:
+            typer.echo(f"error: cloud run failed: {error}", err=True)
+            exit_code = RUNTIME_EXIT
+        except Exception as error:
+            if not _is_modal_error(modal_app, error):
+                raise
             typer.echo(f"error: cloud run failed: {error}", err=True)
             exit_code = RUNTIME_EXIT
     except (OSError, ValueError) as error:
@@ -297,10 +313,13 @@ def run_command(
             if succeeded:
                 elapsed_cost = max(0.0, remote_elapsed_s) / 3600.0 * plan.gpu_usd_per_hour
                 actual_cost_usd = min(reservation.reserved_usd, elapsed_cost)
+            elif not remote_started:
+                actual_cost_usd = 0.0
             reconcile_spend(
                 spend_ledger,
                 reservation.entry_id,
                 actual_cost_usd=actual_cost_usd,
+                failed=not succeeded,
             )
         except (OSError, ValueError) as error:
             typer.echo(f"error: failed to reconcile spend ledger: {error}", err=True)

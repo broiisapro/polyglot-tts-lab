@@ -159,17 +159,27 @@ def audio_path(root: Path, lang: str, system: str, utt_id: str, seed_index: int 
 
 
 def adapter_audio_root(
-    audio_root: Path, adapter: str | None, adapter_sha256: str | None = None
+    audio_root: Path,
+    adapter: str | None,
+    adapter_sha256: str | None = None,
+    *,
+    ft_requested: bool = False,
 ) -> Path:
-    """Per-adapter phase-1 cache root; unchanged when no explicit adapter is set.
+    """Per-adapter ft cache root; unchanged for base-only or adapter-less fake runs.
 
-    The cache key is the adapter content hash when available, otherwise the
-    explicit adapter source string. Reusing the default audio root would score
-    clips synthesised by another adapter.
+    A real resolved adapter sha always keys the ft cache; an explicit adapter
+    source keys it when a real sha is unavailable. Base-only runs keep the
+    original audio root.
     """
-    if adapter is None:
+    real_sha = adapter_sha256 not in (None, "", "fixture", "n/a")
+    if adapter is None and not ft_requested:
         return audio_root
-    identity = adapter_sha256 if adapter_sha256 not in (None, "", "fixture", "n/a") else adapter
+    if adapter is None:
+        if not real_sha:
+            return audio_root
+        identity = adapter_sha256
+    else:
+        identity = adapter_sha256 if real_sha else adapter
     if not identity:
         raise ValueError("adapter audio cache requires a non-empty adapter source or sha256")
     digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
@@ -192,6 +202,7 @@ def synthesize_systems(
     systems: Sequence[System] = SYNTH_SYSTEMS,
     voice_id: str = DEFAULT_VOICE,
     audio_root: Path = DEFAULT_AUDIO_ROOT,
+    ft_audio_root: Path | None = None,
     seeds: int = 1,
 ) -> list[Path]:
     """Phase 1: synthesise the non-gt systems per seed; skip existing files."""
@@ -204,7 +215,8 @@ def synthesize_systems(
             for system in systems:
                 if system == "gt":
                     continue
-                out = audio_path(audio_root, item.lang, system, item.utt_id, k)
+                root = ft_audio_root if system == "ft" and ft_audio_root is not None else audio_root
+                out = audio_path(root, item.lang, system, item.utt_id, k)
                 if out.exists():
                     continue
                 out.parent.mkdir(parents=True, exist_ok=True)
@@ -295,6 +307,7 @@ def _score_pass(
     audio_root: Path,
     anchor_16k: Audio | None,
     failed_utts: set[str],
+    ft_audio_root: Path | None = None,
 ) -> _PassResult:
     """Score one system's audio for one seed index over every item."""
     references: list[str] = []
@@ -303,8 +316,9 @@ def _score_pass(
     sim_wavlm: list[float] = []
     sim_ecapa: list[float] = []
     utmos: list[float] = []
+    pass_root = ft_audio_root if system == "ft" and ft_audio_root is not None else audio_root
     for item in items:
-        audio = to_16k(_system_audio(item, system, audio_root, seed_index))
+        audio = to_16k(_system_audio(item, system, pass_root, seed_index))
         duration_s = audio.duration_s
         empty = len(audio.samples) == 0
         if empty:
@@ -389,6 +403,7 @@ def score_systems(
     systems: Sequence[System] = ALL_SYSTEMS,
     voice_id: str = DEFAULT_VOICE,
     audio_root: Path = DEFAULT_AUDIO_ROOT,
+    ft_audio_root: Path | None = None,
     anchor: Audio | None = None,
     bootstrap: BootstrapSettings | None = None,
     seeds: int = 1,
@@ -423,6 +438,7 @@ def score_systems(
                 audio_root=audio_root,
                 anchor_16k=anchor_16k,
                 failed_utts=failed_utts,
+                ft_audio_root=ft_audio_root,
             )
             for k in range(passes)
         ]
@@ -497,6 +513,7 @@ def run_evaluation(
     scorers: ScorerSet,
     systems: Sequence[System] = ALL_SYSTEMS,
     audio_root: Path = DEFAULT_AUDIO_ROOT,
+    ft_audio_root: Path | None = None,
     anchor: Audio | None = None,
     bootstrap: BootstrapSettings | None = None,
     seeds: int = 1,
@@ -511,6 +528,7 @@ def run_evaluation(
         systems=systems,
         voice_id=context.voice_id,
         audio_root=audio_root,
+        ft_audio_root=ft_audio_root,
         seeds=seeds,
     )
     del synthesizer
@@ -524,6 +542,7 @@ def run_evaluation(
         systems=systems,
         voice_id=context.voice_id,
         audio_root=audio_root,
+        ft_audio_root=ft_audio_root,
         anchor=anchor,
         bootstrap=bootstrap,
         seeds=seeds,

@@ -21,6 +21,12 @@ app = typer.Typer(help="Precompute caches and train per-language adapters.")
 MODEL_CONFIG_RELATIVE_PATH = Path("configs") / "model.yaml"
 
 
+def _model_config_path(explicit: Path | None) -> Path:
+    if explicit is not None:
+        return explicit
+    return _find_repo_file(MODEL_CONFIG_RELATIVE_PATH)
+
+
 def _find_repo_file(relative: Path) -> Path:
     origin = Path(__file__).resolve()
     for parent in (origin, *origin.parents):
@@ -59,9 +65,12 @@ def precompute(
     cache_dir: Path | None = typer.Option(None, "--cache-dir", help="Cache output directory."),
     force: bool = typer.Option(False, "--force", help="Rebuild even when the cache is fresh."),
     device: str | None = typer.Option(None, "--device", help="Override the device policy."),
+    model_config_path: Path | None = typer.Option(
+        None, "--model-config", help="Model config YAML (default: configs/model.yaml)."
+    ),
 ) -> None:
     """Precompute speech tokens and speaker conditioning for one language."""
-    model_config = load_model_config(_find_repo_file(MODEL_CONFIG_RELATIVE_PATH))
+    model_config = load_model_config(_model_config_path(model_config_path))
     bundle = load_chatterbox(model_config, device=device)
     paths = _manifest_paths(list(manifests) if manifests else [], lang)
     cache = cache_dir if cache_dir is not None else Path("data/cache") / lang
@@ -93,6 +102,9 @@ def train(
         None, "--manifests", help="Glob(s) of manifest JSONL files; repeatable."
     ),
     device: str | None = typer.Option(None, "--device", help="Override the device policy."),
+    model_config_path: Path | None = typer.Option(
+        None, "--model-config", help="Model config YAML (default: configs/model.yaml)."
+    ),
 ) -> None:
     """Train one language adapter."""
     if ctx.invoked_subcommand is not None:
@@ -103,7 +115,7 @@ def train(
     if not train_config.lang:
         raise typer.BadParameter(f"{config} does not declare a lang")
     lang = train_config.lang
-    model_config = load_model_config(_find_repo_file(MODEL_CONFIG_RELATIVE_PATH))
+    model_config = load_model_config(_model_config_path(model_config_path))
     paths = _manifest_paths(list(manifests) if manifests else [], lang)
     sha = manifest_sha256(paths)
     cache = cache_dir if cache_dir is not None else Path("data/cache") / lang

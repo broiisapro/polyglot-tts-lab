@@ -244,8 +244,9 @@ project with `uv sync --frozen` inside the image, and mounts a
 `modal.Volume` at `/app/vol` for data/outputs persistence. Inside the GPU
 container it runs three commands in order:
 
-1. `ptl train precompute --lang <lang> --device cuda ...`;
-2. `ptl train --config configs/scale/<lang>-<hours>h.yaml --device cuda ...`
+1. `ptl train precompute --lang <lang> --device cuda --model-config <cloud model config> ...`;
+2. `ptl train --config configs/scale/<lang>-<hours>h.yaml --device cuda
+   --model-config <cloud model config> ...`
    (trains on CUDA with the raised `train_hours`/`max_steps`);
 3. `ptl eval --lang <lang> --engine chatterbox --asr faster-whisper
    --model-config <cloud model config> ...`.

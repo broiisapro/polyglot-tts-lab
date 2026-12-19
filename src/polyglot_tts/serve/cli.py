@@ -21,6 +21,7 @@ from polyglot_tts.serve import bench as bench_mod
 from polyglot_tts.serve import client
 from polyglot_tts.serve.app import DEFAULT_WS_IDLE_TIMEOUT_S, create_app
 from polyglot_tts.serve.engine import MAX_BATCHING, Engine
+from polyglot_tts.serve.protocol import MAX_WS_MESSAGE_BYTES
 from polyglot_tts.types import StreamingSynthesizer
 
 app = typer.Typer(help="Streaming server, client and latency benchmark.")
@@ -178,7 +179,12 @@ def run_server(
         ws_idle_timeout_s=ws_idle_timeout_s,
         host=host,
     )
-    uvicorn.run(application, host=host, port=port)
+    uvicorn.run(
+        application,
+        host=host,
+        port=port,
+        ws_max_size=4 * MAX_WS_MESSAGE_BYTES,
+    )
 
 
 def _build_synthesizer(
@@ -330,6 +336,7 @@ class _LocalBenchServer:
             log_level="warning",
             lifespan="on",
             access_log=False,
+            ws_max_size=4 * MAX_WS_MESSAGE_BYTES,
         )
         server = uvicorn.Server(config)
         thread = threading.Thread(target=server.run, name="ptl-bench-server", daemon=True)

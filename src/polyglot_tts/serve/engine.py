@@ -171,12 +171,27 @@ class _JobQueue:
         self._condition = threading.Condition()
 
     def put_nowait(self, job: EngineJob) -> bool:
+        dropped: list[EngineJob] = []
         with self._condition:
+            kept: deque[EngineJob | None] = deque()
+            for item in self._items:
+                if isinstance(item, EngineJob) and item.cancelled and not item.started.is_set():
+                    dropped.append(item)
+                else:
+                    kept.append(item)
+            self._items = kept
             if len(self._items) >= self._maxsize:
-                return False
-            self._items.append(job)
-            self._condition.notify()
-            return True
+                accepted = False
+            else:
+                self._items.append(job)
+                self._condition.notify()
+                accepted = True
+        for item in dropped:
+            if isinstance(item, StreamJob):
+                item._complete(None)
+            else:
+                item._fail(RuntimeError("request cancelled"))
+        return accepted
 
     def put_sentinel(self) -> None:
         with self._condition:

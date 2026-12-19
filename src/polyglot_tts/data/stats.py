@@ -2,11 +2,11 @@
 
 Hours, clips and speakers come from the train and val manifests; the character
 inventory also includes the evaluation subset, because the extended tokenizer
-must cover train, val and eval text. A character counts as covered when it
-appears anywhere in `assets/tokenizer/mtl_extended.json` (every string key and
-value of the JSON document is considered a token, so any of the plausible
-vocabulary layouts works). When the tokenizer file does not exist the output
-says `uncovered=n/a`.
+must cover train, val, eval and full-test text. A character counts as covered
+only when it is itself a one-character token in
+`assets/tokenizer/mtl_extended.json`; characters that merely occur inside
+longer token strings, metadata keys or special tokens do not count. When the
+tokenizer file does not exist the output says `uncovered=n/a`.
 """
 
 from __future__ import annotations
@@ -22,8 +22,9 @@ from polyglot_tts.schemas import EvalItem, ManifestRow
 
 DEFAULT_MANIFEST_DIR = Path("data") / "processed"
 DEFAULT_EVAL_DIR = Path("data") / "eval" / "fleurs100"
+DEFAULT_FULL_EVAL_DIR = Path("data") / "eval" / "fleurs_full"
 DEFAULT_TOKENIZER_PATH = Path("assets") / "tokenizer" / "mtl_extended.json"
-DEFAULT_FLEURS_SOURCE_LANGS = frozenset({"pa", "ta", "bn", "ur", "fa", "vi"})
+DEFAULT_FLEURS_SOURCE_LANGS = frozenset({"pa", "ta", "bn", "ur", "fa", "vi", "ro"})
 DEFAULT_LANGUAGES_DIR = Path("configs") / "languages"
 
 
@@ -68,7 +69,7 @@ def tokenizer_characters(path: str | Path) -> set[str] | None:
     except (ValueError, UnicodeDecodeError) as exc:
         print(f"warning: could not parse {path}: {exc}", file=sys.stderr)
         return None
-    return set("".join(_iter_strings(document)))
+    return {token for token in _iter_strings(document) if len(token) == 1}
 
 
 def _character_inventory(texts: list[str]) -> set[str]:
@@ -90,10 +91,16 @@ def collect_stats(
     manifest_dir: str | Path = DEFAULT_MANIFEST_DIR,
     eval_dir: str | Path = DEFAULT_EVAL_DIR,
     tokenizer_path: str | Path = DEFAULT_TOKENIZER_PATH,
+    full_eval_dir: str | Path | None = None,
 ) -> list[LanguageStats]:
     """One `LanguageStats` per language with manifests under `manifest_dir`."""
     manifest_dir = Path(manifest_dir)
     eval_dir = Path(eval_dir)
+    full_eval_dir = (
+        Path(full_eval_dir)
+        if full_eval_dir is not None
+        else eval_dir.parent / DEFAULT_FULL_EVAL_DIR.name
+    )
     tokenizer = tokenizer_characters(tokenizer_path)
     stats: list[LanguageStats] = []
     if not manifest_dir.is_dir():
@@ -110,7 +117,11 @@ def collect_stats(
         eval_rows: list[EvalItem] = []
         if eval_path.is_file():
             eval_rows = [EvalItem.model_validate(row) for row in _read_rows(eval_path)]
-        rows: list[ManifestRow | EvalItem] = [*manifest_rows, *eval_rows]
+        full_path = full_eval_dir / f"{lang_dir.name}.jsonl"
+        full_rows: list[EvalItem] = []
+        if full_path.is_file():
+            full_rows = [EvalItem.model_validate(row) for row in _read_rows(full_path)]
+        rows: list[ManifestRow | EvalItem] = [*manifest_rows, *eval_rows, *full_rows]
         inventory = _character_inventory([row.text for row in rows])
         stats.append(
             LanguageStats(

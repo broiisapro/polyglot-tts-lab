@@ -10,7 +10,9 @@ import numpy as np
 import pytest
 import torch
 
+from polyglot_tts.audio import save_wav
 from polyglot_tts.errors import SampleRateError
+from polyglot_tts.eval.runner import ScorerSet, audio_path, score_systems
 from polyglot_tts.eval.speaker import (
     MIN_SCORER_S,
     SCORER_SAMPLE_RATE,
@@ -20,6 +22,8 @@ from polyglot_tts.eval.speaker import (
     to_16k,
 )
 from polyglot_tts.eval.utmos import UtmosScorer
+from polyglot_tts.schemas import EvalItem
+from polyglot_tts.text.normalize import normalize_for_eval
 from polyglot_tts.types import Audio
 from tests.fixtures.synth import sine
 
@@ -37,6 +41,8 @@ def peak_frequency(audio: Audio) -> float:
 
 class SpyScorer:
     """Records every input and enforces the 16 kHz contract like a real scorer."""
+
+    name = "spy"
 
     def __init__(self) -> None:
         self.inputs: list[Audio] = []
@@ -58,27 +64,72 @@ class SpyScorer:
         return 3.0
 
 
-def route_to_scorers(audio: Audio) -> dict[str, SpyScorer]:
-    """The runner's call path: resample once, then hit every scorer."""
-    spies = {"sim_wavlm": SpyScorer(), "sim_ecapa": SpyScorer(), "utmos": SpyScorer()}
-    prepared = to_16k(audio)
-    spies["sim_wavlm"].similarity(prepared, prepared)
-    spies["sim_ecapa"].similarity(prepared, prepared)
-    spies["utmos"].score(prepared)
-    return spies
+class SpyAsr:
+    name = "spy"
+    model = "spy"
+    revision = "n/a"
+
+    def __init__(self) -> None:
+        self.inputs: list[Audio] = []
+
+    def transcribe(self, audio: Audio, language: str | None, *, key: str | None = None) -> str:
+        assert language == "pa"
+        assert key == "base/utt_1"
+        if audio.sample_rate != SCORER_SAMPLE_RATE:
+            raise SampleRateError(
+                f"ASR expects {SCORER_SAMPLE_RATE} Hz audio, got {audio.sample_rate} Hz"
+            )
+        self.inputs.append(audio)
+        return "test"
 
 
-def test_24k_input_resampled_to_16k() -> None:
-    audio_24k = sine(TONE_HZ, 1.0, sample_rate=FIXTURE_RATE)
-    assert audio_24k.sample_rate == FIXTURE_RATE
-
-    spies = route_to_scorers(audio_24k)
-    for name, spy in spies.items():
+def test_24k_input_resampled_to_16k(tmp_path: Path) -> None:
+    audio_root = tmp_path / "audio"
+    path = audio_path(audio_root, "pa", "base", "utt_1")
+    path.parent.mkdir(parents=True)
+    save_wav(sine(TONE_HZ, 1.0, sample_rate=FIXTURE_RATE), path)
+    item = EvalItem(
+        utt_id="utt_1",
+        lang="pa",
+        fleurs_id=1,
+        text="test",
+        text_norm=normalize_for_eval("test", "pa"),
+        gt_audio_path="",
+        english=None,
+    )
+    asr = SpyAsr()
+    sim_wavlm = SpyScorer()
+    sim_ecapa = SpyScorer()
+    utmos = SpyScorer()
+    spies: list[tuple[str, SpyAsr | SpyScorer]] = [
+        ("asr", asr),
+        ("sim_wavlm", sim_wavlm),
+        ("sim_ecapa", sim_ecapa),
+        ("utmos", utmos),
+    ]
+    metrics, rows = score_systems(
+        [item],
+        ScorerSet(
+            asr=asr,
+            sim_wavlm=sim_wavlm,
+            sim_ecapa=sim_ecapa,
+            utmos=utmos,
+        ),
+        lang="pa",
+        whisper_code="pa",
+        systems=("base",),
+        audio_root=audio_root,
+        anchor=sine(TONE_HZ, 1.0, sample_rate=SCORER_SAMPLE_RATE),
+    )
+    assert "base" in metrics
+    assert rows and rows[0].system == "base"
+    for name, spy in spies:
         assert spy.inputs, name
         for seen in spy.inputs:
             assert seen.sample_rate == SCORER_SAMPLE_RATE
             assert abs(peak_frequency(seen) - TONE_HZ) <= TOLERANCE_HZ
 
+    audio_24k = sine(TONE_HZ, 1.0, sample_rate=FIXTURE_RATE)
     with pytest.raises(SampleRateError):
         WavLMSimilarity().similarity(audio_24k, audio_24k)
     with pytest.raises(SampleRateError):

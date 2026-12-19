@@ -77,18 +77,32 @@ def test_plan_math_and_available_hour_caps(tmp_path: Path) -> None:
 
     capped = estimate_plan(
         ["pa"],
-        [10.0, 20.0],
+        [5.0, 10.0],
         gpu_usd_per_hour=1.0,
         throughput=throughput,
         available_hours={"pa": 7.5},
     )
-    for row in capped.rows:
-        assert row.hours == 7.5
-        assert row.requested_hours in (10.0, 20.0)
-        assert row.capped is True
-        assert row.steps == 7500
-        assert row.cost_usd == pytest.approx(7500 / 0.5 / 3600)
-    assert capped.total_tokens == 2 * 7500 * 1000
+    first_capped, second_capped = capped.rows
+    assert first_capped.hours == 5.0
+    assert first_capped.requested_hours == 5.0
+    assert first_capped.capped is False
+    assert first_capped.steps == 5000
+    assert first_capped.cost_usd == pytest.approx(5000 / 0.5 / 3600)
+    assert second_capped.hours == 7.5
+    assert second_capped.requested_hours == 10.0
+    assert second_capped.capped is True
+    assert second_capped.steps == 7500
+    assert second_capped.cost_usd == pytest.approx(7500 / 0.5 / 3600)
+    assert capped.total_tokens == (5000 + 7500) * 1000
+
+    with pytest.raises(ValueError, match="same effective"):
+        estimate_plan(
+            ["pa"],
+            [10.0, 20.0],
+            gpu_usd_per_hour=1.0,
+            throughput=throughput,
+            available_hours={"pa": 7.5},
+        )
 
     with pytest.raises(ValueError):
         estimate_plan(["uk"], [0.0], gpu_usd_per_hour=2.0, throughput=throughput)

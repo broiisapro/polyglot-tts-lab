@@ -15,6 +15,7 @@ from polyglot_tts.eval import cli as eval_cli
 from polyglot_tts.model import cli as model_cli
 from polyglot_tts.mos import cli as mos_cli
 from polyglot_tts.publish import cli as publish_cli
+from polyglot_tts.scale import cli as scale_cli
 from polyglot_tts.serve import cli as serve_cli
 from polyglot_tts.site import cli as site_cli
 from polyglot_tts.train import cli as train_cli
@@ -33,6 +34,7 @@ app.add_typer(serve_cli.app, name="serve")
 app.add_typer(site_cli.app, name="site")
 app.add_typer(mos_cli.app, name="mos")
 app.add_typer(cloud_cli.app, name="cloud")
+app.add_typer(scale_cli.app, name="scale")
 
 
 @app.command()

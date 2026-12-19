@@ -1,14 +1,21 @@
 # Scaling curve (Phase 3)
 
-Phase 3 trains each language at larger training budgets (for example 10 h and
-20 h) on a cloud GPU and compares CER against the 3 h main run. This document
-describes the scaling result files and how they reach `results/REPORT.md`;
-the cloud runner steps are described below once the runner is wired.
+Phase 3 trains each language at per-language scaling budgets and compares CER
+against the 3 h main run. The FR-3.1 curve has three distinct points per
+language: **1 h**, **3 h** (the main run from `results/eval/<lang>.json`) and
+the **maximum available training hours**, capped at **20 h** (Ukrainian uses
+Common Voice; the other seven languages use the FLEURS train split). A point
+may be trained locally on the M5 (`ptl scale run --local`) or on a cloud GPU
+(`ptl cloud run`, which still requires spend approval). This document describes
+the scaling result files, the local and cloud runners, and how they reach
+`results/REPORT.md`.
 
 ## Scaling result files
 
 Each extra budget writes `results/scaling/<lang>-<hours>h.json`, for example
-`results/scaling/pa-10h.json` and `results/scaling/pa-20h.json`. The file is
+`results/scaling/pa-1h.json` and `results/scaling/pa-6.12h.json` for a FLEURS
+language whose available hours cap below 20 h (or `<lang>-20h.json` when the
+cap is reached). The file is
 validated by `ScalingPoint` (`polyglot_tts.eval.scaling`):
 
 | Field | Type | Meaning |
@@ -45,10 +52,13 @@ automatically whenever `results/scaling/*.json` files exist) adds a
   source JSON (`eval/<lang>.json` for the main 3 h point, `scaling/<file>` for
   extra budgets);
 - a `### Curve` list per language, for example
-  `- pa: 3 h 0.160 (main run, not nested) → 10 h 0.120 → 20 h 0.100`. The
-  3 h point (from `eval/<lang>.json`) is the main run's result, which used the
+  `- pa: 1 h 0.450 → 3 h 0.160 (main run, not nested) → 6.12 h 0.120`. With
+  `results/eval/<lang>.json` present as the 3 h point, each language's section
+  has three distinct points: 1 h, 3 h and the available-hours maximum. The 3 h
+  point (from `eval/<lang>.json`) is the main run's result, which used the
   original manifest selection rather than a nested `h3` subset, so it is
-  explicitly labeled `main run, not nested` in both the table and curve.
+  explicitly labeled `main run, not nested` in both the table and curve. Local
+  points show `provider=local`, their selected device as GPU, and cost `0.00`.
 
 Languages without scaling files do not appear in the section, and when no
 scaling files exist the section is omitted entirely. Rows are ordered by the
@@ -117,9 +127,35 @@ The sidecar is preferred; otherwise a FLEURS-source language can be scanned
 from a FLEURS train parquet, and every language falls back to the total hours
 of its built manifests (`source=manifests`).
 
+## Local runner
+
+`ptl scale run --lang <code> --hours <h> --local` trains one scaling budget on
+the local machine (M5/MPS or CPU) without spend approval:
+
+1. builds the nested budget manifests in
+   `data/processed/<lang>/h<h>/` with the same nested-budget FLEURS or Common
+   Voice builder (Common Voice languages such as `uk` take `--archive <dir>` or
+   find an archive under `data/raw/`);
+2. writes the scale config `configs/scale/<lang>-<h>h.yaml` using the local
+   device policy;
+3. precomputes into the per-budget cache `data/cache/<lang>/h<h>/`;
+4. trains the adapter into `artifacts/adapters/scale/<lang>-<h>h/` (never
+   overwriting a shipped `artifacts/adapters/<lang>/` adapter);
+5. evaluates base and fine-tuned systems and writes the summary under
+   `artifacts/eval/scaling/`, then the `ScalingPoint` to
+   `results/scaling/<lang>-<h>h.json` with `provider="local"`, the selected
+   local device and `cost_usd=0.0`.
+
+If a requested budget is capped at a language's available hours, the manifest
+folder/config use the requested label while the result filename,
+`train_hours` and scaled adapter directory use the effective hours, matching
+the cloud path. Without `--local` the command refuses and points to the
+approval-guarded cloud runner.
+
 ## Cloud-GPU runner
 
-Phase 3 runs the larger budgets on a cloud GPU (Modal by default). The runner
+Phase 3 can also run budgets on a cloud GPU (Modal by default), with spend
+approval required. The runner
 lives in `src/polyglot_tts/cloud/` and is only ever active with an explicit
 budget approval; local training defaults remain MPS/CPU.
 
@@ -146,10 +182,12 @@ prints, per language and budget:
 - `cost_usd = gpu_hours × gpu-usd-per-hour`;
 - `tokens = steps × tokens_per_step`;
 
-followed by a `TOTAL` line. FLEURS-source languages (`pa`, `ta`, `bn`, `ur`,
-`fa`, `vi`) are capped at their available hours reported by
-`ptl data stats --available` (`available_hours.json` sidecars) and the capped
-hours are noted in the output.
+followed by a `TOTAL` line. Languages are capped at their maximum available
+hours (capped at 20 h for the curve; Ukrainian from Common Voice manifests, the
+rest from FLEURS `available_hours.json` sidecars/manifests). Requested budgets
+for the same language that cap to the same effective hours (for example 10 h
+and 20 h when only 7.5 h are available) are rejected instead of producing
+duplicate curve points, and capped hours are noted in the output.
 
 ### Scale configs
 

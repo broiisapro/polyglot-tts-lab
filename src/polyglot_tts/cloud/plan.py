@@ -91,13 +91,13 @@ def load_throughput_config(path: str | Path = DEFAULT_THROUGHPUT_CONFIG) -> Thro
 def known_available_hours(
     manifest_dir: str | Path = Path("data") / "processed",
 ) -> dict[str, float]:
-    """Available hours from FLEURS build sidecars only (true corpus maximum)."""
+    """Maximum available hours per language (FLEURS sidecars or CV manifests)."""
     from polyglot_tts.data.stats import collect_available_hours
 
     return {
         row.lang: row.available_hours
         for row in collect_available_hours(manifest_dir=manifest_dir)
-        if row.source == "fleurs-train"
+        if row.available_hours > 0.0
     }
 
 
@@ -135,12 +135,21 @@ def estimate_plan(
     for lang in langs:
         base_hours, base_steps = baselines[lang]
         available = (available_hours or {}).get(lang)
+        effective_requests: dict[float, float] = {}
         for requested in hours_list:
             effective = float(requested)
             capped = False
             if available is not None and available > 0.0 and effective > available:
                 effective = float(available)
                 capped = True
+            for seen_effective, seen_requested in effective_requests.items():
+                if abs(seen_effective - effective) <= 1e-9:
+                    raise ValueError(
+                        f"{lang}: requested budgets {format_hours(seen_requested)} h and "
+                        f"{format_hours(float(requested))} h cap to the same effective hours "
+                        f"{format_hours(effective)} h"
+                    )
+            effective_requests[effective] = float(requested)
             steps = scale_steps(base_steps, base_hours, effective)
             training_gpu_hours = steps / throughput.steps_per_s / 3600.0
             overhead_hours = throughput.precompute_hours + throughput.eval_hours

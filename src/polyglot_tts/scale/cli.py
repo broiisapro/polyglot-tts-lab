@@ -1,0 +1,91 @@
+"""`ptl scale` commands: local scaling-budget runner."""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import typer
+
+from polyglot_tts.cloud.scale import format_hours
+from polyglot_tts.scale import runner
+from polyglot_tts.scale.runner import (
+    DEFAULT_ARTIFACTS_ROOT,
+    DEFAULT_CONFIGS_ROOT,
+    DEFAULT_DATA_ROOT,
+    DEFAULT_RESULTS_ROOT,
+    DEFAULT_TOKENIZER_DIR,
+)
+
+app = typer.Typer(help="Run and plan per-language scaling-curve training budgets.")
+USAGE_EXIT = 2
+RUNTIME_EXIT = 1
+
+
+@app.command("run")
+def run_command(
+    lang: str = typer.Option(..., "--lang", help="Language code."),
+    hours: float = typer.Option(..., "--hours", help="Training-hour budget."),
+    local: bool = typer.Option(False, "--local", help="Train locally on this machine."),
+    archive: Path | None = typer.Option(
+        None, "--archive", help="Extracted Common Voice archive directory (for CV languages)."
+    ),
+    data_root: Path = typer.Option(DEFAULT_DATA_ROOT, "--data-root", help="Data root directory."),
+    artifacts_root: Path = typer.Option(
+        DEFAULT_ARTIFACTS_ROOT, "--artifacts-root", help="Artifacts root directory."
+    ),
+    results_dir: Path = typer.Option(
+        DEFAULT_RESULTS_ROOT, "--results-dir", help="Results directory."
+    ),
+    configs_root: Path = typer.Option(
+        DEFAULT_CONFIGS_ROOT, "--configs-dir", help="Configs directory."
+    ),
+    tokenizer_dir: Path = typer.Option(
+        DEFAULT_TOKENIZER_DIR, "--tokenizer-dir", help="Extended tokenizer assets directory."
+    ),
+    eval_items_dir: Path | None = typer.Option(
+        None, "--eval-items-dir", help="Evaluation subset directory (default data/eval/fleurs100)."
+    ),
+    device: str | None = typer.Option(None, "--device", help="Override the device policy."),
+    seed: int = typer.Option(1337, "--seed", help="Seed for manifests and splitting."),
+    utmos_device: str = typer.Option(
+        "cpu", "--utmos-device", help="UTMOS device for Common Voice."
+    ),
+) -> None:
+    """Run one scaling budget locally with nested manifests and evaluation."""
+    if lang not in {path.stem for path in (configs_root / "languages").glob("*.yaml")}:
+        typer.echo(f"error: unknown language {lang!r}", err=True)
+        raise typer.Exit(code=USAGE_EXIT)
+    if not math.isfinite(hours) or hours <= 0.0:
+        typer.echo(f"error: --hours must be finite and positive, got {hours}", err=True)
+        raise typer.Exit(code=USAGE_EXIT)
+    if not local:
+        typer.echo(
+            "error: cloud scaling runs require an approved cloud spend; "
+            "use `ptl cloud run` or pass --local",
+            err=True,
+        )
+        raise typer.Exit(code=USAGE_EXIT)
+    try:
+        result = runner.run_local_scale(
+            lang,
+            hours,
+            archive=archive,
+            data_root=data_root,
+            artifacts_root=artifacts_root,
+            results_root=results_dir,
+            configs_root=configs_root,
+            tokenizer_dir=tokenizer_dir,
+            eval_items_dir=eval_items_dir,
+            device=device,
+            seed=seed,
+            utmos_device=utmos_device,
+        )
+    except (OSError, ValueError) as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(code=RUNTIME_EXIT) from error
+    typer.echo(
+        f"SCALE RUN {result.lang} hours={format_hours(result.effective_hours)} "
+        f"steps={result.steps} provider={result.provider} "
+        f"adapter={result.adapter_dir} result={result.result_path}"
+    )

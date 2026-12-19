@@ -325,7 +325,10 @@ def test_cloud_run_uses_modal_and_writes_downloads_locally(
     )
     assert point.language == "uk"
     assert point.train_hours == 10.0
-    assert (Path("artifacts/adapters/uk/lora/adapter_model.safetensors")).read_bytes() == b"lora"
+    assert (
+        Path("artifacts/adapters/scale/uk-10h/lora/adapter_model.safetensors").read_bytes()
+        == b"lora"
+    )
 
 
 def test_modal_image_copies_without_secrets_or_local_folders(
@@ -410,7 +413,7 @@ def test_modal_function_resolves_job_paths_from_another_cwd(
 
     def fake_run(command: list[str], **kwargs: object) -> types.SimpleNamespace:
         calls.append({"command": command, **kwargs})
-        adapter = app_dir / "artifacts" / "adapters" / "uk"
+        adapter = app_dir / "artifacts" / "adapters" / "scale" / "uk-10h"
         (adapter / "lora").mkdir(parents=True, exist_ok=True)
         (adapter / "lora" / "adapter_model.safetensors").write_bytes(b"lora")
         (adapter / "meta.json").write_text('{"lang": "uk"}\n', encoding="utf-8")
@@ -435,7 +438,7 @@ def test_modal_function_resolves_job_paths_from_another_cwd(
         "meta.json",
         "lora/adapter_model.safetensors",
     }
-    assert outcome["adapter_dir"] == str(app_dir / "artifacts" / "adapters" / "uk")
+    assert outcome["adapter_dir"] == str(app_dir / "artifacts" / "adapters" / "scale" / "uk-10h")
     assert len(calls) == 3
     precompute = calls[0]["command"]
     assert str(app_dir / "data" / "processed" / "uk" / "h10" / "train.jsonl") in precompute
@@ -443,7 +446,9 @@ def test_modal_function_resolves_job_paths_from_another_cwd(
     out_index = evaluate.index("--out") + 1
     assert evaluate[out_index] == str(app_dir / "artifacts" / "eval" / "uk.json")
     assert not (other_cwd / "artifacts").exists()
-    assert (tmp_path / "vol" / "artifacts" / "adapters" / "uk" / "meta.json").is_file()
+    assert (
+        tmp_path / "vol" / "artifacts" / "adapters" / "scale" / "uk-10h" / "meta.json"
+    ).is_file()
     assert (tmp_path / "vol" / "results" / "eval" / "uk.json").is_file()
 
 

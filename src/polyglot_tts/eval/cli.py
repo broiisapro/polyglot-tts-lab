@@ -149,6 +149,7 @@ def build_adapter_info(
     adapters_dir: Path,
     *,
     needs_metadata: bool = True,
+    adapter_path: Path | None = None,
 ) -> AdapterInfo:
     """Adapter metadata for the summary; fake runs are clearly synthetic.
 
@@ -158,7 +159,7 @@ def build_adapter_info(
     `ft` requires `meta.json` and fails loudly without it.
     """
     train_source = TRAIN_SOURCE_NAMES.get(language.train_source, language.train_source)
-    path = adapters_dir / language.code
+    path = adapter_path if adapter_path is not None else adapters_dir / language.code
     if engine == "fake":
         meta_path = path / "meta.json"
         if meta_path.is_file():
@@ -317,9 +318,13 @@ def evaluate_language(
         return _fail(f"{items_file} contains items for {', '.join(mismatched)}", USAGE_EXIT)
 
     adapter_root = DEFAULT_ADAPTERS_DIR
+    adapter_path: Path | None = None
     if adapter is not None:
         try:
-            adapter_root = resolve_adapter_source(adapter, language=lang).root
+            location = resolve_adapter_source(adapter, language=lang)
+            adapter_root = location.root
+            language_dir = getattr(location, "language_dir", None)
+            adapter_path = language_dir if language_dir is not None else adapter_root / lang
         except (OSError, ValueError) as error:
             return _fail(str(error), RUNTIME_EXIT)
     try:
@@ -342,7 +347,11 @@ def evaluate_language(
 
     try:
         adapter_info = build_adapter_info(
-            language, engine, adapter_root, needs_metadata="ft" in requested
+            language,
+            engine,
+            adapter_root,
+            needs_metadata="ft" in requested,
+            adapter_path=adapter_path,
         )
     except (OSError, ValueError) as error:
         return _fail(str(error), RUNTIME_EXIT)
@@ -452,9 +461,13 @@ def evaluate_codeswitch(
             1,
         )
     adapter_root = DEFAULT_ADAPTERS_DIR
+    adapter_path: Path | None = None
     if adapter is not None:
         try:
-            adapter_root = resolve_adapter_source(adapter, language=lang).root
+            location = resolve_adapter_source(adapter, language=lang)
+            adapter_root = location.root
+            language_dir = getattr(location, "language_dir", None)
+            adapter_path = language_dir if language_dir is not None else adapter_root / lang
         except (OSError, ValueError) as error:
             return _fail(str(error), RUNTIME_EXIT)
     try:
@@ -466,7 +479,11 @@ def evaluate_codeswitch(
     )
     try:
         adapter_info = build_adapter_info(
-            language, engine, adapter_root, needs_metadata="ft" in requested
+            language,
+            engine,
+            adapter_root,
+            needs_metadata="ft" in requested,
+            adapter_path=adapter_path,
         )
     except (OSError, ValueError) as error:
         return _fail(str(error), RUNTIME_EXIT)

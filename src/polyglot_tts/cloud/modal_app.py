@@ -2,8 +2,10 @@
 
 The image bakes in only the job's upload paths (from its payload) plus
 `src`, `pyproject.toml`, `uv.lock` and `LICENSE` via `add_local_dir`/
-`add_local_file(..., copy=True, ignore=...)`, and installs the project into the
-system Python (`uv pip install --system --no-cache /app`); data/outputs are
+`add_local_file(..., copy=True, ignore=...)`, exports the locked runtime
+requirements (`uv export --frozen --no-dev --no-hashes`) and installs them with
+the project into the system Python (`uv pip install --system -r ... /app`);
+data/outputs are
 mounted on a `modal.Volume`. The remote function runs precompute, CUDA training
 with the generated scale config and evaluation, returns the adapter files plus
 the evaluation summary, and the local CLI materialises every download path.
@@ -93,7 +95,9 @@ def _build_image(upload_paths: Sequence[str]) -> Any:
         else:
             image = image.add_local_file(str(local), remote_path=remote, copy=True)
     return image.run_commands(
-        f"cd {APP_DIR} && uv pip install --system --no-cache /app",
+        f"cd {APP_DIR} && uv export --frozen --no-dev --no-hashes "
+        "--output-file /tmp/requirements.txt",
+        f"cd {APP_DIR} && uv pip install --system --no-cache -r /tmp/requirements.txt /app",
         'python -c "import polyglot_tts, yaml, pydantic"',
     )
 
@@ -169,7 +173,11 @@ def _persist_outputs_to_volume(job: dict[str, Any]) -> None:
     volume_root = Path(VOLUME_MOUNT)
     volume_root.mkdir(parents=True, exist_ok=True)
     adapter = Path(job["adapter_dir"])
-    adapter_target = volume_root / "artifacts" / "adapters" / str(job["lang"])
+    try:
+        adapter_relative = adapter.relative_to(APP_DIR)
+    except ValueError:
+        adapter_relative = Path("artifacts") / "adapters" / str(job["lang"])
+    adapter_target = volume_root / adapter_relative
     if adapter.is_dir():
         adapter_target.parent.mkdir(parents=True, exist_ok=True)
         if adapter_target.exists():

@@ -174,7 +174,7 @@ def _resolve_local(
         elif (path / LORA_SUBDIR).is_dir() and (path / "text_rows.safetensors").is_file():
             root = path.parent
             language_dir = path
-            if path.name != language:
+            if path.name != language and not path.name.startswith(f"{language}-"):
                 raise FileNotFoundError(f"adapter path {path} is missing language {language!r}")
         else:
             raise FileNotFoundError(

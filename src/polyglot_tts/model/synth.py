@@ -456,6 +456,18 @@ class ChatterboxSynth:
             )
         return voice
 
+    def _adapter_language_dir(self, language: str) -> Path:
+        """Resolve `<root>/<language>` or a direct scaled adapter directory."""
+        assert self._adapter_dir is not None
+        nested = self._adapter_dir / language
+        if (nested / lora.ADAPTER_SUBDIR).is_dir():
+            return nested
+        if (self._adapter_dir / lora.ADAPTER_SUBDIR).is_dir() and (
+            self._adapter_dir / "text_rows.safetensors"
+        ).is_file():
+            return self._adapter_dir
+        return nested
+
     def _ensure_adapter(self, language: str) -> bool:
         if language in self._injected:
             return False
@@ -467,7 +479,7 @@ class ChatterboxSynth:
             return False
         if self._adapter_dir is None:
             raise UnsupportedLanguageError(f"no fine-tuned adapter for {language}")
-        adapter_root = self._adapter_dir / language
+        adapter_root = self._adapter_language_dir(language)
         lora_dir = adapter_root / lora.ADAPTER_SUBDIR
         if not (lora_dir / "adapter_config.json").is_file():
             raise UnsupportedLanguageError(f"no fine-tuned adapter for {language}")
@@ -533,14 +545,14 @@ class ChatterboxSynth:
         ):
             if self._extended is None or self._adapter_dir is None:
                 raise UnsupportedLanguageError(f"no fine-tuned adapter for {language}")
-            lora_dir = self._adapter_dir / language / lora.ADAPTER_SUBDIR
+            lora_dir = self._adapter_language_dir(language) / lora.ADAPTER_SUBDIR
             if not (lora_dir / "adapter_config.json").is_file():
                 raise UnsupportedLanguageError(f"no fine-tuned adapter for {language}")
         adapter_rows = None
         if self._adapter_dir is not None and self.row_table is not None:
             adapter_rows = self._adapter_rows.get(language)
             if adapter_rows is None:
-                adapter_rows = lora.load_adapter_rows(self._adapter_dir / language)
+                adapter_rows = lora.load_adapter_rows(self._adapter_language_dir(language))
         newly_injected = False
         try:
             newly_injected = self._ensure_adapter(language)

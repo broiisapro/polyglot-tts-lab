@@ -278,6 +278,7 @@ def run_command(
     succeeded = False
     remote_elapsed_s = 0.0
     remote_started = False
+    reconciled_cost_usd: float | None = None
     try:
         job_path = scale_dir / f"job-{lang}-{format_hours(budget_hours)}h.json"
         job_path.write_text(json.dumps(job, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
@@ -294,6 +295,9 @@ def run_command(
                 remote_started = True
                 outcome: dict[str, Any] = call.remote(job)
                 remote_elapsed_s = time.monotonic() - started
+            elapsed_cost = max(0.0, remote_elapsed_s) / 3600.0 * plan.gpu_usd_per_hour
+            reconciled_cost_usd = min(reservation.reserved_usd, elapsed_cost)
+            outcome["cost_usd"] = reconciled_cost_usd
             written_paths = materialize_remote_outcome(outcome, job)
             succeeded = True
         except (KeyError, OSError, ValueError, RuntimeError) as error:
@@ -311,8 +315,7 @@ def run_command(
         try:
             actual_cost_usd: float | None = None
             if succeeded:
-                elapsed_cost = max(0.0, remote_elapsed_s) / 3600.0 * plan.gpu_usd_per_hour
-                actual_cost_usd = min(reservation.reserved_usd, elapsed_cost)
+                actual_cost_usd = reconciled_cost_usd
             elif not remote_started:
                 actual_cost_usd = 0.0
             reconcile_spend(

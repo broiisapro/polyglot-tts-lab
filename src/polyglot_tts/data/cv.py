@@ -27,7 +27,7 @@ import csv
 import random
 from collections import Counter
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import ceil, floor
 from pathlib import Path
 
@@ -361,6 +361,7 @@ def _prepare_cv_nested(
     hours: float,
     candidates: list[CvClip],
     rejected: Counter[str],
+    budget_dir: Path | None = None,
 ) -> CvResult:
     """Nested-budget selection for the scaling curve.
 
@@ -449,7 +450,7 @@ def _prepare_cv_nested(
         )
 
     code = lang_config.code
-    budget_dir = out_dir / code / f"h{hours:g}"
+    target_dir = budget_dir if budget_dir is not None else out_dir / code / f"h{hours:g}"
     train_rows = _write_split(
         selected,
         split="train",
@@ -457,7 +458,7 @@ def _prepare_cv_nested(
         root=root,
         out_dir=out_dir,
         speaker_id_of=speaker_id_of,
-        language_dir=budget_dir,
+        language_dir=target_dir,
     )
     val_rows = _write_split(
         val_passed,
@@ -466,13 +467,13 @@ def _prepare_cv_nested(
         root=root,
         out_dir=out_dir,
         speaker_id_of=speaker_id_of,
-        language_dir=budget_dir,
+        language_dir=target_dir,
     )
-    write_manifest_rows(train_rows, budget_dir / "train.jsonl")
-    write_manifest_rows(val_rows, budget_dir / "val.jsonl")
+    write_manifest_rows(train_rows, target_dir / "train.jsonl")
+    write_manifest_rows(val_rows, target_dir / "val.jsonl")
     return CvResult(
         lang=code,
-        out_dir=budget_dir,
+        out_dir=target_dir,
         train_rows=tuple(train_rows),
         val_rows=tuple(val_rows),
         train_hours=sum(row.duration_s for row in train_rows) / 3600.0,
@@ -498,12 +499,12 @@ def prepare_cv(
 ) -> CvResult:
     """Filter, select and write the Common Voice train/val manifests.
 
-    Without `train_hours`, the original single-budget path runs (cheap filters,
-    seeded shuffle, bounded UTMOS scoring, greedy selection with the
-    per-speaker cap, whole-speaker val split and top-up to `lang_config.train_hours`).
-    With an explicit `train_hours`, the nested scaling path runs instead: val
-    is budget-independent and train sets at increasing hours are nested subsets
-    of each other (see `_prepare_cv_nested`).
+    The default build uses the configured `train_hours` (3 h for the main run)
+    and writes the nested budget manifests into `out_dir/<lang>/`. With an
+    explicit `train_hours`, the same nested scaling path writes into
+    `out_dir/<lang>/h<hours>/`: val is budget-independent and train sets at
+    increasing hours are nested subsets of each other (see `_prepare_cv_nested`).
+    The default 3 h build is therefore identical to the nested h3 subset.
     """
     if train_hours is not None and train_hours <= 0.0:
         raise ValueError(f"train_hours must be positive, got {train_hours}")
@@ -539,14 +540,15 @@ def prepare_cv(
 
     rng = random.Random(seed)
     rng.shuffle(candidates)
+    if not candidates:
+        raise ValueError(f"{lang_config.code}: no Common Voice clips passed the filters")
+    out_path = Path(out_dir)
     if train_hours is not None:
-        if not candidates:
-            raise ValueError(f"{lang_config.code}: no Common Voice clips passed the filters")
         return _prepare_cv_nested(
             lang_config=lang_config,
             filters=filters,
             root=root,
-            out_dir=Path(out_dir),
+            out_dir=out_path,
             speaker_id_of=speaker_id_of,
             utmos=utmos,
             seed=seed,
@@ -554,93 +556,20 @@ def prepare_cv(
             candidates=candidates,
             rejected=rejected,
         )
-    score_until_s = UTMOS_SCORING_HEADROOM * lang_config.train_hours * 3600.0
-    scored = 0
-    utmos_rejected = 0
-    passed_s = 0.0
-    scored_pool: list[tuple[CvClip, float]] = []
-    unscored = 0
-    for position, clip in enumerate(candidates):
-        audio = load_audio(root / "clips" / clip.path, target_sr=CV_FILTER_TARGET_SR)
-        scored += 1
-        if utmos(audio) < filters.min_utmos:
-            utmos_rejected += 1
-            rejected[UTMOS] += 1
-            continue
-        scored_pool.append((clip, audio.duration_s))
-        passed_s += audio.duration_s
-        if passed_s >= score_until_s:
-            unscored = len(candidates) - position - 1
-            break
-
-    cap = (
-        selection_cap(
-            scored_pool,
-            train_hours=lang_config.train_hours,
-            max_speaker_share=filters.max_speaker_share,
-        )
-        if scored_pool
-        else 1
-    )
-    selected, over_cap = select_cv_clips(
-        scored_pool,
-        train_hours=lang_config.train_hours,
-        max_speaker_share=filters.max_speaker_share,
-        speaker_id_of=speaker_id_of,
-        cap=cap,
-    )
-    train, val = split_cv_selection(selected, seed=seed, speaker_id_of=speaker_id_of)
-    target_seconds = lang_config.train_hours * 3600.0
-    if sum(duration for _, duration in train) < target_seconds:
-        selected_paths = {clip.path for clip, _ in selected}
-        train = top_up_train(
-            train,
-            [item for item in scored_pool if item[0].path not in selected_paths],
-            train_hours=lang_config.train_hours,
-            cap=cap,
-            exclude_speakers={speaker_id_of(clip) for clip, _ in val},
-            speaker_id_of=speaker_id_of,
-        )
-    if not train:
-        raise ValueError(
-            f"{lang_config.code}: no train clips left after filtering and the "
-            "speaker-disjoint val split"
-        )
-
-    out_dir = Path(out_dir)
-    code = lang_config.code
-    train_rows = _write_split(
-        train,
-        split="train",
+    nested = _prepare_cv_nested(
         lang_config=lang_config,
+        filters=filters,
         root=root,
-        out_dir=out_dir,
+        out_dir=out_path,
         speaker_id_of=speaker_id_of,
+        utmos=utmos,
+        seed=seed,
+        hours=float(lang_config.train_hours),
+        candidates=candidates,
+        rejected=rejected,
+        budget_dir=out_path / lang_config.code,
     )
-    val_rows = _write_split(
-        val,
-        split="val",
-        lang_config=lang_config,
-        root=root,
-        out_dir=out_dir,
-        speaker_id_of=speaker_id_of,
-    )
-    write_manifest_rows(train_rows, out_dir / code / "train.jsonl")
-    write_manifest_rows(val_rows, out_dir / code / "val.jsonl")
-    return CvResult(
-        lang=code,
-        out_dir=out_dir,
-        train_rows=tuple(train_rows),
-        val_rows=tuple(val_rows),
-        train_hours=sum(row.duration_s for row in train_rows) / 3600.0,
-        val_hours=sum(row.duration_s for row in val_rows) / 3600.0,
-        speakers=len({row.speaker_id for row in train_rows}),
-        rejected=dict(sorted(rejected.items())),
-        over_cap=over_cap,
-        scored=scored,
-        utmos_rejected=utmos_rejected,
-        unscored=unscored,
-    )
+    return replace(nested, out_dir=out_path)
 
 
 def _write_split(

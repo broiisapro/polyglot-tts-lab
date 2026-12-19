@@ -52,13 +52,16 @@ automatically whenever `results/scaling/*.json` files exist) adds a
   source JSON (`eval/<lang>.json` for the main 3 h point, `scaling/<file>` for
   extra budgets);
 - a `### Curve` list per language, for example
-  `- pa: 1 h 0.450 → 3 h 0.160 (main run, not nested) → 6.12 h 0.120`. With
+  `- pa: 1 h 0.450 → 3 h 0.160 (main run) → 6.12 h 0.120`. With
   `results/eval/<lang>.json` present as the 3 h point, each language's section
-  has three distinct points: 1 h, 3 h and the available-hours maximum. The 3 h
-  point (from `eval/<lang>.json`) is the main run's result, which used the
-  original manifest selection rather than a nested `h3` subset, so it is
-  explicitly labeled `main run, not nested` in both the table and curve. Local
+  has three distinct points: 1 h, 3 h and the available-hours maximum. Both the
+  default 3 h build and explicit `--train-hours 3` use the same nested `h3`
+  selection, so the main run is the curve's 3 h point and is labeled
+  `main run` in the table and curve without any "not nested" caveat. Local
   points show `provider=local`, their selected device as GPU, and cost `0.00`.
+- a `Scaling-point ASR:` line naming each embedded evaluation summary's ASR
+  backend/model/revision, so mixed local or CUDA backends are visible in the
+  report (for example `faster-whisper-cuda` from Colab).
 
 Languages without scaling files do not appear in the section, and when no
 scaling files exist the section is omitted entirely. Rows are ordered by the
@@ -101,8 +104,10 @@ builds that nested subset for a Common Voice language:
 
 Explicit budgets write into their own directory, `data/processed/<lang>/h<hours>/`
 (`train.jsonl`, `val.jsonl`, `wav/`), so several budgets never overwrite each
-other; without `--train-hours`, `ptl data prep-cv` keeps its original
-single-budget behaviour and output format in `data/processed/<lang>/`.
+other. Without `--train-hours`, `ptl data prep-cv` applies the same nested
+selection at the configured `train_hours` (3 h) and writes the default
+`data/processed/<lang>/` files, which are therefore identical in content to the
+nested `h3` subset (only the WAV directory prefix differs).
 
 For FLEURS-source languages (`pa`, `ta`, `bn`, `ur`, `fa`, `vi`), FLEURS train
 holds only about 5–10 h, so larger budgets are capped at the available hours.
@@ -113,9 +118,11 @@ prefix of the remaining shuffled clips. Val is identical for every budget and
 `train(k h)` is a subset of `train(k+1 h)`.
 `ptl data build --train-hours <hours>` accepts a budget, never exceeds the
 available filtered clips, writes the actual train/val manifests and WAVs in
-`data/processed/<lang>/h<hours>/` (default builds stay in
-`data/processed/<lang>/`), keeps the `available_hours.json` sidecar in
-`data/processed/<lang>/`, and prints `available_hours=<h>` on its result line. `ptl data stats --available` reports
+`data/processed/<lang>/h<hours>/`, and prints `available_hours=<h>` on its
+result line. Default builds stay in `data/processed/<lang>/` and use the same
+nested selection at the configured 3 h budget, so they match the explicit `h3`
+subset. The `available_hours.json` sidecar stays in `data/processed/<lang>/`.
+`ptl data stats --available` reports
 the maximum available training hours per language:
 
 ```
@@ -151,6 +158,57 @@ folder/config use the requested label while the result filename,
 `train_hours` and scaled adapter directory use the effective hours, matching
 the cloud path. Without `--local` the command refuses and points to the
 approval-guarded cloud runner.
+
+On a CUDA device (`--device cuda`, for example Google Colab) the runner selects
+`configs/scale/model_cuda.json` (devices `["cuda", "cpu"]`), writes the scale
+config with `device: cuda` and `dtype: bf16`, and evaluates with the
+`faster-whisper-cuda` ASR backend so each embedded `EvalSummary.asr.backend`
+records the CUDA evaluator and the report's scaling ASR line notes it. Local
+M5 runs keep `fp32` and the local model policy.
+
+## Google Colab runner and data export
+
+`notebooks/colab_runner.ipynb` runs the confirm check and the scaling curve on
+an A100 Colab runtime straight from the public repository:
+
+- clones a pinned commit from the `PINNED_COMMIT` cell parameter and installs
+  with `uv sync --frozen` (the locked Linux torch wheel includes CUDA and its
+  NVIDIA dependencies), then verifies `torch.cuda.is_available()`;
+- mounts Google Drive and keeps `data/`, `artifacts/` (runs, checkpoints,
+  adapters and eval audio), `results/`, `assets/tokenizer/` and `logs/` under
+  `MyDrive/polyglot-tts-lab/`, so outputs persist across disconnected sessions
+  and completed scaling result files are skipped on re-run;
+- fetches FLEURS eval subsets (and builds FLEURS train manifests for requested
+  non-`uk` languages) from the Hub, unpacks the `uk` data bundle from Drive,
+  and runs `ptl model extend-tokenizer`;
+- `MODE = "confirm"` trains one language (default `uk`) with the main config
+  on `--device cuda` and evaluates `gt,base,ft` with `--asr
+  faster-whisper-cuda`, printing `short_outputs`, the `forcing EOS token`
+  warning count as `forced_eos` and gt/base/ft CER. This is the cheap check
+  that the double-BOS training layout matches inference before retraining on
+  the M5;
+- `MODE = "scaling"` runs `ptl scale run --lang <code> --hours <h> --local
+  --device cuda` for the 1 h and maximum-available-hours (capped 20 h) points
+  of each requested language, writing `results/scaling/<lang>-<h>h.json` and
+  `artifacts/adapters/scale/<lang>-<h>h/` under Drive;
+- the final cell writes `MyDrive/polyglot-tts-lab/downloads/polyglot-tts-lab-results.zip`
+  with results JSON, logs and run `metrics.jsonl` (adapters optional via
+  `INCLUDE_ADAPTERS_IN_ZIP`).
+
+Create the `uk` data bundle on the Mac with:
+
+```bash
+uv run ptl scale export-data --lang uk --out ~/Desktop/uk-data.zip
+```
+
+`ptl scale export-data --lang uk --out <zip>` packs every
+`data/processed/uk/**/*.jsonl` manifest, `available_hours.json` sidecars and
+every audio file those manifests reference, using repo-relative archive paths
+(`data/processed/uk/...`). Unzipping in the repository root restores the
+processed uk manifests and WAVs needed for the confirm run and evaluation;
+upload the zip to `MyDrive/polyglot-tts-lab/uk-data.zip`. Common Voice
+`uk` scaling points still need their nested budget manifests (`h1`, `hmax`)
+from the archive or an exported bundle containing them.
 
 ## Cloud-GPU runner
 

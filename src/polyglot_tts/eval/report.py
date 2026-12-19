@@ -648,7 +648,7 @@ def _scaling_section(
         points.sort(key=lambda row: row[0])
         curve_parts: list[str] = []
         for hours, cer, steps, provider, gpu, cost, source, is_main in points:
-            suffix = " (main run, not nested)" if is_main else ""
+            suffix = " (main run)" if is_main else ""
             table_lines.append(
                 f"| {lang} | {_format_hours(hours)} | {_fmt(cer)} | {steps} | {provider} | "
                 f"{gpu} | {cost:.2f} | [{source}]({source}){suffix} |"
@@ -656,13 +656,13 @@ def _scaling_section(
             curve_parts.append(f"{_format_hours(hours)} h {_fmt(cer)}{suffix}")
         if curve_parts:
             curve_lines.append(f"- {lang}: " + " \u2192 ".join(curve_parts))
-    return [
+    lines = [
         "## CER vs training hours",
         "",
         "Fine-tuned CER at each training budget; the 3 h point is the main run's "
-        'evaluation result, labeled "main run, not nested" (the main run used the '
-        "old manifest selection, not the nested data/processed/<code>/h3 subset), and "
-        "other budgets come from `results/scaling/<code>-<hours>h.json`.",
+        'evaluation result, labeled "main run" and selected from the same nested '
+        "data/processed/<code>/h3 subset as the other budgets, and other budgets "
+        "come from `results/scaling/<code>-<hours>h.json`.",
         "",
         *table_lines,
         "",
@@ -670,6 +670,22 @@ def _scaling_section(
         "",
         *curve_lines,
     ]
+    backends = sorted(
+        {
+            f"`{point.eval_summary.asr.backend}` `{point.eval_summary.asr.model}` "
+            f"@ `{point.eval_summary.asr.revision}`"
+            for entries in scaling_points.values()
+            for _path, point in entries
+        }
+    )
+    if backends:
+        lines.extend(
+            [
+                "",
+                "Scaling-point ASR: " + "; ".join(backends) + " (language forced per language).",
+            ]
+        )
+    return lines
 
 
 def _load_results_eval_config(results_dir: Path) -> EvalConfig | None:

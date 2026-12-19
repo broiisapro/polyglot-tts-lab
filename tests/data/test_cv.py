@@ -259,7 +259,7 @@ def _recording_utmos() -> tuple[Callable[[Audio], float], list[tuple[float, floa
 
 
 def test_prepare_cv_bounds_utmos_scoring(tmp_path: Path) -> None:
-    archive = write_cv_archive(tmp_path / "uk", _good_rows(60))
+    archive = write_cv_archive(tmp_path / "uk", _good_rows(120))
     train_hours = 0.01
     bound_s = 2.0 * train_hours * 3600.0
 
@@ -274,13 +274,14 @@ def test_prepare_cv_bounds_utmos_scoring(tmp_path: Path) -> None:
 
     assert result.scored == len(calls)
     assert result.utmos_rejected == result.rejected["utmos"] == result.scored // 3
-    assert 0 < result.scored < 60
-    assert result.scored + result.unscored == 60
+    assert 0 < result.scored < 120
+    assert result.scored + result.unscored == 120
     assert result.unscored > 0
+    val_bound_s = 20 * 3.0
     passed_s = sum(duration for duration, value in calls if value >= 2.5)
-    assert passed_s >= bound_s
+    assert passed_s >= val_bound_s + bound_s
     if calls[-1][1] >= 2.5:
-        assert passed_s - calls[-1][0] < bound_s
+        assert passed_s - calls[-1][0] < val_bound_s + bound_s
 
 
 def test_prepare_cv_bounded_scoring_is_deterministic(tmp_path: Path) -> None:
@@ -305,33 +306,47 @@ def test_prepare_cv_bounded_scoring_is_deterministic(tmp_path: Path) -> None:
     ]
 
 
-def test_prepare_cv_scores_in_seeded_shuffled_order(tmp_path: Path) -> None:
-    """UTMOS runs over the candidates in the seeded shuffle, not path order."""
+def test_prepare_cv_scores_selected_candidates_once_in_deterministic_order(tmp_path: Path) -> None:
     rows = []
     for index in range(60):
         row = cv_row(index, speaker=f"raw-client-{index:03d}", frequency_hz=300.0 + 17.0 * index)
         rows.append({**row, "path": f"common_voice_uk_{200000 + index}.mp3"})
     archive = write_cv_archive(tmp_path / "uk", rows)
-    scored_indices: list[int] = []
 
-    def scorer(audio: Audio) -> float:
-        # The fixture tones are 3.0 s sines at 300 + 17 * index Hz, so a clip's
-        # zero crossings are 6 * (300 + 17 * index) = 1800 + 102 * index.
-        signs = np.signbit(audio.samples)
-        crossings = int(np.count_nonzero(signs[1:] != signs[:-1]))
-        scored_indices.append(round((crossings - 1800) / 102))
-        return 4.0
+    def run_scorer() -> tuple[Any, list[int]]:
+        scored_indices: list[int] = []
 
-    result = cv.prepare_cv(
-        _uk_config(train_hours=0.01),
-        archive,
-        out_dir=tmp_path / "processed",
-        utmos=scorer,
-        speaker_salt="s",
-    )
-    order = list(range(60))
-    random.Random(1337).shuffle(order)
-    assert scored_indices == order[: result.scored]
+        def scorer(audio: Audio) -> float:
+            # The fixture tones are 3.0 s sines at 300 + 17 * index Hz, so a clip's
+            # zero crossings are 6 * (300 + 17 * index) = 1800 + 102 * index.
+            signs = np.signbit(audio.samples)
+            crossings = int(np.count_nonzero(signs[1:] != signs[:-1]))
+            scored_indices.append(round((crossings - 1800) / 102))
+            return 4.0
+
+        result = cv.prepare_cv(
+            _uk_config(train_hours=0.01),
+            archive,
+            out_dir=tmp_path / "processed",
+            utmos=scorer,
+            speaker_salt="s",
+        )
+        return result, scored_indices
+
+    result, scored_indices = run_scorer()
+    repeat, repeat_indices = run_scorer()
+    assert len(scored_indices) == result.scored
+    assert len(set(scored_indices)) == result.scored
+    assert all(0 <= index < 60 for index in scored_indices)
+    assert result.scored + result.unscored == 60
+    assert result.unscored > 0
+    assert scored_indices == repeat_indices
+    assert [row.model_dump() for row in result.train_rows] == [
+        row.model_dump() for row in repeat.train_rows
+    ]
+    assert [row.model_dump() for row in result.val_rows] == [
+        row.model_dump() for row in repeat.val_rows
+    ]
 
 
 def _selection_clip(path: str, speaker: str, *, duration_s: float = 4.0) -> cv.CvClip:
@@ -483,7 +498,7 @@ def test_prepare_cv_tops_up_train_to_budget(tmp_path: Path) -> None:
     assert len(result.train_rows) == 12
     assert result.train_hours >= 0.01
     assert result.train_hours < 0.011
-    assert len(result.val_rows) == 11
+    assert len(result.val_rows) == 20
     train_speakers = {row.speaker_id for row in result.train_rows}
     val_speakers = {row.speaker_id for row in result.val_rows}
     assert train_speakers.isdisjoint(val_speakers)
@@ -513,15 +528,19 @@ def test_prepare_cv_caps_prolific_speakers(tmp_path: Path) -> None:
     )
     assert result.scored == 30
     assert result.unscored == 0
-    assert result.over_cap == 25
-    rows_all = list(result.train_rows) + list(result.val_rows)
-    assert len(rows_all) == 5
-    assert (
-        max(
-            sum(1 for row in rows_all if row.speaker_id == speaker)
-            for speaker in {r.speaker_id for r in rows_all}
-        )
-        == 1
+    assert result.over_cap == 5
+    assert len(result.train_rows) == 1
+    assert len(result.val_rows) == 24
+    train_speakers = {row.speaker_id for row in result.train_rows}
+    val_speakers = {row.speaker_id for row in result.val_rows}
+    assert train_speakers.isdisjoint(val_speakers)
+    assert all(
+        sum(1 for row in result.train_rows if row.speaker_id == speaker) == 1
+        for speaker in train_speakers
+    )
+    assert all(
+        sum(1 for row in result.val_rows if row.speaker_id == speaker) == 6
+        for speaker in val_speakers
     )
 
 

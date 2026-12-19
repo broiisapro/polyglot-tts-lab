@@ -537,7 +537,7 @@ def evaluate(
         "gt,base,ft", "--systems", help="Comma-separated systems to score."
     ),
     asr: str | None = typer.Option(
-        None, "--asr", help="ASR backend: mlx, faster-whisper or recorded."
+        None, "--asr", help="ASR backend: mlx, faster-whisper, faster-whisper-cuda or recorded."
     ),
     items: Path | None = typer.Option(
         None, "--items", help="Eval item JSONL (default data/eval/fleurs100/<code>.jsonl)."

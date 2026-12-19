@@ -8,6 +8,7 @@ from pathlib import Path
 import typer
 
 from polyglot_tts.cloud.scale import format_hours
+from polyglot_tts.config import LANGUAGES
 from polyglot_tts.scale import runner
 from polyglot_tts.scale.runner import (
     DEFAULT_ARTIFACTS_ROOT,
@@ -20,6 +21,11 @@ from polyglot_tts.scale.runner import (
 app = typer.Typer(help="Run and plan per-language scaling-curve training budgets.")
 USAGE_EXIT = 2
 RUNTIME_EXIT = 1
+
+
+def run_local_scale(*args: object, **kwargs: object) -> runner.LocalScaleResult:
+    """Indirection so tests can stub the local runner without loading models."""
+    return runner.run_local_scale(*args, **kwargs)  # type: ignore[arg-type]
 
 
 @app.command("run")
@@ -53,7 +59,7 @@ def run_command(
     ),
 ) -> None:
     """Run one scaling budget locally with nested manifests and evaluation."""
-    if lang not in {path.stem for path in (configs_root / "languages").glob("*.yaml")}:
+    if lang not in LANGUAGES:
         typer.echo(f"error: unknown language {lang!r}", err=True)
         raise typer.Exit(code=USAGE_EXIT)
     if not math.isfinite(hours) or hours <= 0.0:
@@ -67,7 +73,7 @@ def run_command(
         )
         raise typer.Exit(code=USAGE_EXIT)
     try:
-        result = runner.run_local_scale(
+        result = run_local_scale(
             lang,
             hours,
             archive=archive,

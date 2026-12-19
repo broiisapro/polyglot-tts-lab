@@ -227,9 +227,11 @@ uv run --extra cloud modal shell src/polyglot_tts/cloud/modal_app.py::run_scalin
   -c 'python -c "import polyglot_tts, yaml, pydantic; print(\"MODAL IMAGE OK\")"'
 ```
 
-It must print `MODAL IMAGE OK` before any paid run. The image installs the
-project into the system interpreter (`uv pip install --system --no-cache /app`)
-rather than an isolated `.venv` that Modal's function interpreter does not use.
+It must print `MODAL IMAGE OK` before any paid run. The image exports the locked runtime
+requirements (`uv export --frozen --no-dev --no-hashes`) and installs them with
+the project into the system interpreter
+(`uv pip install --system -r /tmp/requirements.txt /app`) rather than an
+isolated `.venv` that Modal's function interpreter does not use.
 
 `ptl cloud run` builds a job payload (validated by tests) and calls the Modal
 app in `src/polyglot_tts/cloud/modal_app.py` (`App("polyglot-tts-scale")`,
@@ -241,8 +243,9 @@ job's upload list: one language's budget manifests
 manifests reference, the per-budget precompute cache
 `data/cache/<lang>/h<hours>`, tokenizer assets, the scale config, the CUDA-permitting
 model config, eval items/audio, and the source tree/lockfile), installs the
-project with `uv sync --frozen` inside the image, and mounts a
-`modal.Volume` at `/app/vol` for data/outputs persistence. Inside the GPU
+project and its locked runtime requirements from the exported requirements file
+inside the image, and mounts a `modal.Volume` at `/app/vol` for
+data/outputs persistence. Inside the GPU
 container it runs three commands in order:
 
 1. `ptl train precompute --lang <lang> --device cuda --model-config <cloud model config> ...`;
@@ -254,7 +257,10 @@ container it runs three commands in order:
 
 The remote function returns the adapter files (base64 in the outcome) plus
 the evaluation summary; the local CLI materialises every path in the job's
-download list — `artifacts/adapters/<lang>/` and
+download list — `artifacts/adapters/scale/<lang>-<hours>h/` and
 `results/scaling/<lang>-<hours>h.json` (`ScalingPoint` schema above, with the
-provider, GPU, cost and embedded evaluation summary), which the report picks
-up as described in the report section.
+provider, GPU, reconciled cost and embedded evaluation summary), which the
+report picks up as described in the report section. The scaled adapter path
+uses the effective hours and never overwrites the shipped
+`artifacts/adapters/<lang>/` adapter; eval inside the container receives that
+scaled adapter through `--adapter`.

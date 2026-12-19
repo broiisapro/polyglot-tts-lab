@@ -360,7 +360,7 @@ def test_job_payload_and_scaling_result(tmp_path: Path) -> None:
     assert job["hours"] == 10.0
     assert job["steps"] == 10000
     assert job["result_path"] == "results/scaling/uk-10h.json"
-    assert job["adapter_dir"] == "artifacts/adapters/uk"
+    assert job["adapter_dir"] == "artifacts/adapters/scale/uk-10h"
     assert len(job["commands"]) == 3
     precompute, train, evaluate = job["commands"]
     assert precompute[:3] == ["ptl", "train", "precompute"]
@@ -378,7 +378,10 @@ def test_job_payload_and_scaling_result(tmp_path: Path) -> None:
     assert "data/cache/uk/h10" in upload
     assert "assets/tokenizer" in upload
     assert "data/eval/fleurs100/uk.jsonl" in upload
-    assert job["download"] == ["artifacts/adapters/uk", "results/scaling/uk-10h.json"]
+    assert job["download"] == [
+        "artifacts/adapters/scale/uk-10h",
+        "results/scaling/uk-10h.json",
+    ]
 
     payload = json.loads((FIXTURE_RESULTS / "eval" / "pa.json").read_text(encoding="utf-8"))
     payload["lang"] = "uk"

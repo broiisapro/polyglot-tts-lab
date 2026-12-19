@@ -98,6 +98,9 @@ def train(
     adapters_dir: Path = typer.Option(
         Path("artifacts/adapters"), "--adapters-dir", help="Adapter output root."
     ),
+    adapter_dir: Path | None = typer.Option(
+        None, "--adapter-dir", help="Exact adapter output directory (overrides --adapters-dir)."
+    ),
     manifests: list[str] = typer.Option(
         None, "--manifests", help="Glob(s) of manifest JSONL files; repeatable."
     ),
@@ -148,7 +151,7 @@ def train(
         model,
         train_config,
         run_dir,
-        adapter_dir=adapters_dir / lang,
+        adapter_dir=adapter_dir if adapter_dir is not None else adapters_dir / lang,
         manifest_sha256=sha,
         max_steps=max_steps,
     )

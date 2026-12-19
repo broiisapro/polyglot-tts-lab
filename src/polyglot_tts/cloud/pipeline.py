@@ -68,7 +68,7 @@ def build_job_payload(
     cache_dir = str(data_root / "cache" / lang / budget_label)
     runs_dir = str(artifacts_root / "runs")
     adapters_root = artifacts_root / "adapters"
-    adapter_dir = str(adapters_root / lang)
+    adapter_dir = str(adapters_root / "scale" / f"{lang}-{format_hours(effective)}h")
     eval_out = str(artifacts_root / "eval" / f"{lang}.json")
     eval_audio_root = str(artifacts_root / "eval_audio")
     result_path = str(results_root / "scaling" / f"{lang}-{format_hours(effective)}h.json")
@@ -108,8 +108,8 @@ def build_job_payload(
             cache_dir,
             "--runs-dir",
             runs_dir,
-            "--adapters-dir",
-            str(adapters_root),
+            "--adapter-dir",
+            adapter_dir,
             "--tokenizer-dir",
             str(tokenizer_dir),
         ],
@@ -124,6 +124,8 @@ def build_job_payload(
             "chatterbox",
             "--asr",
             "faster-whisper",
+            "--adapter",
+            adapter_dir,
             "--model-config",
             str(cloud_model_config),
             "--items",

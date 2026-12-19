@@ -33,5 +33,5 @@ setuptools<81
 
 # Installed with `pip install --no-deps` by app.py on the Space. Keep the
 # pinned commit here so the Space ships an exact project revision.
-# nodeps: polyglot-tts-lab @ git+https://github.com/broiisapro/polyglot-tts-lab.git@c5cf8a1a6c9e1485fd68bc130b7ff9bca80f88eb
+# nodeps: polyglot-tts-lab @ git+https://github.com/broiisapro/polyglot-tts-lab.git@b1845966fdc8c5db89b9a1b93ee7532f26be8f92
 # nodeps: chatterbox-tts==0.1.7

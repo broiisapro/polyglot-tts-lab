@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import io
 import json
-from collections.abc import Callable
+import threading
+import time
+from collections.abc import Callable, Iterator
 
 import httpx
 import numpy as np
@@ -16,7 +18,7 @@ from websockets.asyncio.client import ClientConnection
 from polyglot_tts.config import LANGUAGES
 from polyglot_tts.fakes import FakeSynthesizer
 from polyglot_tts.serve.streaming import float32_to_pcm16le
-from polyglot_tts.types import SynthRequest
+from polyglot_tts.types import FloatArray, SynthRequest
 from tests.serve.conftest import LiveServer
 from tests.serve.wire import recv_json, recv_pcm_until_end
 
@@ -247,3 +249,126 @@ async def test_more_than_the_queue_depth_returns_busy_without_hanging(
 
     health = httpx.get(f"{server.http_url}/healthz")
     assert health.status_code == 200 and health.json()["status"] == "ok"
+
+
+class RecordingSynth:
+    """Streams many chunks slowly and records generator closure."""
+
+    sample_rate = 24000
+
+    def __init__(
+        self,
+        *,
+        total_chunks: int = 1000,
+        chunk_delay_s: float = 0.0,
+        gate: threading.Event | None = None,
+    ) -> None:
+        self.total_chunks = total_chunks
+        self.chunk_delay_s = chunk_delay_s
+        self.gate = gate
+        self.closed = threading.Event()
+        self.chunks_yielded = 0
+
+    def languages(self) -> list[str]:
+        return list(LANGUAGES)
+
+    def voices(self) -> list[str]:
+        return ["default"]
+
+    def stream(
+        self,
+        req: SynthRequest,
+        first_chunk_tokens: int = 25,
+        chunk_tokens: int = 50,
+    ) -> Iterator[FloatArray]:
+        del req, first_chunk_tokens, chunk_tokens
+        try:
+            while self.chunks_yielded < self.total_chunks:
+                if self.chunks_yielded == 1 and self.gate is not None:
+                    self.gate.wait(timeout=10.0)
+                if self.chunk_delay_s > 0:
+                    time.sleep(self.chunk_delay_s)
+                self.chunks_yielded += 1
+                yield np.zeros(480, dtype=np.float32)
+        finally:
+            self.closed.set()
+
+
+async def test_disconnect_closes_recording_stream_generator_within_two_chunks(
+    server_factory: Callable[..., LiveServer],
+) -> None:
+    synth = RecordingSynth(total_chunks=1000, chunk_delay_s=0.01)
+    server = server_factory(synthesizer=synth)
+    websocket = await websockets.connect(server.ws_url)
+    try:
+        await websocket.send(_synthesize_message("gone", "x" * 300))
+        start = await recv_json(websocket)
+        assert start["type"] == "start"
+        frame = await asyncio.wait_for(websocket.recv(), timeout=10)
+        assert isinstance(frame, bytes)
+    finally:
+        await websocket.close()
+
+    assert await asyncio.to_thread(synth.closed.wait, 5.0)
+    assert synth.chunks_yielded <= 2
+
+
+async def test_cancel_closes_recording_stream_generator_within_two_chunks(
+    server_factory: Callable[..., LiveServer],
+) -> None:
+    synth = RecordingSynth(total_chunks=1000, chunk_delay_s=0.01)
+    server = server_factory(synthesizer=synth)
+    async with websockets.connect(server.ws_url) as websocket:
+        await websocket.send(_synthesize_message("r1", "x" * 300))
+        start = await recv_json(websocket)
+        assert start["type"] == "start" and start["request_id"] == "r1"
+        frame = await asyncio.wait_for(websocket.recv(), timeout=10)
+        assert isinstance(frame, bytes)
+
+        await websocket.send(json.dumps({"type": "cancel", "request_id": "r1"}))
+        while True:
+            message = await asyncio.wait_for(websocket.recv(), timeout=10)
+            if isinstance(message, bytes):
+                continue
+            payload = json.loads(message)
+            if payload.get("request_id") == "r1":
+                assert payload["type"] == "error"
+                assert payload["code"] == "cancelled"
+                break
+
+    assert await asyncio.to_thread(synth.closed.wait, 5.0)
+    assert synth.chunks_yielded <= 2
+
+
+async def test_http_tts_returns_503_busy_when_queue_is_full(
+    server_factory: Callable[..., LiveServer],
+) -> None:
+    gate = threading.Event()
+    synth = RecordingSynth(total_chunks=2, gate=gate)
+    server = server_factory(synthesizer=synth, queue_depth=1)
+    first = await websockets.connect(server.ws_url)
+    second: ClientConnection | None = None
+    try:
+        await first.send(_synthesize_message("r1", "first request"))
+        start = await recv_json(first)
+        assert start["type"] == "start" and start["request_id"] == "r1"
+        frame = await asyncio.wait_for(first.recv(), timeout=10)
+        assert isinstance(frame, bytes)
+
+        second = await websockets.connect(server.ws_url)
+        await second.send(_synthesize_message("r2", "queued request"))
+        queued_start = await recv_json(second)
+        assert queued_start["type"] == "start" and queued_start["request_id"] == "r2"
+
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                f"{server.http_url}/v1/tts",
+                json={"text": "third request", "language": "pa"},
+            )
+        assert response.status_code == 503
+        assert response.json()["code"] == "busy"
+    finally:
+        gate.set()
+        await first.close()
+        if second is not None:
+            await second.close()

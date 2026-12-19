@@ -12,6 +12,7 @@ from typing import Any
 import torch
 
 from polyglot_tts.model import attention, tokenizer_ext
+from polyglot_tts.model.alignment import guarded_upstream_analyzer
 
 MAX_NEW_TOKENS = 1000
 GREEDY_TEMPERATURE = 1e-4
@@ -68,7 +69,7 @@ def generate_speech_tokens(
             )
         with attention.restore_attention_state(t3.tfmr):
             try:
-                with torch.inference_mode():
+                with guarded_upstream_analyzer(), torch.inference_mode():
                     predicted = t3.inference(
                         t3_cond=cond,
                         text_tokens=text_tokens.to(t3.device),

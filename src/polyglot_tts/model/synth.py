@@ -841,9 +841,6 @@ class ChatterboxSynth:
     def _decode_tokens_with_alignment(
         self, text_tokens: torch.Tensor, cond_emb: torch.Tensor, req: SynthRequest
     ) -> Iterator[torch.Tensor]:
-        from chatterbox.models.t3.inference.alignment_stream_analyzer import (
-            AlignmentStreamAnalyzer,
-        )
         from chatterbox.models.t3.inference.t3_hf_backend import T3HuggingfaceBackend
         from transformers.generation.logits_process import (
             MinPLogitsWarper,
@@ -851,13 +848,15 @@ class ChatterboxSynth:
             TopPLogitsWarper,
         )
 
+        from polyglot_tts.model.alignment import GuardedAlignmentStreamAnalyzer
+
         t3 = self.t3
         text_tokens = text_tokens.to(t3.device)
         initial = t3.hp.start_speech_token * torch.ones_like(text_tokens[:, :1])
         embeds, len_cond = self._prefill_embeds(cond_emb, text_tokens, initial, req.cfg_weight)
         analyzer = None
         if t3.hp.is_multilingual:
-            analyzer = AlignmentStreamAnalyzer(
+            analyzer = GuardedAlignmentStreamAnalyzer(
                 t3.tfmr,
                 None,
                 text_tokens_slice=(len_cond, len_cond + text_tokens.size(-1)),

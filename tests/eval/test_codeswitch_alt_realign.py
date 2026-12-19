@@ -1,4 +1,4 @@
-"""Alt span scoring re-aligns with the alt substituted into the reference (E31)."""
+"""Alt span scoring re-aligns with the alt substituted into the reference."""
 
 from __future__ import annotations
 

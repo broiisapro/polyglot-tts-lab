@@ -1,4 +1,4 @@
-"""Approvals path comes from PTL_APPROVALS_FILE (E18)."""
+"""Approvals path comes from PTL_APPROVALS_FILE."""
 
 from __future__ import annotations
 

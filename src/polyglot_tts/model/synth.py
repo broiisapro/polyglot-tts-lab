@@ -12,7 +12,7 @@ warm-started, and `system="ft"` raises `UnsupportedLanguageError("no fine-tuned
 adapter for <lang>")`. The same error is raised for a language whose adapter
 directory does not exist.
 
-Streaming follows D-43: the first chunk is vocoded after `first_chunk_tokens`
+Streaming behaviour: the first chunk is vocoded after `first_chunk_tokens`
 speech tokens, later chunks every `chunk_tokens`, each with speech-token left
 context and a 20 ms crossfade at the join. The iterator's `close()` stops the
 producer at the next token boundary.
@@ -787,7 +787,8 @@ class ChatterboxSynth:
         first_chunk_tokens: int = 25,
         chunk_tokens: int = 50,
     ) -> Iterator[FloatArray]:
-        """Chunked synthesis following D-43; `close()` cancels the producer."""
+        """Chunked synthesis; `close()` cancels the producer."""
+        torch.manual_seed(req.seed)
         return ChatterboxStream(self, req, first_chunk_tokens, chunk_tokens)
 
     def start_batch(

@@ -305,7 +305,7 @@ decoding on the MPS PyTorch path and the vocoder on the exported Core ML/ONNX
 path. Revisit only if a real-weight profile shows T3 decode dominates after
 vocoder export, and then prototype a Core ML stateful (`mlstate`) decoder with
 explicit cache state plus an exportable top-p/min-p sampler and a host-side
-alignment analyzer; gate it on a tiny-model S4a-style spectral/token check and a
+alignment analyzer; gate it on a tiny-model spectral/token check and a
 real-weight TTFA/RTF comparison.
 
 ## Streaming first-chunk latency audit
@@ -374,6 +374,6 @@ reduction is `82% x (1 - r)`: `r = 0.5` gives ~41%, `r = 0.75` gives ~20%, and
 overhead, and alignment analysis, which the T3 feasibility notes above show
 remain on the host path. The real-weight 0.5B model has a larger T3 share than
 this 2-layer tiny model, so its ceiling is higher than 82%, but the same host
-overheads lower `r`. Real-weight TTFA is measured by the GPU benchmark task
-(G14); this tiny-profile bound plus the S4d conversion findings are why T3
+overheads lower `r`. Real-weight TTFA is measured by the GPU benchmark task;
+this tiny-profile bound plus the GPU benchmark conversion findings are why T3
 decoder export remains deferred.

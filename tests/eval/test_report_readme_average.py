@@ -1,4 +1,4 @@
-"""README check default and per-system averages in the report (E23 review)."""
+"""README check default and per-system averages in the report."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Tests for `ptl eval` wiring, config loading and the D-46 fixture results."""
+"""Tests for `ptl eval` wiring, config loading and the fixture results."""
 
 from __future__ import annotations
 

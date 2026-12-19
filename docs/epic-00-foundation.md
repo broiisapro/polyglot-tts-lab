@@ -295,10 +295,9 @@ small PR.
 
 ## Corrections
 
-Found in the foundation audit and fixed before parallel work started; shipped as issues
-#13 and #14.
+Found in the foundation audit and fixed before parallel work started.
 
-- **Lockfile (#13).** `pyarrow` is constrained to `>=24,<26` (pyarrow 26 refuses the
+- **Lockfile.** `pyarrow` is constrained to `>=24,<26` (pyarrow 26 refuses the
   pinned NumPy 1.26.4) and `setuptools` to `<81` (`resemble-perth` imports
   `pkg_resources`; without the pin `perth.PerthImplicitWatermarker` is silently `None`
   and outputs would reach the wire unwatermarked). `uv.lock` moved `pyarrow` 26.0.0 →

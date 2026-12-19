@@ -1,4 +1,4 @@
-"""Nested FLEURS-train subsets across training budgets (E15 review fix)."""
+"""Nested FLEURS-train subsets across training budgets."""
 
 from __future__ import annotations
 

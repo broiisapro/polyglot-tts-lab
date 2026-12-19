@@ -1,4 +1,4 @@
-"""Dialogue speaker-consistency metric (FR-2.5, E10)."""
+"""Dialogue speaker-consistency metric (FR-2.5)."""
 
 from __future__ import annotations
 

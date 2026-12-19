@@ -1,4 +1,4 @@
-"""`--adapter` option on eval commands, local and HF adapter sources (issue #207)."""
+"""`--adapter` option on eval commands, local and HF adapter sources."""
 
 from __future__ import annotations
 

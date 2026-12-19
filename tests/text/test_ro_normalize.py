@@ -1,4 +1,4 @@
-"""Romanian cedilla -> comma-below normalisation for data and eval (E37)."""
+"""Romanian cedilla -> comma-below normalisation for data and eval."""
 
 from __future__ import annotations
 

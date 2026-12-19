@@ -6,7 +6,7 @@ of waiting. The worker iterates ``StreamingSynthesizer.stream()`` and hands
 chunks back to the event loop with ``call_soon_threadsafe``, so no model call
 ever runs on the event loop thread or on more than one thread. Cancelling a
 job sets an event that the worker checks after every chunk, then it closes
-the generator and drops at most one extra chunk of work (D-43).
+the generator and drops at most one extra chunk of work.
 """
 
 from __future__ import annotations
@@ -293,7 +293,7 @@ class Engine:
 
     @property
     def watermarked(self) -> bool:
-        """Whether the synthesizer watermarks its output (D-44)."""
+        """Whether the synthesizer watermarks its output."""
         return bool(getattr(self._synth, "watermarked", False))
 
     @property

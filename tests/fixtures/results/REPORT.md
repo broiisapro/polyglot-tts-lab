@@ -16,7 +16,7 @@ Scores are corpus-level CER/WER of a forced-language Whisper-large-v3 round trip
 | ro | cv-scs-27.0 | 0.170 | 0.760 | 0.265 | -65.1% | 0.635 → 0.830 | 0.315 → 0.470 | 2.14 → 3.11 |  |
 | **Average (8)** | | 0.135 | 0.830 | 0.212 | -74.4% | 0.617 → 0.795 | 0.297 → 0.435 | 2.07 → 3.00 | |
 
-Languages with `fleurs-train` trained in-domain on the same corpus as the evaluation set. FLEURS has no speaker ids, so each FLEURS clip is treated as its own hashed speaker and FLEURS-trained speakers may appear in both splits (D-41); Common Voice speaker-disjointness applies only to `cv-scs-27.0` languages.
+Languages with `fleurs-train` trained in-domain on the same corpus as the evaluation set. FLEURS has no speaker ids, so each FLEURS clip is treated as its own hashed speaker and FLEURS-trained speakers may appear in both splits; Common Voice speaker-disjointness applies only to `cv-scs-27.0` languages.
 
 SIM-WavLM and SIM-ECAPA are cosine similarities against the voice's anchor clip, where the anchor is itself base-model output; they are not directly comparable with Seed-TTS-eval's SIM.
 

@@ -1,16 +1,16 @@
 """The Chatterbox synthesizer: offline and streaming.
 
 One loaded model serves both systems. `system="base"` uses the original
-tokenizer with the proxy-language token, the raw NFC text and the adapters
+tokenizer with the proxy-language token, NFKD-normalised text and the adapters
 disabled; `system="ft"` uses the extended tokenizer, the target language token
 and that language's LoRA adapter and text rows. Both seed the sampler from
 `SynthRequest.seed` and watermark every returned sample.
 
-Before the integration epic has written `assets/tokenizer/added_tokens.json`
-the synthesizer starts in base-only mode: the text rows are not resized or
-warm-started, and `system="ft"` raises `UnsupportedLanguageError("no fine-tuned
-adapter for <lang>")`. The same error is raised for a language whose adapter
-directory does not exist.
+Before `assets/tokenizer/added_tokens.json` has been written the synthesizer
+starts in base-only mode: the text rows are not resized or warm-started, and
+`system="ft"` raises `UnsupportedLanguageError("no fine-tuned adapter for
+<lang>")`. The same error is raised for a language whose adapter directory
+does not exist.
 
 Streaming behaviour: the first chunk is vocoded after `first_chunk_tokens`
 speech tokens, later chunks every `chunk_tokens`, each with speech-token left

@@ -490,10 +490,10 @@ class ChatterboxSynth:
         self._active_language = language
 
     def _deactivate(self) -> None:
-        if self._active_language is None:
-            return
-        if self._injected:
-            self._controller().deactivate()
+        # Disable every LoRA layer present, not only adapters injected by this
+        # synthesizer: reusing a trainer's model starts with its adapter active
+        # while `_injected` and `_active_language` are still empty.
+        self._controller().deactivate()
         if self.row_table is not None:
             self.row_table.restore_pristine()
         self._active_language = None

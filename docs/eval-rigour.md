@@ -3,6 +3,38 @@
 This document records the scoring methods used by the evaluation harness beyond
 the baseline FLEURS CER/WER pipeline.
 
+## Text normalisation
+
+`polyglot_tts.text.normalize.normalize_for_eval` is applied to both references
+and hypotheses: NFC, lowercasing, Romanian cedilla-to-comma-below folding,
+Arabic-form yeh/kaf mapping for Persian and Urdu, dropping Unicode format
+characters (category `Cf`) except the Persian zero-width non-joiner, dropping
+Arabic diacritics `U+064B`–`U+0652` and `U+0670` for Persian and Urdu, mapping
+every Unicode decimal digit (`Nd`) to ASCII, folding curly apostrophes
+(`’ ‘ ʼ`) to ASCII `'`, stripping punctuation/symbols while keeping intra-word
+apostrophes, and collapsing whitespace.
+
+### Reference-side impact of the expanded normaliser
+
+Existing committed result JSON files do not store ASR hypotheses, so system-CER
+changes require rescoring stored audio. On the 100 committed FLEURS references
+per language, comparing the previous normaliser output with the expanded one:
+
+| Language | References changed | Characters removed (old minus new) | CER between old and new normalised reference |
+| --- | --- | --- | --- |
+| pa | 0 | 0 | 0.000000 |
+| ta | 0 | 0 | 0.000000 |
+| bn | 2 | 1 | 0.000757 |
+| ur | 12 | 20 | 0.001598 |
+| fa | 19 | 7 | 0.005817 |
+| uk | 0 | 0 | 0.000000 |
+| vi | 0 | 0 | 0.000000 |
+| ro | 0 | 0 | 0.000000 |
+
+Most stored manifests also carry `text_norm` values computed with the previous
+normaliser; rebuilding manifests or recomputing `normalize_for_eval(text, lang)`
+before leakage checks and rescoring avoids stale comparisons.
+
 ## Code-switching evaluation (FR-2.4)
 
 ### Set format

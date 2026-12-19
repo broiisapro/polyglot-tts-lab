@@ -43,6 +43,7 @@ from polyglot_tts.model import attention, generate, lora, rows, tokenizer_ext, w
 from polyglot_tts.model import voices as voice_registry
 from polyglot_tts.model.loader import ChatterboxV3, load_chatterbox
 from polyglot_tts.model.voices import ANCHOR_LANGUAGE, Voice
+from polyglot_tts.text.normalize import normalize_source_text
 from polyglot_tts.types import Audio, FloatArray, SynthRequest, SynthResult
 
 if TYPE_CHECKING:
@@ -540,7 +541,10 @@ class ChatterboxSynth:
         )
 
     def _text_tokens(self, req: SynthRequest) -> torch.Tensor:
-        key = (req.system, req.language, req.text)
+        # All synthesis paths share this encoder: fold text to NFC and the
+        # language's canonical source letters before tokenizing.
+        text = normalize_source_text(req.text, req.language)
+        key = (req.system, req.language, text)
         cached = self._token_cache.get(key)
         if cached is not None:
             self._token_cache.move_to_end(key)
@@ -552,7 +556,7 @@ class ChatterboxSynth:
                 raise UnsupportedLanguageError(f"no fine-tuned adapter for {req.language}")
             tokens = generate.text_tokens_for_inference(
                 self._extended.tokenizer,
-                req.text,
+                text,
                 req.language,
                 start,
                 stop,
@@ -561,7 +565,7 @@ class ChatterboxSynth:
         else:
             proxy = self._language_configs[req.language].proxy_lang
             tokens = generate.text_tokens_for_inference(
-                self._base_raw, req.text, proxy, start, stop, nfkd_normalize=True
+                self._base_raw, text, proxy, start, stop, nfkd_normalize=True
             )
         self._token_cache[key] = tokens
         while len(self._token_cache) > TOKEN_CACHE_SIZE:
@@ -679,7 +683,7 @@ class ChatterboxSynth:
         cond, gen_ref = self._conditionals(voice_id, voice=voice)
         text_tokens = generate.text_tokens_for_inference(
             self._base_raw,
-            text,
+            normalize_source_text(text, ANCHOR_LANGUAGE),
             ANCHOR_LANGUAGE,
             self.t3.hp.start_text_token,
             self.t3.hp.stop_text_token,

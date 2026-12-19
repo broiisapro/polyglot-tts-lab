@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 import torch
@@ -72,7 +72,9 @@ def test_tokenizer_plan_uses_lowercased_graphemes(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("system", ["base", "ft"])
-def test_vietnamese_nfd_and_nfc_encode_to_the_same_ids(tmp_path: Path, system: str) -> None:
+def test_vietnamese_nfd_and_nfc_encode_to_the_same_ids(
+    tmp_path: Path, system: Literal["base", "ft"]
+) -> None:
     synth = _make_synth(tmp_path)
     nfc = SynthRequest(text="học", language="vi", system=system)
     nfd = SynthRequest(text="ho\u0323c", language="vi", system=system)
@@ -82,7 +84,7 @@ def test_vietnamese_nfd_and_nfc_encode_to_the_same_ids(tmp_path: Path, system: s
 
 @pytest.mark.parametrize("system", ["base", "ft"])
 def test_romanian_cedilla_and_comma_below_encode_to_the_same_ids(
-    tmp_path: Path, system: str
+    tmp_path: Path, system: Literal["base", "ft"]
 ) -> None:
     synth = _make_synth(tmp_path)
     cedilla = SynthRequest(text="şcoală", language="ro", system=system)

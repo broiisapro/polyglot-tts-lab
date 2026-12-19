@@ -48,9 +48,9 @@ def normalize_nfc(text: str) -> str:
 
 
 def collect_graphemes(text: str) -> list[str]:
-    """Every non-whitespace code point of the NFC form, in order of first use."""
+    """Every non-whitespace lowercased code point of the NFC form, in first-use order."""
     seen: dict[str, None] = {}
-    for char in normalize_nfc(text):
+    for char in normalize_nfc(text).lower():
         if not char.isspace():
             seen.setdefault(char, None)
     return list(seen)

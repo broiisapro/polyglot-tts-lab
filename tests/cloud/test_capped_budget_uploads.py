@@ -33,7 +33,7 @@ def prepare_cloud_tree(tmp_path: Path, lang: str = "pa", budget: str = "h10") ->
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("{}\n", encoding="utf-8")
     for directory in (
-        f"data/cache/{lang}",
+        f"data/cache/{lang}/{budget}",
         "assets/tokenizer",
         f"data/eval/fleurs100/{lang}",
         "src",

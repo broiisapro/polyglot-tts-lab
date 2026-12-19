@@ -375,7 +375,7 @@ def test_job_payload_and_scaling_result(tmp_path: Path) -> None:
     assert "data/processed/uk/h10/val.jsonl" in upload
     assert "--manifests" in precompute
     assert "data/processed/uk/h10/train.jsonl" in train
-    assert "data/cache/uk" in upload
+    assert "data/cache/uk/h10" in upload
     assert "assets/tokenizer" in upload
     assert "data/eval/fleurs100/uk.jsonl" in upload
     assert job["download"] == ["artifacts/adapters/uk", "results/scaling/uk-10h.json"]

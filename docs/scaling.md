@@ -233,8 +233,9 @@ app in `src/polyglot_tts/cloud/modal_app.py` (`App("polyglot-tts-scale")`,
 GPU `A100-40GB`). The Modal image bakes in the project directory with
 `Image.add_local_dir(..., remote_path="/app")` (covering every path in the
 job's upload list: one language's budget manifests
-`data/processed/<lang>/h<hours>/{train,val}.jsonl`, precompute cache
-`data/cache/<lang>`, tokenizer assets, the scale config, the CUDA-permitting
+`data/processed/<lang>/h<hours>/{train,val}.jsonl`, every audio file those
+manifests reference, the per-budget precompute cache
+`data/cache/<lang>/h<hours>`, tokenizer assets, the scale config, the CUDA-permitting
 model config, eval items/audio, and the source tree/lockfile), installs the
 project with `uv sync --frozen` inside the image, and mounts a
 `modal.Volume` at `/app/vol` for data/outputs persistence. Inside the GPU

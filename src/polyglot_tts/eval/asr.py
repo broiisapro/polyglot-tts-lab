@@ -2,7 +2,10 @@
 
 Every backend forces the language: auto-detection silently transcribes Urdu as
 Hindi and Ukrainian as Russian, which corrupts CER. Inputs must be 16 kHz mono
-audio. The `recorded` backend reads committed fixture sets (D-25) and never
+audio. The Whisper backends use the standard temperature fallback and
+compression-ratio/log-probability/no-speech thresholds so near-silent outputs
+produce empty transcripts rather than hallucinated text while the language
+stays forced. The `recorded` backend reads committed fixture sets and never
 loads a model, so the default test run stays offline.
 """
 
@@ -25,6 +28,10 @@ from polyglot_tts.types import Audio
 
 ASR_SAMPLE_RATE = 16000
 DEFAULT_RECORDED_ASR_DIR = Path("tests/fixtures/recorded_asr")
+WHISPER_TEMPERATURES = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
+WHISPER_COMPRESSION_RATIO_THRESHOLD = 2.4
+WHISPER_LOGPROB_THRESHOLD = -1.0
+WHISPER_NO_SPEECH_THRESHOLD = 0.6
 
 
 def require_16k(audio: Audio) -> Audio:
@@ -86,7 +93,10 @@ class MlxWhisperBackend:
             path_or_hf_repo=self._resolve_model_path(),
             language=forced,
             task="transcribe",
-            temperature=0.0,
+            temperature=WHISPER_TEMPERATURES,
+            compression_ratio_threshold=WHISPER_COMPRESSION_RATIO_THRESHOLD,
+            logprob_threshold=WHISPER_LOGPROB_THRESHOLD,
+            no_speech_threshold=WHISPER_NO_SPEECH_THRESHOLD,
             condition_on_previous_text=False,
             verbose=None,
         )
@@ -133,6 +143,10 @@ class FasterWhisperBackend:
             language=forced,
             task="transcribe",
             beam_size=5,
+            temperature=WHISPER_TEMPERATURES,
+            compression_ratio_threshold=WHISPER_COMPRESSION_RATIO_THRESHOLD,
+            log_prob_threshold=WHISPER_LOGPROB_THRESHOLD,
+            no_speech_threshold=WHISPER_NO_SPEECH_THRESHOLD,
             condition_on_previous_text=False,
         )
         return "".join(segment.text for segment in segments).strip()

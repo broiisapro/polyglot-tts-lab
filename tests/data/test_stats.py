@@ -150,3 +150,32 @@ def test_fleurs_source_fallback_includes_romanian(tmp_path: Path) -> None:
     from polyglot_tts.data.stats import _fleurs_source_langs
 
     assert "ro" in _fleurs_source_langs(tmp_path / "missing-languages")
+
+
+def test_collect_stats_lowercases_inventory_to_match_tokenizer_encoding(tmp_path: Path) -> None:
+    """Uppercase source text is encoded as lowercase, so stats coverage lowercases too."""
+    _write_manifests(tmp_path, tokenizer={"vocab": {"ș": 0, "ț": 1}})
+    train_path = tmp_path / "data" / "processed" / "pa" / "train.jsonl"
+    val_path = tmp_path / "data" / "processed" / "pa" / "val.jsonl"
+    eval_path = tmp_path / "data" / "eval" / "fleurs100" / "pa.jsonl"
+    train_row = json.loads(train_path.read_text(encoding="utf-8").splitlines()[0])
+    train_row["text"] = "ȘȚ"
+    train_row["text_norm"] = "șț"
+    train_path.write_text(json.dumps(train_row, ensure_ascii=False) + "\n", encoding="utf-8")
+    val_row = json.loads(val_path.read_text(encoding="utf-8").splitlines()[0])
+    val_row["text"] = "șț"
+    val_row["text_norm"] = "șț"
+    val_path.write_text(json.dumps(val_row, ensure_ascii=False) + "\n", encoding="utf-8")
+    eval_row = json.loads(eval_path.read_text(encoding="utf-8").splitlines()[0])
+    eval_row["text"] = "Ș"
+    eval_row["text_norm"] = "ș"
+    eval_path.write_text(json.dumps(eval_row, ensure_ascii=False) + "\n", encoding="utf-8")
+
+    rows = collect_stats(
+        manifest_dir=tmp_path / "data" / "processed",
+        eval_dir=tmp_path / "data" / "eval" / "fleurs100",
+        tokenizer_path=tmp_path / "assets" / "tokenizer" / "mtl_extended.json",
+    )
+    assert rows[0].chars == 2
+    assert rows[0].uncovered == 0
+    assert rows[0].format().endswith("chars=2 uncovered=0")

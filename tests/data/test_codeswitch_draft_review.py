@@ -1,4 +1,4 @@
-"""Draft-language fixes and review downgrade (E14 review of #169)."""
+"""Draft-language fixes and review downgrade."""
 
 from __future__ import annotations
 

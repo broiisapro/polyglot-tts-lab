@@ -161,7 +161,7 @@ def _fixture_files(path: Path) -> list[Path]:
 
 
 class RecordedAsrBackend:
-    """Look transcripts up in committed recorded fixture sets (format D-25).
+    """Look transcripts up in committed recorded fixture sets.
 
     A path may be one set file or a directory; a directory loads every `*.json`
     in sorted order and merges the sets (their keys must be disjoint).

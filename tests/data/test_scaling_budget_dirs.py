@@ -1,4 +1,4 @@
-"""Per-budget manifest directories and the labelled main-run 3 h point (E22)."""
+"""Per-budget manifest directories and the labelled main-run 3 h point."""
 
 from __future__ import annotations
 

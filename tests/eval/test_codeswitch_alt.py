@@ -1,4 +1,4 @@
-"""Native-script alt variants for code-switch English spans (E21 review)."""
+"""Native-script alt variants for code-switch English spans."""
 
 from __future__ import annotations
 

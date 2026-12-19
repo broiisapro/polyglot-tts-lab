@@ -1,4 +1,4 @@
-"""The default spend ledger is anchored to the repository, not the cwd (E35)."""
+"""The default spend ledger is anchored to the repository, not the cwd."""
 
 from __future__ import annotations
 

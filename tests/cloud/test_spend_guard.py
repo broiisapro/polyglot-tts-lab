@@ -1,4 +1,4 @@
-"""Spend guard review fixes: positive price, ledger, overheads, timeout (E17)."""
+"""Spend guard fixes: positive price, ledger, overheads, timeout."""
 
 from __future__ import annotations
 

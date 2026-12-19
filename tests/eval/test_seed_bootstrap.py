@@ -1,4 +1,4 @@
-"""Clustered seed bootstrap, seed-keyed ASR fixtures and gt seed fields (E20)."""
+"""Clustered seed bootstrap, seed-keyed ASR fixtures and gt seed fields."""
 
 from __future__ import annotations
 

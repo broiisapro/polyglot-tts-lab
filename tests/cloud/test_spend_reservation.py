@@ -1,4 +1,4 @@
-"""Spend reservations, file locking, failure accounting and value validation (E26)."""
+"""Spend reservations, file locking, failure accounting and value validation."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Tests for the drafted code-switch sets, review CSVs and import command (E4)."""
+"""Tests for the drafted code-switch sets, review CSVs and import command."""
 
 from __future__ import annotations
 

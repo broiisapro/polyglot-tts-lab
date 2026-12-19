@@ -1,4 +1,4 @@
-"""Mocked-Modal runtime tests for the cloud scaling app (E16 review fix)."""
+"""Mocked-Modal runtime tests for the cloud scaling app."""
 
 from __future__ import annotations
 

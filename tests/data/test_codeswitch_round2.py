@@ -1,4 +1,4 @@
-"""Second-round Tamil span fixes (E31)."""
+"""Second-round Tamil span fixes."""
 
 from __future__ import annotations
 

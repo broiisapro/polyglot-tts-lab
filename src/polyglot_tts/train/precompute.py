@@ -4,7 +4,7 @@ For every manifest row the cache holds the 25 Hz S3 speech tokens of the row's
 audio plus the 256-d voice-encoder embedding and the conditioning prompt (up to
 150 speech tokens) of a reference clip. The reference is a different clip of the
 same speaker when one exists; for FLEURS-source data every clip has its own
-hashed speaker id (D-41), so the reference is the row itself.
+hashed speaker id, so the reference is the row itself.
 
 Cache files are one `.npz` per utterance under `data/cache/<code>/`, with a
 `cache_meta.json` recording the base revision and the manifest SHA-256. A cache

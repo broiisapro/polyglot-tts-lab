@@ -1,4 +1,4 @@
-"""Cloud planning, scale configs, spend guard, Modal app and scaling results (E9)."""
+"""Cloud planning, scale configs, spend guard, Modal app and scaling results."""
 
 from __future__ import annotations
 

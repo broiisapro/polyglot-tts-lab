@@ -41,7 +41,7 @@ SIM_CAVEAT = (
 SOURCE_CAVEAT = (
     "Languages with `fleurs-train` trained in-domain on the same corpus as the "
     "evaluation set. FLEURS has no speaker ids, so each FLEURS clip is treated as its "
-    "own hashed speaker and FLEURS-trained speakers may appear in both splits (D-41); "
+    "own hashed speaker and FLEURS-trained speakers may appear in both splits; "
     "Common Voice speaker-disjointness applies only to `cv-scs-27.0` languages."
 )
 

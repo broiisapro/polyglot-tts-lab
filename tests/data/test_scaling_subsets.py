@@ -1,4 +1,4 @@
-"""Nested Common Voice subsets for the scaling curve and available hours (E8)."""
+"""Nested Common Voice subsets for the scaling curve and available hours."""
 
 from __future__ import annotations
 

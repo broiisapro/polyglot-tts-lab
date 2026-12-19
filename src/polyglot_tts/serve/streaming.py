@@ -1,7 +1,7 @@
 """Wire-format conversions for streamed audio.
 
 The model produces float32 in [-1, 1]; the wire carries little-endian
-int16 PCM (D-43). Both directions live here so the server, the `say`
+int16 PCM. Both directions live here so the server, the `say`
 client and the benchmark use exactly the same mapping.
 """
 

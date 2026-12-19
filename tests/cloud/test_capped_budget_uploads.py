@@ -1,4 +1,4 @@
-"""Capped-budget job folders and local upload validation before spend (E27)."""
+"""Capped-budget job folders and local upload validation before spend."""
 
 from __future__ import annotations
 

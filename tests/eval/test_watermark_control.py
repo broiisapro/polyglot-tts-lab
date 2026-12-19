@@ -1,4 +1,4 @@
-"""Clean watermark-study inputs and unwatermarked control rows (E19 review)."""
+"""Clean watermark-study inputs and unwatermarked control rows."""
 
 from __future__ import annotations
 

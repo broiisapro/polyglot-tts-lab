@@ -1,4 +1,4 @@
-"""Per-adapter eval audio cache scoping so stale ft clips are never rescored (E28)."""
+"""Per-adapter eval audio cache scoping so stale ft clips are never rescored."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""MOS rows in REPORT.md and the README block, and MOS pending wording (E11)."""
+"""MOS rows in REPORT.md and the README block, and MOS pending wording."""
 
 from __future__ import annotations
 

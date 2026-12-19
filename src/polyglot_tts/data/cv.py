@@ -362,7 +362,7 @@ def _prepare_cv_nested(
     candidates: list[CvClip],
     rejected: Counter[str],
 ) -> CvResult:
-    """Nested-budget selection for the scaling curve (E8).
+    """Nested-budget selection for the scaling curve.
 
     Whole val speakers are added in the same seeded few-clips-first order
     regardless of `hours` until the val split holds the target

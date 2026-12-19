@@ -4,9 +4,11 @@ Two independent checks:
 1. no evaluation `text_norm` appears in that language's train or val manifest;
 2. no `utt_id` appears in more than one split (train, val, eval).
 
-The default mode reads `data/processed/<code>/{train,val}.jsonl`,
+The default mode reads `data/processed/<code>/{train,val}.jsonl`, every
+`data/processed/<code>/h*/{train,val}.jsonl` budget manifest,
 `data/eval/fleurs100/<code>.jsonl` and `data/eval/fleurs_full/<code>.jsonl` for
-every language present; the fixture mode
+every language present; text_norm values are recomputed through the current
+normaliser from stored text; the fixture mode
 reads `tests/fixtures/fleurs_mini/**` from the repository root, so it works
 from any working directory.
 """
@@ -18,6 +20,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from polyglot_tts.schemas import EvalItem, ManifestRow
+from polyglot_tts.text.normalize import normalize_for_eval
 
 MANIFEST_SPLITS = ("train", "val")
 EVAL_SPLIT = "eval"
@@ -52,13 +55,19 @@ def load_manifest_source(path: str | Path) -> LeakSource:
     """Read a train or val manifest as a leak source."""
     path = Path(path)
     rows = [ManifestRow.model_validate(row) for row in _read_jsonl(path)]
-    lang = rows[0].lang if rows else path.parent.name
+    parent_name = path.parent.name
+    fallback_lang = (
+        path.parent.parent.name
+        if parent_name.startswith("h") and parent_name[1:].replace(".", "", 1).isdigit()
+        else parent_name
+    )
+    lang = rows[0].lang if rows else fallback_lang
     split = rows[0].split if rows else path.stem
     return LeakSource(
         lang=lang,
         split=split,
         path=path,
-        text_norms=tuple(row.text_norm for row in rows),
+        text_norms=tuple(normalize_for_eval(row.text, row.lang) for row in rows),
         utt_ids=tuple(row.utt_id for row in rows),
     )
 
@@ -72,7 +81,7 @@ def load_eval_source(path: str | Path) -> LeakSource:
         lang=lang,
         split=EVAL_SPLIT,
         path=path,
-        text_norms=tuple(row.text_norm for row in rows),
+        text_norms=tuple(normalize_for_eval(row.text, row.lang) for row in rows),
         utt_ids=tuple(row.utt_id for row in rows),
     )
 
@@ -84,10 +93,14 @@ def load_sources(root: str | Path = DEFAULT_ROOT) -> list[LeakSource]:
     manifest_dir = root / MANIFEST_DIRNAME
     if manifest_dir.is_dir():
         for lang_dir in sorted(path for path in manifest_dir.iterdir() if path.is_dir()):
-            for split in MANIFEST_SPLITS:
-                path = lang_dir / f"{split}.jsonl"
-                if path.is_file():
-                    sources.append(load_manifest_source(path))
+            budget_dirs = sorted(
+                path for path in lang_dir.iterdir() if path.is_dir() and path.name.startswith("h")
+            )
+            for directory in (lang_dir, *budget_dirs):
+                for split in MANIFEST_SPLITS:
+                    path = directory / f"{split}.jsonl"
+                    if path.is_file():
+                        sources.append(load_manifest_source(path))
     for eval_subdir in (EVAL_DIRNAME, FULL_EVAL_DIRNAME):
         eval_dir = root / eval_subdir
         if eval_dir.is_dir():

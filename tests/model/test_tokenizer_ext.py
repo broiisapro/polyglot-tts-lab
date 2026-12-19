@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import random
 from pathlib import Path
 
 import pytest
@@ -216,3 +217,45 @@ def test_real_tokenizer_extension_covers_the_pa_fixtures(tmp_path: Path) -> None
     for text in texts["pa"]:
         ids = extended.encode(text, language_id="pa")
         assert unk_id not in ids
+
+
+def test_cli_extend_tokenizer_is_idempotent_across_shuffled_manifests(tmp_path: Path) -> None:
+    base = make_base_tokenizer(tmp_path)
+    rows = [
+        {"lang": "pa", "text": "ਸਤ ਸ੍ਰੀ ਅਕਾਲ"},
+        {"lang": "vi", "text": "học sinh"},
+        {"lang": "ro", "text": "școală mare"},
+        {"lang": "bn", "text": "নমস্কার"},
+    ]
+    shuffled = list(rows)
+    random.Random(7).shuffle(shuffled)
+    outputs: list[tuple[bytes, bytes]] = []
+    for name, lines in (("first", rows), ("second", shuffled)):
+        manifests = tmp_path / name / "manifests"
+        manifests.mkdir(parents=True)
+        for index, row in enumerate(lines):
+            (manifests / f"{index:02d}.jsonl").write_text(
+                json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8"
+            )
+        out_dir = tmp_path / name / "assets"
+        result = runner.invoke(
+            app,
+            [
+                "model",
+                "extend-tokenizer",
+                "--manifests",
+                str(manifests / "*.jsonl"),
+                "--out-dir",
+                str(out_dir),
+                "--tokenizer",
+                str(base),
+            ],
+        )
+        assert result.exit_code == 0, result.output
+        outputs.append(
+            (
+                (out_dir / "mtl_extended.json").read_bytes(),
+                (out_dir / "added_tokens.json").read_bytes(),
+            )
+        )
+    assert outputs[0] == outputs[1]

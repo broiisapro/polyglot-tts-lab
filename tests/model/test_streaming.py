@@ -1,15 +1,17 @@
 """Real-model streaming test (marked `model`): duration and boundary jumps.
 
-Runs the base system on CPU over a FLEURS Punjabi sentence and compares the
-concatenated streamed chunks with the offline `synthesize()` output: the total
-duration stays within ±2 %, and no chunk boundary has a sample discontinuity
-more than 0.2 beyond the offline output's jump at the same position.
+Runs the base and fine-tuned systems on CPU over a FLEURS Punjabi sentence at
+the serving default 25/50-token chunk schedule and compares the concatenated
+streamed chunks with the offline `synthesize()` output: the total duration
+stays within ±2 %, and no chunk boundary has a sample discontinuity more than
+0.2 beyond the offline output's jump at the same position.
 """
 
 from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 import pytest
@@ -25,8 +27,8 @@ pytestmark = pytest.mark.model
 REPO_ROOT = Path(__file__).resolve().parents[2]
 FIXTURE_DIR = REPO_ROOT / "tests/fixtures/fleurs_mini/pa"
 MAX_BOUNDARY_JUMP = 0.2
-FIRST_CHUNK_TOKENS = 15
-CHUNK_TOKENS = 15
+FIRST_CHUNK_TOKENS = 25
+CHUNK_TOKENS = 50
 
 
 @pytest.fixture(scope="module")
@@ -47,7 +49,7 @@ def synth(tmp_path_factory: pytest.TempPathFactory) -> ChatterboxSynth:
     return ChatterboxSynth.from_config(
         model_config=model_config,
         tokenizer_dir=tokenizer_dir,
-        adapter_dir=None,
+        adapter_dir=REPO_ROOT / "artifacts" / "adapters",
         device="cpu",
     )
 
@@ -61,8 +63,13 @@ def longest_fixture_sentence() -> str:
     return max(sentences, key=len)
 
 
-def test_stream_matches_offline_duration_and_boundaries(synth: ChatterboxSynth) -> None:
-    req = SynthRequest(text=longest_fixture_sentence(), language="pa", system="base", seed=1337)
+@pytest.mark.parametrize("system", ["base", "ft"])
+def test_stream_matches_offline_duration_and_boundaries(
+    synth: ChatterboxSynth, system: Literal["base", "ft"]
+) -> None:
+    if system == "ft" and not (REPO_ROOT / "artifacts" / "adapters" / "pa").is_dir():
+        pytest.skip("no fine-tuned pa adapter in artifacts/adapters")
+    req = SynthRequest(text=longest_fixture_sentence(), language="pa", system=system, seed=1337)
     offline = synth.synthesize(req)
     chunks = list(
         synth.stream(req, first_chunk_tokens=FIRST_CHUNK_TOKENS, chunk_tokens=CHUNK_TOKENS)

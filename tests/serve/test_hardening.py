@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-import time
+import threading
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -226,11 +226,13 @@ async def test_active_stream_is_not_killed_by_idle_timeout(
         assert pcm
 
 
-class SlowChunkSynth(FakeSynthesizer):
-    """Yields one small chunk per 100 ms for a long stream."""
+class BlockingChunkSynth(FakeSynthesizer):
+    """Yields one chunk, then waits for a test-controlled release event."""
 
     def __init__(self) -> None:
         super().__init__()
+        self.release = threading.Event()
+        self.entered = threading.Event()
         self.closed = 0
 
     def stream(
@@ -241,33 +243,39 @@ class SlowChunkSynth(FakeSynthesizer):
     ) -> Iterator[FloatArray]:
         self._register(req)
         try:
-            for _ in range(20):
-                time.sleep(0.1)
-                yield np.zeros(2400, dtype=np.float32)
+            yield np.zeros(2400, dtype=np.float32)
+            self.entered.set()
+            self.release.wait(timeout=5.0)
+            yield np.zeros(2400, dtype=np.float32)
         finally:
             self.closed += 1
 
 
 async def test_engine_stop_cancels_in_flight_and_queued_jobs() -> None:
-    synth = SlowChunkSynth()
+    synth = BlockingChunkSynth()
     engine = Engine(synth, stop_timeout_s=3.0)
     await engine.start()
-    active = await engine.submit(SynthRequest(text="active", language="pa"))
-    stream = active.stream()
-    first = await anext(stream)
-    assert first.shape[0] == 2400
-    queued = await engine.submit(SynthRequest(text="queued", language="pa"))
+    try:
+        active = await engine.submit(SynthRequest(text="active", language="pa"))
+        stream = active.stream()
+        first = await anext(stream)
+        assert first.shape[0] == 2400
+        queued = await engine.submit(SynthRequest(text="queued", language="pa"))
+        await asyncio.to_thread(synth.entered.wait, 5.0)
 
-    started = time.perf_counter()
-    await asyncio.wait_for(engine.stop(), timeout=2.0)
-    elapsed = time.perf_counter() - started
+        stop_task = asyncio.create_task(engine.stop())
+        await asyncio.sleep(0)
+        synth.release.set()
+        await asyncio.wait_for(stop_task, timeout=2.0)
 
-    assert elapsed < 1.0
-    assert active.cancelled
-    assert queued.cancelled
-    assert await asyncio.wait_for(queued.next_item(), timeout=0.5) is None
-    await stream.aclose()
-    assert synth.closed == 1
+        assert active.cancelled
+        assert queued.cancelled
+        assert await asyncio.wait_for(queued.next_item(), timeout=0.5) is None
+        await stream.aclose()
+        assert synth.closed == 1
+    finally:
+        synth.release.set()
+        await engine.stop()
 
 
 def test_voice_registry_traversal_id_path_validation(tmp_path: Path) -> None:

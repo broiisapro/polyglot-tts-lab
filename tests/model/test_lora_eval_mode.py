@@ -46,6 +46,9 @@ def _save_adapter_with_dropout(
     table.capture_pristine()
     controller = lora.inject_lora(t3, LoraSettings(r=4, alpha=8, dropout=0.05), ["pa"])
     controller.activate("pa")
+    with torch.no_grad():
+        for parameter in controller.adapter_parameters():
+            parameter.add_(0.05)
     pa_ids = [entry.id for entry in plan.new_tokens if "pa" in entry.languages]
     lora.save_adapter(
         tmp_path / "adapters" / "pa",

@@ -307,6 +307,7 @@ def reconcile_spend(
     entry_id: str,
     *,
     actual_cost_usd: float | None = None,
+    failed: bool = False,
 ) -> Path:
     """Settle a reservation: mark spent with actual cost, or failed keeping reserve."""
     actual: float | None = None
@@ -323,7 +324,7 @@ def reconcile_spend(
                     updated["status"] = "failed"
                 else:
                     updated["cost_usd"] = actual
-                    updated["status"] = "spent"
+                    updated["status"] = "failed" if failed else "spent"
                 entries[index] = updated
                 _write_ledger(path, {"schema_version": 1, "entries": entries})
                 return path

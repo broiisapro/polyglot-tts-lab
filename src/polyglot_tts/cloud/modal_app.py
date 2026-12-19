@@ -222,6 +222,7 @@ def app_for_job(job: dict[str, Any]) -> tuple[Any, Any]:
         gpu=GPU,
         timeout=TIMEOUT_S,
         volumes={VOLUME_MOUNT: volume},
+        serialized=True,
     )  # type: ignore[untyped-decorator]
     def run_scaling_job(job_payload: dict[str, Any]) -> dict[str, Any]:
         return _execute_scaling_job(job_payload)

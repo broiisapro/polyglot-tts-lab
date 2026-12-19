@@ -56,10 +56,25 @@ class StubVolume:
         return cls()
 
 
+class _Context:
+    def __enter__(self) -> _Context:
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+
 class StrictApp:
+    run_error: BaseException | None = None
+
     def __init__(self, name: str) -> None:
         self.name = name
         self.functions: dict[str, dict[str, Any]] = {}
+
+    def run(self) -> _Context:
+        if self.run_error is not None:
+            raise self.run_error
+        return _Context()
 
     def function(self, **kwargs: Any) -> Any:
         def decorate(fn: Any) -> Any:
@@ -117,6 +132,7 @@ def test_cloud_run_releases_reservation_when_modal_never_starts(
     install_strict_modal(monkeypatch)
     module = importlib.import_module("polyglot_tts.cloud.modal_app")
     monkeypatch.setattr(module, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(StrictApp, "run_error", ModalError("modal startup failed"))
     configs = tmp_path / "configs"
     shutil.copytree(REPO_ROOT / "configs", configs)
     prepare_cloud_uploads(tmp_path, "uk")
@@ -163,7 +179,7 @@ def test_cloud_run_releases_reservation_when_modal_never_starts(
     )
     assert result.exit_code == 1
     assert "error: cloud run failed" in result.output
-    assert "local function" in result.output
+    assert "modal startup failed" in result.output
     assert ledger_spent(ledger) == 0.0
     payload = json.loads(ledger.read_text(encoding="utf-8"))
     assert payload["entries"][-1]["cost_usd"] == 0.0

@@ -192,7 +192,10 @@ nothing. For a real (non-dry-run) run, a reservation entry priced at
 Modal is called and reconciled in `finally`: a successful run settles the entry
 to `min(reserved, elapsed hours × gpu-usd-per-hour)` using the wall-clock time
 of the `.remote()` call, while a failed or timed-out run leaves the reservation
-in place so it still counts against the approved budget. Concurrent runs see
+in place so it still counts against the approved budget. If Modal raises a
+`modal.exception.Error` before any remote call starts (for example while
+building or entering the app), the failing entry is marked failed with cost 0
+so the reservation is released. Concurrent runs see
 each other's reservations under the lock and cannot reserve past the approved
 total. The Modal function timeout is
 `min(remaining budget, 1.25 × estimate) ÷ gpu-usd-per-hour` (in seconds, capped
@@ -230,7 +233,8 @@ rather than an isolated `.venv` that Modal's function interpreter does not use.
 
 `ptl cloud run` builds a job payload (validated by tests) and calls the Modal
 app in `src/polyglot_tts/cloud/modal_app.py` (`App("polyglot-tts-scale")`,
-GPU `A100-40GB`). The Modal image bakes in the project directory with
+GPU `A100-40GB`); each job's nested remote function is decorated with
+`serialized=True` so Modal accepts it. The Modal image bakes in the project directory with
 `Image.add_local_dir(..., remote_path="/app")` (covering every path in the
 job's upload list: one language's budget manifests
 `data/processed/<lang>/h<hours>/{train,val}.jsonl`, precompute cache

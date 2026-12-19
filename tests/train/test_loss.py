@@ -30,9 +30,9 @@ ONE_HOT_SCORE = 20.0
 
 
 def make_batch() -> tuple[TextSpeechBatch, torch.Tensor, torch.Tensor]:
-    """One row: text `[START, 7, 8, 9, STOP]`, speech `[START, 100..103]`."""
+    """One row: text `[START, 7, 8, 9, STOP]`, speech `[BOS, BOS, 100..103]`."""
     text_tokens = torch.tensor([[START_TEXT, 7, 8, 9, STOP_TEXT]])
-    speech_tokens = torch.tensor([[START_SPEECH, 100, 101, 102, 103]])
+    speech_tokens = torch.tensor([[START_SPEECH, START_SPEECH, 100, 101, 102, 103]])
     batch = TextSpeechBatch(
         text_tokens=text_tokens,
         text_token_lens=torch.tensor([text_tokens.size(1)]),
@@ -40,7 +40,7 @@ def make_batch() -> tuple[TextSpeechBatch, torch.Tensor, torch.Tensor]:
         speech_token_lens=torch.tensor([speech_tokens.size(1)]),
     )
     next_text = torch.tensor([[7, 8, 9, STOP_TEXT, STOP_TEXT]])
-    next_speech = torch.tensor([[100, 101, 102, 103, STOP_SPEECH]])
+    next_speech = torch.tensor([[-100, 100, 101, 102, 103, STOP_SPEECH]])
     return batch, next_text, next_speech
 
 
@@ -62,9 +62,10 @@ def test_targets_are_next_tokens(tmp_path: Path) -> None:
         text_logits=one_hot(batch.text_tokens, TEXT_VOCAB),
         speech_logits=one_hot(batch.speech_tokens, SPEECH_VOCAB),
     )
+    next_speech_tokens = torch.where(next_speech < 0, torch.zeros_like(next_speech), next_speech)
     copied_next = SimpleNamespace(
         text_logits=one_hot(next_text, TEXT_VOCAB),
-        speech_logits=one_hot(next_speech, SPEECH_VOCAB),
+        speech_logits=one_hot(next_speech_tokens, SPEECH_VOCAB),
     )
 
     loss_speech_in, loss_text_in = trainer._losses(copied_input, batch)

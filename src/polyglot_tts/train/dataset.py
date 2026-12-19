@@ -116,6 +116,21 @@ def pad_stack(
     return batch, lengths
 
 
+def training_speech_targets(
+    tokens: torch.Tensor, score_lengths: torch.Tensor, stop_token: int
+) -> torch.Tensor:
+    """Next-token speech targets with the first BOS position unscored.
+
+    Training prepends two BOS tokens like upstream inference
+    (`[BOS, BOS, s1..sN]`); the first BOS only carries context and is never a
+    prediction target, while the second BOS predicts the first real token.
+    """
+    targets = next_token_targets(tokens, score_lengths, stop_token)
+    if targets.size(1) > 0:
+        targets[:, 0] = IGNORE_INDEX
+    return targets
+
+
 def next_token_targets(
     tokens: torch.Tensor, score_lengths: torch.Tensor, stop_token: int
 ) -> torch.Tensor:
@@ -162,20 +177,24 @@ def collate(
     start_speech_token: int | None = None,
     pad_multiple_text: int = 1,
     pad_multiple_speech: int = 1,
+    start_speech_tokens: int = 1,
 ) -> TextSpeechBatch:
     """Pad text and speech tokens into one batch.
 
-    The speech input starts with the start-of-speech token (training predicts
-    the first real token from it, exactly like inference does); the targets are
-    built later by `next_token_targets`. The optional pad multiples round both
+    The speech input starts with `start_speech_tokens` (training uses two BOS
+    tokens to match upstream inference's `[BOS, BOS, s1..sN]`; a single BOS is
+    the backward-compatible default); the targets are built later (training
+    uses `training_speech_targets`). The optional pad multiples round both
     widths up to fixed buckets, while the returned lengths keep the real token
     counts so padded positions are never scored.
     """
     if len(samples) != len(text_token_ids):
         raise ValueError("one text token sequence per sample is required")
+    if start_speech_tokens < 0:
+        raise ValueError("start_speech_tokens must not be negative")
     speech_sequences = [sample.speech_tokens for sample in samples]
-    if start_speech_token is not None:
-        start = torch.tensor([start_speech_token], dtype=torch.int64)
+    if start_speech_token is not None and start_speech_tokens:
+        start = torch.full((start_speech_tokens,), start_speech_token, dtype=torch.int64)
         speech_sequences = [torch.cat([start, tokens]) for tokens in speech_sequences]
     text_tokens, text_lens = pad_stack(
         text_token_ids, pad_value=TEXT_PAD, pad_multiple=pad_multiple_text

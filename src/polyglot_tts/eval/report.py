@@ -54,13 +54,24 @@ class GateResult:
     total: int
     mean_cer_rel_change: float
     passed: bool
+    missing: tuple[str, ...] = ()
+    invalid: tuple[str, ...] = ()
+    unexpected: tuple[str, ...] = ()
 
     def line(self) -> str:
         verdict = "PASS" if self.passed else "FAIL"
-        return (
+        text = (
             f"GATE {verdict} improved={self.improved}/{self.total} "
             f"mean_cer_rel_change={self.mean_cer_rel_change * 100:+.1f}%"
         )
+        details: list[str] = []
+        if self.missing:
+            details.append("missing=" + ",".join(self.missing))
+        if self.invalid:
+            details.append("invalid=" + ",".join(self.invalid))
+        if self.unexpected:
+            details.append("unexpected=" + ",".join(self.unexpected))
+        return text + (" " + " ".join(details) if details else "")
 
 
 def _eval_dir(results_dir: Path) -> Path:
@@ -764,22 +775,53 @@ def render_report(
 
 
 def gate_report(results_dir: str | Path) -> GateResult:
-    """Apply the §12 gate to a results directory."""
-    summaries = load_summaries(Path(results_dir))
+    """Apply the §12 gate to a results directory.
+
+    The denominator is always all eight project languages. Missing languages,
+    summaries lacking gt/base/ft and unexpected extra summaries are named in
+    the result and force the gate to fail.
+    """
+    try:
+        summaries = load_summaries(Path(results_dir))
+    except FileNotFoundError:
+        summaries = {}
+    missing = sorted(lang for lang in LANGUAGES if lang not in summaries)
+    unexpected = sorted(lang for lang in summaries if lang not in LANGUAGES)
+    valid: list[EvalSummary] = []
+    invalid: list[str] = []
+    for lang in LANGUAGES:
+        summary = summaries.get(lang)
+        if summary is None:
+            continue
+        lacking = [system for system in ("gt", "base", "ft") if system not in summary.systems]
+        if lacking:
+            invalid.append(f"{lang}:{'/'.join(lacking)}")
+        else:
+            valid.append(summary)
     improved = sum(
-        1
-        for summary in summaries.values()
-        if summary.systems["ft"].cer < summary.systems["base"].cer
+        1 for summary in valid if summary.systems["ft"].cer < summary.systems["base"].cer
     )
-    base_mean = sum(summary.systems["base"].cer for summary in summaries.values()) / len(summaries)
-    ft_mean = sum(summary.systems["ft"].cer for summary in summaries.values()) / len(summaries)
-    change = 0.0 if base_mean == 0.0 else (ft_mean - base_mean) / base_mean
-    passed = improved >= GATE_MIN_IMPROVED and change <= GATE_MAX_CHANGE + GATE_EPSILON
+    if valid:
+        base_mean = sum(summary.systems["base"].cer for summary in valid) / len(valid)
+        ft_mean = sum(summary.systems["ft"].cer for summary in valid) / len(valid)
+        change = 0.0 if base_mean == 0.0 else (ft_mean - base_mean) / base_mean
+    else:
+        change = 0.0
+    passed = (
+        not missing
+        and not invalid
+        and not unexpected
+        and improved >= GATE_MIN_IMPROVED
+        and change <= GATE_MAX_CHANGE + GATE_EPSILON
+    )
     return GateResult(
         improved=improved,
-        total=len(summaries),
+        total=len(LANGUAGES),
         mean_cer_rel_change=change,
         passed=passed,
+        missing=tuple(missing),
+        invalid=tuple(sorted(invalid)),
+        unexpected=tuple(unexpected),
     )
 
 

@@ -713,6 +713,9 @@ class ChatterboxSynth:
             cfg_weight=req.cfg_weight,
         )
         wav = generate.vocode_speech_tokens(self.s3gen, tokens, gen_ref)
+        # Upstream T3.inference caches a backend module as a child of t3; keep
+        # the whole inference tree in eval mode after adapter injection.
+        self.t3.eval()
         samples = self._watermark(np.asarray(wav, dtype=np.float32))
         return SynthResult(
             audio=Audio(samples=samples, sample_rate=SAMPLE_RATE),
@@ -740,6 +743,9 @@ class ChatterboxSynth:
             self.t3, text_tokens, self._fresh_cond(cond), seed=seed
         )
         wav = generate.vocode_speech_tokens(self.s3gen, tokens, gen_ref)
+        # Upstream T3.inference caches a backend module as a child of t3; keep
+        # the whole inference tree in eval mode after adapter injection.
+        self.t3.eval()
         samples = self._watermark(np.asarray(wav, dtype=np.float32))
         return SynthResult(
             audio=Audio(samples=samples, sample_rate=SAMPLE_RATE),

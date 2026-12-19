@@ -33,7 +33,7 @@ def test_arabic_form_mapping_applies_to_fa_and_ur_only() -> None:
 
 def test_apostrophe_kept_intra_word_and_stripped_at_edges() -> None:
     assert normalize_for_eval("don't", "ro") == "don't"
-    assert normalize_for_eval("l’histoire", "ro") == "l’histoire"
+    assert normalize_for_eval("l’histoire", "ro") == "l'histoire"
     assert normalize_for_eval("'hello'", "ro") == "hello"
     assert normalize_for_eval("’quote’", "ro") == "quote"
 

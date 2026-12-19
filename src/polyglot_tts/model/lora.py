@@ -20,7 +20,7 @@ from peft import (
     inject_adapter_in_model,
     set_peft_model_state_dict,
 )
-from peft.tuners.tuners_utils import BaseTunerLayer
+from peft.tuners.tuners_utils import BaseTunerLayer, delete_adapter
 from safetensors.torch import load_file, save_file
 
 from polyglot_tts.config import LoraSettings
@@ -127,18 +127,37 @@ def save_lora(backbone: PeftBackbone, adapter_name: str, directory: str | Path) 
 def load_lora(backbone: torch.nn.Module, adapter_name: str, directory: str | Path) -> Any:
     """Load a saved adapter state into an already-injected backbone."""
     state = load_file(str(Path(directory) / "adapter_model.safetensors"))
-    return set_peft_model_state_dict(backbone, state, adapter_name=adapter_name)
+    result = set_peft_model_state_dict(backbone, state, adapter_name=adapter_name)
+    unexpected = list(getattr(result, "unexpected_keys", []))
+    if unexpected:
+        raise ValueError(f"adapter state has unexpected keys: {unexpected}")
+    return result
+
+
+def remove_adapter(backbone: torch.nn.Module, adapter_name: str) -> None:
+    """Remove an injected LoRA adapter and its config registration."""
+    if adapter_name in getattr(backbone, "peft_config", {}):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            delete_adapter(backbone, adapter_name, prefix="lora_")
+        peft_config = getattr(backbone, "peft_config", None)
+        if isinstance(peft_config, dict):
+            peft_config.pop(adapter_name, None)
 
 
 def inject_saved_adapter(
     backbone: torch.nn.Module, adapter_name: str, directory: str | Path
 ) -> Any:
     """Inject a named adapter from its saved `lora/` directory and load it."""
-    config = LoraConfig.from_pretrained(str(directory))
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore", UserWarning)
-        inject_adapter_in_model(config, backbone, adapter_name=adapter_name)
-    return load_lora(backbone, adapter_name, directory)
+    try:
+        config = LoraConfig.from_pretrained(str(directory))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            inject_adapter_in_model(config, backbone, adapter_name=adapter_name)
+        return load_lora(backbone, adapter_name, directory)
+    except BaseException:
+        remove_adapter(backbone, adapter_name)
+        raise
 
 
 def save_adapter(

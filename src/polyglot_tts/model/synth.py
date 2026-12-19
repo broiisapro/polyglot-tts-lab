@@ -20,6 +20,7 @@ producer at the next token boundary.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import time
 from collections import OrderedDict
@@ -455,15 +456,15 @@ class ChatterboxSynth:
             )
         return voice
 
-    def _ensure_adapter(self, language: str) -> None:
+    def _ensure_adapter(self, language: str) -> bool:
         if language in self._injected:
-            return
+            return False
         if self._extended is None:
             raise UnsupportedLanguageError(f"no fine-tuned adapter for {language}")
         if language in getattr(self.t3.tfmr, "peft_config", {}):
             self._injected.append(language)
             self._lora_controller = None
-            return
+            return False
         if self._adapter_dir is None:
             raise UnsupportedLanguageError(f"no fine-tuned adapter for {language}")
         adapter_root = self._adapter_dir / language
@@ -491,27 +492,74 @@ class ChatterboxSynth:
         lora.inject_saved_adapter(self.t3.tfmr, language, lora_dir)
         self._injected.append(language)
         self._lora_controller = None
+        return True
 
     def _controller(self) -> lora.LoraController:
         if self._lora_controller is None:
             self._lora_controller = lora.LoraController(self.t3.tfmr, list(self._injected))
         return self._lora_controller
 
+    def _rollback_activation(
+        self, language: str, previous: str | None, newly_injected: bool, rows_attempted: bool
+    ) -> None:
+        if self._injected:
+            with contextlib.suppress(Exception):
+                self._controller().deactivate()
+        if newly_injected:
+            if language in self._injected:
+                self._injected.remove(language)
+            with contextlib.suppress(Exception):
+                lora.remove_adapter(self.t3.tfmr, language)
+            self._adapter_rows.pop(language, None)
+        self._lora_controller = None
+        if rows_attempted and self.row_table is not None:
+            previous_rows = self._adapter_rows.get(previous) if previous is not None else None
+            with contextlib.suppress(Exception):
+                if previous_rows is not None:
+                    self.row_table.activate_rows(previous_rows)
+                else:
+                    self.row_table.restore_pristine()
+        if previous is not None:
+            with contextlib.suppress(Exception):
+                self._controller().activate(previous)
+        self._active_language = previous
+
     def _activate_language(self, language: str) -> None:
         if self._active_language == language:
             return
-        self._ensure_adapter(language)
-        # Newly injected PEFT LoRA layers start in training mode, which would
-        # apply adapter dropout during fine-tuned inference.
-        self.t3.eval()
-        self._controller().activate(language)
+        previous = self._active_language
+        if language not in self._injected and language not in getattr(
+            self.t3.tfmr, "peft_config", {}
+        ):
+            if self._extended is None or self._adapter_dir is None:
+                raise UnsupportedLanguageError(f"no fine-tuned adapter for {language}")
+            lora_dir = self._adapter_dir / language / lora.ADAPTER_SUBDIR
+            if not (lora_dir / "adapter_config.json").is_file():
+                raise UnsupportedLanguageError(f"no fine-tuned adapter for {language}")
+        adapter_rows = None
         if self._adapter_dir is not None and self.row_table is not None:
             adapter_rows = self._adapter_rows.get(language)
             if adapter_rows is None:
                 adapter_rows = lora.load_adapter_rows(self._adapter_dir / language)
+        newly_injected = False
+        try:
+            newly_injected = self._ensure_adapter(language)
+            # Newly injected PEFT LoRA layers start in training mode, which
+            # would apply adapter dropout during fine-tuned inference.
+            self.t3.eval()
+            self._controller().activate(language)
+            if adapter_rows is not None and self.row_table is not None:
+                self.row_table.activate_rows(adapter_rows)
                 self._adapter_rows[language] = adapter_rows
-            self.row_table.activate_rows(adapter_rows)
-        self._active_language = language
+            self._active_language = language
+        except BaseException:
+            self._rollback_activation(
+                language,
+                previous,
+                newly_injected,
+                rows_attempted=adapter_rows is not None and self.row_table is not None,
+            )
+            raise
 
     def _deactivate(self) -> None:
         if self._active_language is None:

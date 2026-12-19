@@ -89,3 +89,48 @@ def test_device_vocoder_noise_is_seeded_per_request_and_restores_device_rng(
         )[0],
     )
     assert torch.equal(device_mod.get_rng_state(), caller_device_state)
+
+
+class NoisyCpuS3Gen:
+    """CPU vocoder whose noise comes from the global CPU generator."""
+
+    device = "cpu"
+
+    def inference(
+        self, speech_tokens: torch.Tensor, ref_dict: Any = None
+    ) -> tuple[torch.Tensor, None]:
+        del ref_dict
+        count = int(speech_tokens.numel()) * SAMPLES_PER_TOKEN
+        base = speech_tokens.float().mean() * 0.01
+        noise = torch.rand(count, dtype=torch.float32)
+        wav = base + noise * 0.001
+        return wav.unsqueeze(0), None
+
+
+def test_cpu_vocoder_noise_is_seeded_per_request_and_restores_cpu_rng(
+    tmp_path: Path,
+) -> None:
+    synth, _, _ = make_synth(tmp_path)
+    synth.s3gen = NoisyCpuS3Gen()
+    req_a = SynthRequest(text="alpha text", language="pa", system="base", seed=101)
+    req_b = SynthRequest(text="beta text", language="pa", system="base", seed=202)
+
+    torch.manual_seed(999)
+    solo_a = np.concatenate(list(synth.stream(req_a, first_chunk_tokens=5, chunk_tokens=5)))
+    torch.manual_seed(777)
+    batch_ab = _batch_audio(synth, [req_a, req_b])[0]
+
+    np.testing.assert_array_equal(batch_ab, solo_a)
+    torch.manual_seed(4242)
+    caller_state = torch.get_rng_state().clone()
+    assert not np.array_equal(
+        solo_a,
+        _batch_audio(
+            synth,
+            [
+                SynthRequest(text="alpha text", language="pa", system="base", seed=555),
+                req_b,
+            ],
+        )[0],
+    )
+    assert torch.equal(torch.get_rng_state(), caller_state)

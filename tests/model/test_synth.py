@@ -91,6 +91,9 @@ def save_pa_adapter(tmp_path: Path, plan: tokenizer_ext.ExtensionPlan, assets: P
     table.capture_pristine()
     controller = lora.inject_lora(t3, LoraSettings(r=4, alpha=8, dropout=0.0), ["pa"])
     controller.activate("pa")
+    with torch.no_grad():
+        for parameter in controller.adapter_parameters():
+            parameter.add_(0.05)
     pa_ids = [entry.id for entry in plan.new_tokens if "pa" in entry.languages]
     lora.save_adapter(
         tmp_path / "adapters" / "pa",
@@ -345,3 +348,19 @@ def test_base_only_mode_rejects_ft_for_every_language(tmp_path: Path) -> None:
     with pytest.raises(UnsupportedLanguageError) as stream_excinfo:
         synth.stream(SynthRequest(text="hello", language="pa", system="ft"))
     assert str(stream_excinfo.value) == "no fine-tuned adapter for pa"
+
+
+def test_ft_synthesis_uses_nonzero_lora_weights(tmp_path: Path) -> None:
+    synth, _, _ = make_synth(tmp_path)
+    req = SynthRequest(text="ਸਤ ਸ੍ਰੀ", language="pa", system="ft", seed=42)
+
+    def decoded() -> list[int]:
+        text_tokens, cond_emb, gen_ref = synth._prepare_stream(req)
+        del gen_ref
+        return [int(token) for token in synth._decode_tokens(text_tokens, cond_emb, req)]
+
+    original = decoded()
+    with torch.no_grad():
+        for parameter in synth._controller().adapter_parameters():
+            parameter.zero_()
+    assert decoded() != original

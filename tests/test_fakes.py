@@ -1,7 +1,5 @@
 """Tests for the deterministic fake synthesizer."""
 
-import time
-
 import numpy as np
 import pytest
 
@@ -116,12 +114,16 @@ def test_recording_is_off_by_default() -> None:
     assert synthesizer.requests == []
 
 
-def test_token_delay_slows_streaming() -> None:
-    delay_s = 0.001
-    synthesizer = FakeSynthesizer(token_delay_s=delay_s)
-    request = SynthRequest(text="c" * 20, language="ro")
-    started = time.perf_counter()
-    chunks = list(synthesizer.stream(request))
-    elapsed = time.perf_counter() - started
-    assert len(chunks) == 1
-    assert elapsed >= 20 * delay_s * 0.9
+def test_token_delay_applies_to_each_chunk(monkeypatch: pytest.MonkeyPatch) -> None:
+    synthesizer = FakeSynthesizer(token_delay_s=0.002)
+    calls: list[int] = []
+
+    def fake_sleep(n_tokens: int) -> None:
+        calls.append(n_tokens)
+
+    monkeypatch.setattr(synthesizer, "_sleep_for_tokens", fake_sleep)
+    request = SynthRequest(text="c" * 120, language="ro")
+    chunks = list(synthesizer.stream(request, first_chunk_tokens=25, chunk_tokens=50))
+    sizes = [len(chunk) // SAMPLES_PER_TOKEN for chunk in chunks]
+    assert sizes == [25, 50, 45]
+    assert calls == [25, 50, 45]

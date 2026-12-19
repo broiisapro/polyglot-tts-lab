@@ -33,6 +33,7 @@ from polyglot_tts.model.loader import available_devices, missing_model_files
 
 RunCommand = Callable[[Sequence[str]], str | None]
 DiskUsage = Callable[[Path], Any]
+DeviceProbe = Callable[[str], bool]
 
 CHIP_COMMAND: tuple[str, ...] = ("sysctl", "-n", "machdep.cpu.brand_string")
 GPU_COMMAND: tuple[str, ...] = ("system_profiler", "SPDisplaysDataType")
@@ -57,6 +58,7 @@ class DoctorReport:
     hf_cache: str
     cached: dict[str, bool]
     ok: bool
+    device_ok: bool = True
 
 
 def run_text(command: Sequence[str]) -> str | None:
@@ -127,6 +129,17 @@ def utmos_cached(hub_dir: Path | None = None) -> bool:
     return repo_dir.is_dir() or checkpoint.is_file()
 
 
+def probe_device(device: str) -> bool:
+    """Run a small tensor op on ``device`` and report whether it succeeds."""
+    try:
+        with torch.no_grad():
+            tensor = torch.ones((4, 4), dtype=torch.float32, device=device)
+            product = tensor @ tensor
+            return bool(torch.isfinite(product).all().item()) and float(product[0, 0].item()) == 4.0
+    except Exception:  # noqa: BLE001 - any device failure means doctor fails
+        return False
+
+
 def build_report(
     model_config: ModelConfig,
     *,
@@ -135,10 +148,13 @@ def build_report(
     cache_dir: str | Path | None = None,
     hub_dir: Path | None = None,
     devices: list[str] | None = None,
+    probe: DeviceProbe = probe_device,
 ) -> DoctorReport:
     """Collect the doctor facts; all machine-dependent probes are injectable."""
     available = available_devices() if devices is None else devices
-    selected = available[0] if available else "cpu"
+    allowed = [device for device in model_config.devices if device in available]
+    selected = allowed[0] if allowed else "cpu"
+    device_ok = bool(allowed) and probe(selected)
     cached = {
         "model_files": not missing_model_files(model_config, cache_dir=cache_dir),
         "whisper": _hf_files_cached(
@@ -157,7 +173,8 @@ def build_report(
         free_disk_gb=free_disk_gb(usage),
         hf_cache=hf_cache_dir(),
         cached=cached,
-        ok=bool(available),
+        ok=device_ok,
+        device_ok=device_ok,
     )
 
 
@@ -174,5 +191,5 @@ def render_report(report: DoctorReport) -> str:
     ]
     for name, present in report.cached.items():
         lines.append(f"cached_{name}: {'yes' if present else 'no'}")
-    lines.append("DOCTOR OK")
+    lines.append("DOCTOR OK" if report.ok and report.device_ok else "DOCTOR FAIL")
     return "\n".join(lines)

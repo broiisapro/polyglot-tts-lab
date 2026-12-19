@@ -93,10 +93,13 @@ def test_save_lora_moves_tensors_to_cpu_contiguous_detached(
     def fake_save_file(tensors: dict[str, torch.Tensor], path: str) -> None:
         captured["tensors"] = tensors
         captured["path"] = path
+        Path(path).write_bytes(b"adapter")
 
     class FakeConfig:
         def save_pretrained(self, path: str) -> None:
             captured["config_path"] = path
+            Path(path).mkdir(parents=True, exist_ok=True)
+            (Path(path) / "adapter_config.json").write_text("{}", encoding="utf-8")
 
     backbone = cast(Any, SimpleNamespace(peft_config={"pa": FakeConfig()}))
     monkeypatch.setattr(lora, "get_peft_model_state_dict", lambda b, adapter_name: state)
@@ -110,8 +113,10 @@ def test_save_lora_moves_tensors_to_cpu_contiguous_detached(
     assert saved.is_contiguous()
     assert not saved.requires_grad
     assert torch.equal(saved, source.detach())
-    assert captured["path"] == str(target / "adapter_model.safetensors")
-    assert captured["config_path"] == str(target)
+    assert captured["path"] == str(target / "adapter_model.safetensors.tmp")
+    assert captured["config_path"] == str(target / "adapter_config.tmp")
+    assert (target / "adapter_model.safetensors").read_bytes() == b"adapter"
+    assert (target / "adapter_config.json").read_text(encoding="utf-8") == "{}"
 
 
 def test_save_text_rows_moves_tensors_to_cpu_contiguous_detached(
@@ -130,6 +135,7 @@ def test_save_text_rows_moves_tensors_to_cpu_contiguous_detached(
     def fake_save_file(tensors: dict[str, torch.Tensor], path: str) -> None:
         captured["tensors"] = tensors
         captured["path"] = path
+        Path(path).write_bytes(b"rows")
 
     monkeypatch.setattr(rows, "save_file", fake_save_file)
     target = tmp_path / "text_rows.safetensors"
@@ -144,7 +150,8 @@ def test_save_text_rows_moves_tensors_to_cpu_contiguous_detached(
         assert tensor.is_contiguous()
         assert not tensor.requires_grad
         assert torch.equal(tensor, original.detach())
-    assert captured["path"] == str(target)
+    assert captured["path"] == str(target) + ".tmp"
+    assert target.read_bytes() == b"rows"
 
 
 def test_save_lora_writes_real_tensors_and_loads_again(tmp_path: Path) -> None:

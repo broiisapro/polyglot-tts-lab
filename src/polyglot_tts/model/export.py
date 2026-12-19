@@ -566,7 +566,7 @@ def check_vocoder(
             raise FileNotFoundError(f"exported model is missing: {model_path}")
         feed = _feed_arrays(specs, inputs)
         if target == "coreml":
-            model = ct.models.MLModel(str(model_path), compute_units=ct.ComputeUnit.CPU_ONLY)
+            model = ct.models.MLModel(str(model_path), compute_units=ct.ComputeUnit.ALL)
             prediction = model.predict(feed)
             output = np.asarray(prediction["waveform"], dtype=np.float32)
             del model, prediction
@@ -587,6 +587,20 @@ def check_vocoder(
                 provider=provider,
             )
         )
+    by_key = {
+        (str(entry.get("precision")), int(entry["token_length"])): entry
+        for entry in manifest.get("models", [])
+        if isinstance(entry, dict) and "token_length" in entry
+    }
+    for result in results:
+        manifest_entry = by_key.get((result.precision, result.token_length))
+        if manifest_entry is not None:
+            manifest_entry["passed"] = bool(result.passed)
+            manifest_entry["spectral_distance_db"] = float(result.spectral_distance_db)
+            manifest_entry["provider"] = result.provider
+    manifest_path(out_dir, target).write_text(
+        json.dumps(manifest, indent=2) + "\n", encoding="utf-8"
+    )
     return results
 
 

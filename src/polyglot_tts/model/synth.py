@@ -62,6 +62,7 @@ WATERMARK_SAMPLE_RATE = 24000
 WATERMARK_MIN_SECONDS = 0.25
 WATERMARK_MIN_SAMPLES = int(SAMPLE_RATE * WATERMARK_MIN_SECONDS)
 TOKEN_CACHE_SIZE = 256
+MAX_PROMPT_SECONDS = 10
 
 logger = logging.getLogger(__name__)
 
@@ -583,9 +584,12 @@ class ChatterboxSynth:
         from chatterbox.models.t3.modules.cond_enc import T3Cond
 
         audio = load_audio(resolved.audio, target_sr=SAMPLE_RATE)
-        ref_16k = resample(audio, 16000).samples
+        samples = np.ascontiguousarray(
+            audio.samples[: SAMPLE_RATE * MAX_PROMPT_SECONDS], dtype=np.float32
+        )
+        ref_16k = resample(Audio(samples=samples, sample_rate=SAMPLE_RATE), 16000).samples
         gen_ref = self.s3gen.embed_ref(
-            torch.from_numpy(np.ascontiguousarray(audio.samples, dtype=np.float32)),
+            torch.from_numpy(samples),
             SAMPLE_RATE,
             device=self.device,
         )
@@ -881,8 +885,9 @@ class ChatterboxSynth:
             )
             past = output.past_key_values
             cfg = torch.as_tensor(req.cfg_weight, device=device, dtype=output.logits.dtype)
-            last_sampled = int(t3.hp.start_speech_token)
-            for _ in range(generate.MAX_NEW_TOKENS):
+        last_sampled = int(t3.hp.start_speech_token)
+        for _ in range(generate.MAX_NEW_TOKENS):
+            with torch.inference_mode():
                 logits_step = output.logits[:, -1, :]
                 cond_logits = logits_step[0:1, :]
                 uncond_logits = logits_step[1:2, :]
@@ -902,10 +907,12 @@ class ChatterboxSynth:
                 generated_ids = torch.cat([generated_ids, next_token], dim=1)
                 token_scalar = next_token.view(-1)[0]
                 token_id = int(token_scalar)
-                if token_id == t3.hp.stop_speech_token:
-                    return
-                yield torch.tensor(token_id, dtype=token_scalar.dtype)
-                last_sampled = token_id
+                token_dtype = token_scalar.dtype
+            if token_id == t3.hp.stop_speech_token:
+                return
+            yield torch.tensor(token_id, dtype=token_dtype)
+            last_sampled = token_id
+            with torch.inference_mode():
                 next_embed = t3.speech_emb(next_token) + t3.speech_pos_emb.get_fixed_embedding(
                     generated_ids.size(1) - 1
                 )

@@ -9,6 +9,8 @@ follows the PRD format: `lora/`, `text_rows.safetensors` and `meta.json`.
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import warnings
 from pathlib import Path
 from typing import Any, Protocol
@@ -112,16 +114,34 @@ def inject_lora(
 
 
 def save_lora(backbone: PeftBackbone, adapter_name: str, directory: str | Path) -> None:
-    """Write peft `adapter_config.json` and `adapter_model.safetensors`."""
+    """Write peft `adapter_config.json` and `adapter_model.safetensors` atomically."""
     target = Path(directory)
     target.mkdir(parents=True, exist_ok=True)
     state = get_peft_model_state_dict(backbone, adapter_name=adapter_name)
-    save_file(
-        {key: value.detach().cpu().contiguous() for key, value in state.items()},
-        str(target / "adapter_model.safetensors"),
-    )
+    model_path = target / "adapter_model.safetensors"
+    tmp_model = target / "adapter_model.safetensors.tmp"
+    try:
+        save_file(
+            {key: value.detach().cpu().contiguous() for key, value in state.items()},
+            str(tmp_model),
+        )
+        os.replace(tmp_model, model_path)
+    except BaseException:
+        tmp_model.unlink(missing_ok=True)
+        raise
     config = backbone.peft_config[adapter_name]
-    config.save_pretrained(str(target))
+    tmp_config = target / "adapter_config.tmp"
+    if tmp_config.exists():
+        shutil.rmtree(tmp_config, ignore_errors=True)
+    tmp_config.mkdir(parents=True)
+    try:
+        config.save_pretrained(str(tmp_config))
+        config_file = tmp_config / "adapter_config.json"
+        if not config_file.is_file():
+            raise FileNotFoundError(f"adapter config was not written under {tmp_config}")
+        os.replace(config_file, target / "adapter_config.json")
+    finally:
+        shutil.rmtree(tmp_config, ignore_errors=True)
 
 
 def load_lora(backbone: torch.nn.Module, adapter_name: str, directory: str | Path) -> Any:
@@ -174,10 +194,17 @@ def save_adapter(
     save_lora(backbone, adapter_name, directory / ADAPTER_SUBDIR)
     save_text_rows(directory / TEXT_ROWS_FILE, rows)
     payload = {"lang": lang, **meta}
-    (directory / META_FILE).write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
-        encoding="utf-8",
-    )
+    meta_path = directory / META_FILE
+    tmp_meta = directory / f"{META_FILE}.tmp"
+    try:
+        tmp_meta.write_text(
+            json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        os.replace(tmp_meta, meta_path)
+    except BaseException:
+        tmp_meta.unlink(missing_ok=True)
+        raise
     return directory
 
 

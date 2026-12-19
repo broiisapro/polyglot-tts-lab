@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 import math
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -60,10 +61,11 @@ def build_job_payload(
     eval_items = eval_items_dir / f"{lang}.jsonl"
     eval_audio = eval_items_dir / lang
 
-    budget_dir = data_root / "processed" / lang / f"h{format_hours(hours)}"
+    budget_label = f"h{format_hours(hours)}"
+    budget_dir = data_root / "processed" / lang / budget_label
     train_manifest = str(budget_dir / "train.jsonl")
     val_manifest = str(budget_dir / "val.jsonl")
-    cache_dir = str(data_root / "cache" / lang)
+    cache_dir = str(data_root / "cache" / lang / budget_label)
     runs_dir = str(artifacts_root / "runs")
     adapters_root = artifacts_root / "adapters"
     adapter_dir = str(adapters_root / lang)
@@ -135,6 +137,7 @@ def build_job_payload(
     upload = [
         train_manifest,
         val_manifest,
+        *_manifest_audio_paths([train_manifest, val_manifest]),
         cache_dir,
         str(tokenizer_dir),
         str(scale_config),
@@ -169,6 +172,25 @@ def build_job_payload(
         "upload": upload,
         "download": download,
     }
+
+
+def _manifest_audio_paths(manifests: Sequence[str | Path]) -> list[str]:
+    """Every non-empty `audio_path` referenced by the budget manifests, unique."""
+    paths: list[str] = []
+    seen: set[str] = set()
+    for manifest in manifests:
+        path = Path(manifest)
+        if not path.is_file():
+            continue
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            audio = row.get("audio_path") if isinstance(row, dict) else None
+            if isinstance(audio, str) and audio.strip() and audio not in seen:
+                seen.add(audio)
+                paths.append(audio)
+    return paths
 
 
 def validate_job_uploads(job: dict[str, Any]) -> None:

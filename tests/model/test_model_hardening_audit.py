@@ -182,7 +182,7 @@ def test_doctor_uses_config_device_policy_and_requires_tensor_op(
         del args, kwargs
         raise RuntimeError("device op failed")
 
-    monkeypatch.setattr(doctor.torch, "ones", broken_ones)
+    monkeypatch.setattr(torch, "ones", broken_ones)
     failed = doctor.build_report(
         config,
         run=lambda command: None,

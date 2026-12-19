@@ -95,6 +95,7 @@ def test_build_report_collects_every_fact(monkeypatch: pytest.MonkeyPatch) -> No
         run=fake_run,
         usage=fake_usage,
         devices=["mps", "cpu"],
+        probe=lambda device: True,
     )
     assert report.chip == "Apple M5"
     assert report.gpu_cores == 10
@@ -114,7 +115,13 @@ def test_build_report_marks_missing_model_files(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr(doctor, "_hf_files_cached", lambda repo, files, revision: False)
     monkeypatch.setattr(doctor, "utmos_cached", lambda torch_home=None: False)
 
-    report = doctor.build_report(make_config(), run=fake_run, usage=fake_usage, devices=["cpu"])
+    report = doctor.build_report(
+        make_config(),
+        run=fake_run,
+        usage=fake_usage,
+        devices=["cpu"],
+        probe=lambda device: True,
+    )
     assert report.cached["model_files"] is False
     assert report.device == "cpu"
 
@@ -123,7 +130,13 @@ def test_render_report_ends_with_doctor_ok(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(doctor, "missing_model_files", lambda config, cache_dir=None: [])
     monkeypatch.setattr(doctor, "_hf_files_cached", lambda repo, files, revision: False)
     monkeypatch.setattr(doctor, "utmos_cached", lambda torch_home=None: False)
-    report = doctor.build_report(make_config(), run=fake_run, usage=fake_usage, devices=["mps"])
+    report = doctor.build_report(
+        make_config(),
+        run=fake_run,
+        usage=fake_usage,
+        devices=["mps"],
+        probe=lambda device: True,
+    )
 
     text = doctor.render_report(report)
     lines = text.splitlines()
@@ -172,4 +185,5 @@ def test_cli_doctor_exits_one_when_no_device(monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(doctor, "build_report", lambda config: report)
     result = runner.invoke(app, ["doctor"])
     assert result.exit_code == 1
-    assert "DOCTOR OK" in result.output
+    assert "DOCTOR FAIL" in result.output
+    assert "DOCTOR OK" not in result.output

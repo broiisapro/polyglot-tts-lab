@@ -8,6 +8,7 @@ initialised to the mean of the original rows and then warm-started.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol, cast
@@ -33,15 +34,22 @@ class TextRows:
 
 
 def save_text_rows(path: str | Path, rows: TextRows) -> None:
-    """Write the PRD `text_rows.safetensors` format."""
-    save_file(
-        {
-            "emb_ids": rows.emb_ids.detach().cpu().to(torch.int64).contiguous(),
-            "emb_rows": rows.emb_rows.detach().cpu().contiguous(),
-            "head_rows": rows.head_rows.detach().cpu().contiguous(),
-        },
-        str(path),
-    )
+    """Write the PRD `text_rows.safetensors` format atomically."""
+    target = Path(path)
+    tmp = target.with_name(target.name + ".tmp")
+    try:
+        save_file(
+            {
+                "emb_ids": rows.emb_ids.detach().cpu().to(torch.int64).contiguous(),
+                "emb_rows": rows.emb_rows.detach().cpu().contiguous(),
+                "head_rows": rows.head_rows.detach().cpu().contiguous(),
+            },
+            str(tmp),
+        )
+        os.replace(tmp, target)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def load_text_rows(path: str | Path) -> TextRows:

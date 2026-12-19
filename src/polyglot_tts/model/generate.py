@@ -50,37 +50,38 @@ def generate_speech_tokens(
     """Sample speech tokens for one request and drop the start/stop tokens."""
     from chatterbox.models.s3tokenizer import drop_invalid_tokens
 
-    torch.manual_seed(seed)
-    kwargs: dict[str, Any] = {
-        "temperature": temperature,
-        "cfg_weight": cfg_weight,
-        "max_new_tokens": MAX_NEW_TOKENS if max_new_tokens is None else max_new_tokens,
-    }
-    if greedy:
-        kwargs.update(
-            {
-                "temperature": GREEDY_TEMPERATURE,
-                "min_p": 0.0,
-                "top_p": 1.0,
-                "repetition_penalty": 1.0,
-            }
-        )
-    with attention.restore_attention_state(t3.tfmr):
-        try:
-            with torch.inference_mode():
-                predicted = t3.inference(
-                    t3_cond=cond,
-                    text_tokens=text_tokens.to(t3.device),
-                    **kwargs,
-                )
-        finally:
-            # Upstream caches `patched_model` and its analyzer behind
-            # `t3.compiled`; its alignment state accumulates across calls and
-            # the hooks are gone after this request, so build it fresh next time.
-            t3.compiled = False
-    tokens = predicted[0].detach().cpu()
-    result: torch.Tensor = drop_invalid_tokens(tokens)
-    return result
+    with torch.random.fork_rng():
+        torch.manual_seed(seed)
+        kwargs: dict[str, Any] = {
+            "temperature": temperature,
+            "cfg_weight": cfg_weight,
+            "max_new_tokens": MAX_NEW_TOKENS if max_new_tokens is None else max_new_tokens,
+        }
+        if greedy:
+            kwargs.update(
+                {
+                    "temperature": GREEDY_TEMPERATURE,
+                    "min_p": 0.0,
+                    "top_p": 1.0,
+                    "repetition_penalty": 1.0,
+                }
+            )
+        with attention.restore_attention_state(t3.tfmr):
+            try:
+                with torch.inference_mode():
+                    predicted = t3.inference(
+                        t3_cond=cond,
+                        text_tokens=text_tokens.to(t3.device),
+                        **kwargs,
+                    )
+            finally:
+                # Upstream caches `patched_model` and its analyzer behind
+                # `t3.compiled`; its alignment state accumulates across calls and
+                # the hooks are gone after this request, so build it fresh next time.
+                t3.compiled = False
+        tokens = predicted[0].detach().cpu()
+        result: torch.Tensor = drop_invalid_tokens(tokens)
+        return result
 
 
 def vocode_speech_tokens(s3gen: Any, tokens: torch.Tensor, ref_dict: dict[str, Any]) -> Any:

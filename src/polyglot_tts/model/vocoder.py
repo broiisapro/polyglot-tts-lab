@@ -420,7 +420,7 @@ class ExportedVocoderBackend:
         self.metadata: dict[str, Any] = metadata if isinstance(metadata, dict) else {}
         self.entries: dict[tuple[str, int], dict[str, Any]] = {}
         for entry in manifest.get("models", []):
-            if isinstance(entry, dict):
+            if isinstance(entry, dict) and entry.get("passed") is not False:
                 self.entries[(str(entry["precision"]), int(entry["token_length"]))] = entry
         self._models: dict[tuple[str, int, str], Any] = {}
 
@@ -641,9 +641,15 @@ def attach_exported_vocoder(
             exc,
         )
         return "torch"
-    entries = [entry for entry in manifest.get("models", []) if isinstance(entry, dict)]
+    entries = [
+        entry
+        for entry in manifest.get("models", [])
+        if isinstance(entry, dict) and entry.get("passed") is not False
+    ]
     if not entries:
-        logger.warning("exported %s vocoder manifest has no models; falling back to torch", target)
+        logger.warning(
+            "exported %s vocoder manifest has no passing models; falling back to torch", target
+        )
         return "torch"
     if existing is None:
         logger.warning("synthesizer has no torch vocoder to wrap; falling back to torch")

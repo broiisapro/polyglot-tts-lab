@@ -322,9 +322,15 @@ def _score_pass(
     utmos: list[float] = []
     pass_root = ft_audio_root if system == "ft" and ft_audio_root is not None else audio_root
     for item in items:
+        reference = normalize_for_eval(item.text, lang)
+        if item.text_norm != reference:
+            raise ValueError(
+                f"{item.utt_id}: stored text_norm differs from normalize_for_eval(text, {lang!r})"
+            )
         audio = to_16k(_system_audio(item, system, pass_root, seed_index))
         duration_s = audio.duration_s
         empty = len(audio.samples) == 0
+        errors: list[str] = []
         if empty:
             hypothesis = ""
         else:
@@ -333,15 +339,17 @@ def _score_pass(
                 if seed_index == 0
                 else f"{system}/{item.utt_id}.seed{seed_index}"
             )
-            hypothesis = scorers.asr.transcribe(audio, whisper_code, key=asr_key)
-        reference = item.text_norm
+            try:
+                hypothesis = scorers.asr.transcribe(audio, whisper_code, key=asr_key)
+            except Exception as error:  # noqa: BLE001 - one bad clip must not abort a language
+                errors.append(f"asr: {type(error).__name__}: {error}")
+                hypothesis = ""
         normalised = normalize_for_eval(hypothesis, lang)
         references.append(reference)
         hypotheses.append(normalised)
         row_sim_wavlm: float | None = None
         row_sim_ecapa: float | None = None
         row_utmos: float | None = None
-        errors: list[str] = []
         if system != "gt" and not empty:
             if scorers.sim_wavlm is not None and anchor_16k is not None:
                 wavlm = scorers.sim_wavlm

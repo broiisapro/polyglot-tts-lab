@@ -281,3 +281,23 @@ example 4 utterances with 2 seeds give `n_utts=4`, `n_rows=8`). The written
 rows, including every system and seed) side by side; older result files without
 `n_rows` still validate. `gt` is the same real recording for every seed and is
 scored once, so it carries no `*_seed_*` fields.
+
+When seed fields are present, the report cells show the mean ± standard
+deviation across seeds and the CER change column, per-language average, README
+block and quality gate all use that same per-seed mean (falling back to the
+pooled CER for single-seed summaries), so no derived number mixes both.
+
+### Scoring failures, stale references and report details
+
+An ASR exception is caught per utterance like a scorer failure: the row keeps an
+empty hypothesis, stores `asr: <ExceptionType>: <message>` in `scorer_error`,
+counts toward the failed-utterance threshold and scoring continues. At scoring
+time each item's stored `text_norm` is checked against
+`normalize_for_eval(item.text, lang)` and a mismatch raises an error naming the
+utterance rather than scoring against stale normalisation.
+
+When per-utterance `.utts.jsonl` rows exist, `results/REPORT.md` includes a
+short-output count table per language and system (`gt`, `base`, `ft`). Report
+rendering resolves `configs/eval.yaml` next to the results directory (the
+results directory's parent) rather than from the current working directory, so
+`--check` is independent of where it is invoked.

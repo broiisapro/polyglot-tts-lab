@@ -242,6 +242,17 @@ def _cer_cell(metrics: SystemMetrics) -> str:
     return _fmt(metrics.cer)
 
 
+def _primary_cer(metrics: SystemMetrics) -> float:
+    """The single CER used in cells, change columns, averages and the gate.
+
+    Multi-seed summaries report the mean across seeds so every derived number
+    agrees with the displayed cell; single-seed summaries use the pooled CER.
+    """
+    if metrics.cer_seed_mean is not None:
+        return metrics.cer_seed_mean
+    return metrics.cer
+
+
 def _pair(base_value: float | None, ft_value: float | None, digits: int = 3) -> str:
     if base_value is None and ft_value is None:
         return "n/a"
@@ -274,9 +285,12 @@ def _eval_table(summaries: dict[str, EvalSummary]) -> list[str]:
         gt = summary.systems["gt"]
         base = summary.systems["base"]
         ft = summary.systems["ft"]
-        change = _cer_change(base.cer, ft.cer)
+        base_cer = _primary_cer(base)
+        ft_cer = _primary_cer(ft)
+        gt_cer = _primary_cer(gt)
+        change = _cer_change(base_cer, ft_cer)
         flags: list[str] = []
-        if ft.cer < gt.cer:
+        if ft_cer < gt_cer:
             flags.append(SUSPICIOUS)
         if base.sim_wavlm is not None:
             base_wavlm.append(base.sim_wavlm)
@@ -290,9 +304,9 @@ def _eval_table(summaries: dict[str, EvalSummary]) -> list[str]:
             base_utmos.append(base.utmos)
         if ft.utmos is not None:
             ft_utmos.append(ft.utmos)
-        gt_values.append(gt.cer)
-        base_values.append(base.cer)
-        ft_values.append(ft.cer)
+        gt_values.append(gt_cer)
+        base_values.append(base_cer)
+        ft_values.append(ft_cer)
         lines.append(
             "| {lang} | {source} | {gt} | {base} | {ft} | {change} | {wavlm} | "
             "{ecapa} | {utmos} | {flags} |".format(
@@ -343,12 +357,12 @@ def _full_set_table(
         subset_ft = subset.systems.get("ft") if subset is not None else None
         full_ft = full.systems.get("ft")
         subset_n = str(subset.n_utts) if subset is not None else "n/a"
-        subset_cell = _fmt(subset_ft.cer) if subset_ft is not None else "n/a"
+        subset_cell = _fmt(_primary_cer(subset_ft)) if subset_ft is not None else "n/a"
         if full_ft is not None:
             low, high = full_ft.cer_ci95
-            full_cell = f"{_fmt(full_ft.cer)} ({_fmt(low)}\u2013{_fmt(high)})"
+            full_cell = f"{_fmt(_primary_cer(full_ft))} ({_fmt(low)}\u2013{_fmt(high)})"
             if subset_ft is not None:
-                within = "yes" if low <= subset_ft.cer <= high else "no"
+                within = "yes" if low <= _primary_cer(subset_ft) <= high else "no"
             else:
                 within = "n/a"
         else:
@@ -484,11 +498,13 @@ def _readme_table(summaries: dict[str, EvalSummary]) -> list[str]:
         gt = summary.systems["gt"]
         base = summary.systems["base"]
         ft = summary.systems["ft"]
-        change = _cer_change(base.cer, ft.cer)
+        base_cer = _primary_cer(base)
+        ft_cer = _primary_cer(ft)
+        change = _cer_change(base_cer, ft_cer)
         low, high = ft.cer_ci95
-        gt_values.append(gt.cer)
-        base_values.append(base.cer)
-        ft_values.append(ft.cer)
+        gt_values.append(_primary_cer(gt))
+        base_values.append(base_cer)
+        ft_values.append(ft_cer)
         if base.sim_wavlm is not None:
             base_wavlm.append(base.sim_wavlm)
         if ft.sim_wavlm is not None:
@@ -605,7 +621,7 @@ def _scaling_section(
             points.append(
                 (
                     main_hours,
-                    main.systems["ft"].cer,
+                    _primary_cer(main.systems["ft"]),
                     main.adapter.steps,
                     "local",
                     "n/a",
@@ -656,6 +672,53 @@ def _scaling_section(
     ]
 
 
+def _load_results_eval_config(results_dir: Path) -> EvalConfig | None:
+    """Load `configs/eval.yaml` beside the results directory, not from the cwd."""
+    candidates = (
+        results_dir.resolve().parent / "configs" / "eval.yaml",
+        results_dir.resolve() / "configs" / "eval.yaml",
+        Path(__file__).resolve().parents[3] / "configs" / "eval.yaml",
+    )
+    for candidate in candidates:
+        if not candidate.is_file():
+            continue
+        try:
+            return load_eval_config(candidate)
+        except (OSError, ValueError):
+            continue
+    return None
+
+
+def _short_output_section(results_dir: Path, summaries: dict[str, EvalSummary]) -> list[str] | None:
+    entries: list[tuple[str, dict[str, int]]] = []
+    for lang in ordered_languages(list(summaries)):
+        path = _eval_dir(results_dir) / f"{lang}.utts.jsonl"
+        if not path.is_file():
+            continue
+        counts = {"gt": 0, "base": 0, "ft": 0}
+        for line in path.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            system = row.get("system")
+            if row.get("short_output") is True and system in counts:
+                counts[str(system)] += 1
+        entries.append((lang, counts))
+    if not entries:
+        return None
+    lines = [
+        "## Short outputs",
+        "",
+        "Counts of unpadded outputs shorter than 0.100 s per system.",
+        "",
+        "| Language | GT | Base | FT |",
+        "|---|---|---|---|",
+    ]
+    for lang, counts in entries:
+        lines.append(f"| {lang} | {counts['gt']} | {counts['base']} | {counts['ft']} |")
+    return lines
+
+
 def render_report(
     results_dir: str | Path,
     eval_config: EvalConfig | None = None,
@@ -673,10 +736,7 @@ def render_report(
     scaling_points = load_scaling_points(results_dir)
     include_scaling = bool(scaling_points) if scaling is None else scaling and bool(scaling_points)
     if eval_config is None:
-        try:
-            eval_config = load_eval_config(DEFAULT_EVAL_CONFIG)
-        except (OSError, ValueError):
-            eval_config = None
+        eval_config = _load_results_eval_config(results_dir)
 
     lines: list[str] = [
         "# Polyglot TTS Lab \u2014 Results",
@@ -699,6 +759,9 @@ def render_report(
         UTMOS_CAVEAT,
         "",
     ]
+    short_output_lines = _short_output_section(results_dir, summaries)
+    if short_output_lines is not None:
+        lines.extend([*short_output_lines, ""])
     if not mos_results:
         lines.extend(["MOS pending (no `results/mos/<code>.json` files yet).", ""])
     if full_summaries:
@@ -799,11 +862,13 @@ def gate_report(results_dir: str | Path) -> GateResult:
         else:
             valid.append(summary)
     improved = sum(
-        1 for summary in valid if summary.systems["ft"].cer < summary.systems["base"].cer
+        1
+        for summary in valid
+        if _primary_cer(summary.systems["ft"]) < _primary_cer(summary.systems["base"])
     )
     if valid:
-        base_mean = sum(summary.systems["base"].cer for summary in valid) / len(valid)
-        ft_mean = sum(summary.systems["ft"].cer for summary in valid) / len(valid)
+        base_mean = sum(_primary_cer(summary.systems["base"]) for summary in valid) / len(valid)
+        ft_mean = sum(_primary_cer(summary.systems["ft"]) for summary in valid) / len(valid)
         change = 0.0 if base_mean == 0.0 else (ft_mean - base_mean) / base_mean
     else:
         change = 0.0

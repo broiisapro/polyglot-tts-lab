@@ -109,3 +109,44 @@ def test_cli_stats_without_manifests(tmp_path: Path, monkeypatch: pytest.MonkeyP
     result = runner.invoke(data_cli.app, ["stats"])
     assert result.exit_code == 0, result.output
     assert "no manifests under data/processed" in result.output
+
+
+def test_collect_stats_requires_exact_single_character_tokens(tmp_path: Path) -> None:
+    # `ਚਕ` contains `ਚ`, but only a token equal to `ਚ` itself covers that character.
+    _write_manifests(tmp_path, tokenizer={"vocab": {"ਅ": 0, "ਕ": 1, "ਬ": 2, "ਚਕ": 3}})
+    rows = collect_stats(
+        manifest_dir=tmp_path / "data" / "processed",
+        eval_dir=tmp_path / "data" / "eval" / "fleurs100",
+        tokenizer_path=tmp_path / "assets" / "tokenizer" / "mtl_extended.json",
+    )
+    assert rows[0].uncovered == 1
+
+
+def test_collect_stats_inventory_includes_fleurs_full(tmp_path: Path) -> None:
+    _write_manifests(tmp_path)
+    full_dir = tmp_path / "data" / "eval" / "fleurs_full"
+    full_dir.mkdir(parents=True)
+    full_item = {
+        "utt_id": "fleurs_pa_in_d",
+        "lang": "pa",
+        "fleurs_id": 8,
+        "text": "ੳਕ",
+        "text_norm": "ੳਕ",
+        "gt_audio_path": "data/eval/fleurs_full/pa/fleurs_pa_in_d.wav",
+        "english": None,
+    }
+    (full_dir / "pa.jsonl").write_text(
+        json.dumps(full_item, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    rows = collect_stats(
+        manifest_dir=tmp_path / "data" / "processed",
+        eval_dir=tmp_path / "data" / "eval" / "fleurs100",
+        tokenizer_path=tmp_path / "assets" / "tokenizer" / "mtl_extended.json",
+    )
+    assert rows[0].chars == len({"ਅ", "ਕ", "ਬ", "ਚ", "ੳ"})
+
+
+def test_fleurs_source_fallback_includes_romanian(tmp_path: Path) -> None:
+    from polyglot_tts.data.stats import _fleurs_source_langs
+
+    assert "ro" in _fleurs_source_langs(tmp_path / "missing-languages")

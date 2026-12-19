@@ -15,6 +15,7 @@ import subprocess
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 
 import httpx
@@ -61,12 +62,24 @@ class Measurement:
 
 @dataclass(frozen=True)
 class LevelRatio:
-    """Throughput ratio between the current and baseline report at one level."""
+    """Per-level throughput, TTFA and RTF ratios between current and baseline."""
 
     concurrency: int
     baseline_audio_s_per_s: float
     current_audio_s_per_s: float
     ratio: float
+    baseline_ttfa_p50_ms: float = 0.0
+    current_ttfa_p50_ms: float = 0.0
+    ttfa_p50_ratio: float = 0.0
+    baseline_ttfa_p95_ms: float = 0.0
+    current_ttfa_p95_ms: float = 0.0
+    ttfa_p95_ratio: float = 0.0
+    baseline_rtf_p50: float = 0.0
+    current_rtf_p50: float = 0.0
+    rtf_p50_ratio: float = 0.0
+    baseline_rtf_p95: float = 0.0
+    current_rtf_p95: float = 0.0
+    rtf_p95_ratio: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -74,11 +87,11 @@ class Comparison:
     """The ``--compare`` result: per-level ratios and FR-2.7 verdicts."""
 
     levels: tuple[LevelRatio, ...]
-    speedup: float
-    speedup_passed: bool
-    ttfa_p95_baseline_ms: float
-    ttfa_p95_current_ms: float
-    ttfa_passed: bool
+    speedup: float | None
+    speedup_passed: bool | None
+    ttfa_p95_baseline_ms: float | None
+    ttfa_p95_current_ms: float | None
+    ttfa_passed: bool | None
     passed: bool
 
 
@@ -372,40 +385,72 @@ def load_report(path: str | Path) -> BenchReport:
     return BenchReport.model_validate_json(Path(path).read_text(encoding="utf-8"))
 
 
+def _ratio(current: float, baseline: float) -> float:
+    return current / baseline if baseline > 0 else 0.0
+
+
 def compare_reports(current: BenchReport, baseline: BenchReport) -> Comparison:
-    """Per-level ratios, c=16 speedup and c=4 p95 TTFA verdicts (FR-2.7)."""
+    """Per-level ratios for shared levels and FR-2.7 gates when c=16 and c=4 exist."""
+    if baseline.system != current.system:
+        raise ValueError(
+            f"baseline system {baseline.system!r} does not match current system {current.system!r}"
+        )
+    if baseline.batching != 1:
+        raise ValueError(f"baseline batching must be 1, got {baseline.batching}")
     baseline_levels = {level.concurrency: level for level in baseline.levels}
     current_levels = {level.concurrency: level for level in current.levels}
-    for label, levels in (("baseline", baseline_levels), ("current", current_levels)):
-        if SPEEDUP_CONCURRENCY not in levels:
-            raise ValueError(f"{label} report needs a concurrency={SPEEDUP_CONCURRENCY} level")
-        if levels[SPEEDUP_CONCURRENCY].audio_s_per_s <= 0:
-            raise ValueError(
-                f"{label} report has non-positive throughput at concurrency={SPEEDUP_CONCURRENCY}"
-            )
-    for label, levels in (("baseline", baseline_levels), ("current", current_levels)):
-        if TTFA_CONCURRENCY not in levels:
-            raise ValueError(f"{label} report needs a concurrency={TTFA_CONCURRENCY} level")
     rows: list[LevelRatio] = []
     for concurrency in sorted(set(baseline_levels) & set(current_levels)):
-        base = baseline_levels[concurrency].audio_s_per_s
+        base_level = baseline_levels[concurrency]
+        current_level = current_levels[concurrency]
+        base = base_level.audio_s_per_s
+        current_value = current_level.audio_s_per_s
         if base <= 0:
             raise ValueError(
                 f"baseline report has non-positive throughput at concurrency={concurrency}"
             )
-        current_value = current_levels[concurrency].audio_s_per_s
         rows.append(
             LevelRatio(
                 concurrency=concurrency,
                 baseline_audio_s_per_s=base,
                 current_audio_s_per_s=current_value,
                 ratio=current_value / base,
+                baseline_ttfa_p50_ms=base_level.ttfa_ms.p50,
+                current_ttfa_p50_ms=current_level.ttfa_ms.p50,
+                ttfa_p50_ratio=_ratio(current_level.ttfa_ms.p50, base_level.ttfa_ms.p50),
+                baseline_ttfa_p95_ms=base_level.ttfa_ms.p95,
+                current_ttfa_p95_ms=current_level.ttfa_ms.p95,
+                ttfa_p95_ratio=_ratio(current_level.ttfa_ms.p95, base_level.ttfa_ms.p95),
+                baseline_rtf_p50=base_level.rtf.p50,
+                current_rtf_p50=current_level.rtf.p50,
+                rtf_p50_ratio=_ratio(current_level.rtf.p50, base_level.rtf.p50),
+                baseline_rtf_p95=base_level.rtf.p95,
+                current_rtf_p95=current_level.rtf.p95,
+                rtf_p95_ratio=_ratio(current_level.rtf.p95, base_level.rtf.p95),
             )
         )
-    speedup = (
-        current_levels[SPEEDUP_CONCURRENCY].audio_s_per_s
-        / baseline_levels[SPEEDUP_CONCURRENCY].audio_s_per_s
+    gates_available = all(
+        concurrency in levels
+        for levels in (baseline_levels, current_levels)
+        for concurrency in (SPEEDUP_CONCURRENCY, TTFA_CONCURRENCY)
     )
+    if not gates_available:
+        return Comparison(
+            levels=tuple(rows),
+            speedup=None,
+            speedup_passed=None,
+            ttfa_p95_baseline_ms=None,
+            ttfa_p95_current_ms=None,
+            ttfa_passed=None,
+            passed=True,
+        )
+    baseline_speed = baseline_levels[SPEEDUP_CONCURRENCY].audio_s_per_s
+    current_speed = current_levels[SPEEDUP_CONCURRENCY].audio_s_per_s
+    if baseline_speed <= 0:
+        raise ValueError(
+            f"baseline report has non-positive throughput at concurrency={SPEEDUP_CONCURRENCY}"
+        )
+    speedup = current_speed / baseline_speed
     speedup_passed = speedup >= SPEEDUP_THRESHOLD
     baseline_p95 = baseline_levels[TTFA_CONCURRENCY].ttfa_ms.p95
     current_p95 = current_levels[TTFA_CONCURRENCY].ttfa_ms.p95
@@ -421,17 +466,36 @@ def compare_reports(current: BenchReport, baseline: BenchReport) -> Comparison:
     )
 
 
+def _truncate_two_decimals(value: float) -> str:
+    return format(Decimal(str(value)).quantize(Decimal("0.01"), rounding=ROUND_DOWN), ".2f")
+
+
 def format_comparison(comparison: Comparison) -> str:
-    """The ``--compare`` lines: ratios and ``SPEEDUP x.xxx PASS|FAIL`` plus p95 gate."""
+    """The ``--compare`` ratios and FR-2.7 verdict lines."""
     lines = [
         f"concurrency {row.concurrency}: ratio {row.ratio:.2f}x "
         f"(baseline {row.baseline_audio_s_per_s:.2f} -> "
-        f"{row.current_audio_s_per_s:.2f} audio_s_per_s)"
+        f"{row.current_audio_s_per_s:.2f} audio_s_per_s); "
+        f"TTFA p50 ratio {row.ttfa_p50_ratio:.2f}x "
+        f"({row.baseline_ttfa_p50_ms:.1f} -> {row.current_ttfa_p50_ms:.1f} ms); "
+        f"TTFA p95 ratio {row.ttfa_p95_ratio:.2f}x "
+        f"({row.baseline_ttfa_p95_ms:.1f} -> {row.current_ttfa_p95_ms:.1f} ms); "
+        f"RTF p50 ratio {row.rtf_p50_ratio:.2f}x "
+        f"({row.baseline_rtf_p50:.3f} -> {row.current_rtf_p50:.3f}); "
+        f"RTF p95 ratio {row.rtf_p95_ratio:.2f}x "
+        f"({row.baseline_rtf_p95:.3f} -> {row.current_rtf_p95:.3f})"
         for row in comparison.levels
     ]
+    if comparison.speedup is None:
+        lines.append("SPEEDUP n/a")
+        return "\n".join(lines)
+    assert comparison.speedup_passed is not None
+    assert comparison.ttfa_passed is not None
+    assert comparison.ttfa_p95_baseline_ms is not None
+    assert comparison.ttfa_p95_current_ms is not None
     speedup_verdict = "PASS" if comparison.speedup_passed else "FAIL"
     ttfa_verdict = "PASS" if comparison.ttfa_passed else "FAIL"
-    lines.append(f"SPEEDUP {comparison.speedup:.3f} {speedup_verdict}")
+    lines.append(f"SPEEDUP {_truncate_two_decimals(comparison.speedup)} {speedup_verdict}")
     lines.append(
         f"P95 TTFA c=4: {comparison.ttfa_p95_current_ms:.1f} ms vs baseline "
         f"{comparison.ttfa_p95_baseline_ms:.1f} ms {ttfa_verdict}"

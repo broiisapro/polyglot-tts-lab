@@ -148,11 +148,12 @@ def test_scaling_report_labels_main_run_3h_point_not_nested(tmp_path: Path) -> N
     add_scaling(results, "pa", 10.0, 0.120)
     report = render_report(results, scaling=True)
     section = report.split("## CER vs training hours", 1)[1].split("## Benchmarks", 1)[0]
-    assert "main run, not nested" in section
+    assert "main run" in section
+    assert "not nested" not in section
     pa_main = next(line for line in section.splitlines() if line.startswith("| pa | 3 |"))
-    assert "main run, not nested" in pa_main
+    assert "main run" in pa_main
     pa_curve = next(line for line in section.splitlines() if line.startswith("- pa:"))
-    assert "main run, not nested" in pa_curve
+    assert "main run" in pa_curve
     # Scaling budgets are not labelled as the main run.
     pa_scaling = next(line for line in section.splitlines() if line.startswith("| pa | 10 |"))
-    assert "main run, not nested" not in pa_scaling
+    assert "main run" not in pa_scaling

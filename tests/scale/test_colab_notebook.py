@@ -9,7 +9,6 @@ import shlex
 from pathlib import Path
 from typing import Any
 
-import click
 import typer.main
 
 from polyglot_tts.cli import app as root_app
@@ -19,7 +18,9 @@ NOTEBOOK = REPO_ROOT / "notebooks" / "colab_runner.ipynb"
 
 
 def _notebook() -> dict[str, Any]:
-    return json.loads(NOTEBOOK.read_text(encoding="utf-8"))
+    payload: Any = json.loads(NOTEBOOK.read_text(encoding="utf-8"))
+    assert isinstance(payload, dict)
+    return payload
 
 
 def _source(cell: dict[str, Any]) -> str:
@@ -53,10 +54,10 @@ def _ptl_invocations() -> list[list[Any]]:
     return invocations
 
 
-def _command_tree(node: click.Command) -> dict[str, Any]:
+def _command_tree(node: Any) -> dict[str, Any]:
     options = {opt for param in node.params for opt in getattr(param, "opts", [])}
     entry: dict[str, Any] = {"options": options}
-    if isinstance(node, click.Group):
+    if hasattr(node, "commands"):
         entry["commands"] = {name: _command_tree(child) for name, child in node.commands.items()}
     return entry
 

@@ -9,6 +9,7 @@ import typer
 
 from polyglot_tts.cloud.scale import format_hours
 from polyglot_tts.config import LANGUAGES
+from polyglot_tts.scale import export as export_mod
 from polyglot_tts.scale import runner
 from polyglot_tts.scale.runner import (
     DEFAULT_ARTIFACTS_ROOT,
@@ -95,3 +96,25 @@ def run_command(
         f"steps={result.steps} provider={result.provider} "
         f"adapter={result.adapter_dir} result={result.result_path}"
     )
+
+
+@app.command("export-data")
+def export_data_command(
+    lang: str = typer.Option(..., "--lang", help="Language code."),
+    out: Path = typer.Option(..., "--out", help="Output zip path."),
+    data_root: Path = typer.Option(
+        export_mod.DEFAULT_DATA_ROOT,
+        "--data-root",
+        help="Data root holding processed/<lang> manifests and audio.",
+    ),
+) -> None:
+    """Pack one language's processed manifests and referenced audio for upload."""
+    if lang not in LANGUAGES:
+        typer.echo(f"error: unknown language {lang!r}", err=True)
+        raise typer.Exit(code=USAGE_EXIT)
+    try:
+        summary = export_mod.export_processed_data(lang, out, data_root=data_root)
+    except (OSError, ValueError) as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(code=RUNTIME_EXIT) from error
+    typer.echo(summary.format())

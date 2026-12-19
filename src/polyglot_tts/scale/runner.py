@@ -79,6 +79,14 @@ def run_local_scale(
     language_config = load_language_config(configs_root / "languages" / f"{lang}.yaml")
     model_config_path = configs_root / "model.yaml"
     model_config = load_model_config(model_config_path)
+    if device == "cuda" and "cuda" not in model_config.devices:
+        cuda_config_path = configs_root / "scale" / "model_cuda.json"
+        if not cuda_config_path.is_file():
+            cloud_scale.write_cloud_model_config(
+                cuda_config_path, base_model_config=model_config_path
+            )
+        model_config_path = cuda_config_path
+        model_config = load_model_config(cuda_config_path)
     selected_device = model_loader.select_device(model_config, device)
     baseline_train_config = load_train_config(configs_root / "train" / f"{lang}.yaml")
     eval_items = (
@@ -122,7 +130,7 @@ def run_local_scale(
         requested,
         out_dir=configs_root / "scale",
         device=selected_device,
-        dtype="fp32",
+        dtype="bf16" if selected_device == "cuda" else "fp32",
         language_configs_dir=configs_root / "languages",
         train_configs_dir=configs_root / "train",
         max_steps=steps,
@@ -163,18 +171,21 @@ def run_local_scale(
     summary_path = (
         artifacts_root / "eval" / "scaling" / f"{lang}-{cloud_scale.format_hours(effective)}h.json"
     )
-    eval_code = eval_cli.evaluate_language(
-        lang=lang,
-        systems="base,ft",
-        items=eval_items,
-        out=summary_path,
-        engine="chatterbox",
-        config=configs_root / "eval.yaml",
-        model_config=model_config_path,
-        audio_root=artifacts_root / "eval_audio",
-        results_dir=results_root,
-        adapter=str(adapter_dir),
-    )
+    eval_kwargs: dict[str, object] = {
+        "lang": lang,
+        "systems": "base,ft",
+        "items": eval_items,
+        "out": summary_path,
+        "engine": "chatterbox",
+        "config": configs_root / "eval.yaml",
+        "model_config": model_config_path,
+        "audio_root": artifacts_root / "eval_audio",
+        "results_dir": results_root,
+        "adapter": str(adapter_dir),
+    }
+    if selected_device == "cuda":
+        eval_kwargs["asr"] = "faster-whisper-cuda"
+    eval_code = eval_cli.evaluate_language(**eval_kwargs)  # type: ignore[arg-type]
     if eval_code != 0:
         raise RuntimeError(f"{lang}: evaluation failed with exit code {eval_code}")
     summary = json.loads(summary_path.read_text(encoding="utf-8"))

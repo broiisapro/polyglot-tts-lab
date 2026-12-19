@@ -104,7 +104,7 @@ class MlxWhisperBackend:
 
 
 class FasterWhisperBackend:
-    """Whisper large-v3 on CPU int8 through `faster-whisper`."""
+    """Whisper large-v3 through `faster-whisper` (CPU int8 by default)."""
 
     name = "faster-whisper"
 
@@ -150,6 +150,15 @@ class FasterWhisperBackend:
             condition_on_previous_text=False,
         )
         return "".join(segment.text for segment in segments).strip()
+
+
+class FasterWhisperCudaBackend(FasterWhisperBackend):
+    """Whisper large-v3 on a CUDA GPU in float16 through `faster-whisper`."""
+
+    name = "faster-whisper-cuda"
+
+    def __init__(self, model: str = "large-v3", revision: str | None = None) -> None:
+        super().__init__(model, revision, device="cuda", compute_type="float16")
 
 
 def _fixture_files(path: Path) -> list[Path]:
@@ -219,6 +228,8 @@ def build_asr_backend(
         return MlxWhisperBackend(settings.model, settings.revision)
     if name == "faster-whisper":
         return FasterWhisperBackend()
+    if name == "faster-whisper-cuda":
+        return FasterWhisperCudaBackend()
     if name == "recorded":
         return RecordedAsrBackend(
             recorded_path if recorded_path is not None else DEFAULT_RECORDED_ASR_DIR

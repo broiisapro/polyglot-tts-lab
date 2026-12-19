@@ -360,4 +360,5 @@ def test_report_scaling_has_three_distinct_points_per_language(tmp_path: Path) -
         assert [row.split("|")[2].strip() for row in rows] == ["1", "3", "6"]
         curve = next(line for line in section.splitlines() if line.startswith(f"- {lang}:"))
         assert curve.count(" h ") == 3
-        assert "main run, not nested" in curve
+        assert "main run" in curve
+        assert "not nested" not in curve

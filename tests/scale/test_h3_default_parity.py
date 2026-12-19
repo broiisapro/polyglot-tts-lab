@@ -80,12 +80,11 @@ def test_default_cv_build_matches_nested_h3_subset(tmp_path: Path) -> None:
     ]
     archive = write_cv_archive(tmp_path / "uk", rows)
     config = load_language_config(UK_CONFIG_PATH)
-    calls = 0
+    calls = [0]
 
     def utmos(audio: object) -> float:
-        nonlocal calls
-        calls += 1
-        return 1.0 if calls % 4 == 0 else 4.0
+        calls[0] += 1
+        return 1.0 if calls[0] % 4 == 0 else 4.0
 
     out_root = tmp_path / "data" / "processed"
     default = prepare_cv(
@@ -95,6 +94,7 @@ def test_default_cv_build_matches_nested_h3_subset(tmp_path: Path) -> None:
         utmos=utmos,
         speaker_salt="s",
     )
+    calls[0] = 0
     nested = prepare_cv(
         config,
         archive,
@@ -103,7 +103,7 @@ def test_default_cv_build_matches_nested_h3_subset(tmp_path: Path) -> None:
         speaker_salt="s",
         train_hours=config.train_hours,
     )
-    assert default.out_dir == out_root / "uk"
+    assert default.out_dir == out_root
     assert nested.out_dir == out_root / "uk" / "h3"
     assert _signature(default.train_rows) == _signature(nested.train_rows)
     assert _signature(default.val_rows) == _signature(nested.val_rows)

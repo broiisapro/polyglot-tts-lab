@@ -419,4 +419,4 @@ def test_job_payload_and_scaling_result(tmp_path: Path) -> None:
     assert "uk" in load_scaling_points(results_dir)
     report = render_report(results_dir, scaling=True)
     assert "| uk | 10 | 0.160 | 10000 | modal | A100 40GB | 11.11 |" in report
-    assert "- uk: 3 h 0.235 (main run, not nested) \u2192 10 h 0.160" in report
+    assert "- uk: 3 h 0.235 (main run) \u2192 10 h 0.160" in report

@@ -160,6 +160,16 @@ def build_adapter_info(
     train_source = TRAIN_SOURCE_NAMES.get(language.train_source, language.train_source)
     path = adapters_dir / language.code
     if engine == "fake":
+        meta_path = path / "meta.json"
+        if meta_path.is_file():
+            meta = json.loads(meta_path.read_text(encoding="utf-8"))
+            return AdapterInfo(
+                path=str(path),
+                sha256=sha256_dir(path),
+                steps=int(meta.get("steps", 0)),
+                train_hours=language.train_hours,
+                train_source=train_source,
+            )
         return AdapterInfo(
             path=str(path),
             sha256="fixture",
@@ -337,7 +347,11 @@ def evaluate_language(
     except (OSError, ValueError) as error:
         return _fail(str(error), RUNTIME_EXIT)
 
-    eval_audio_root = adapter_audio_root(audio_root, adapter, adapter_info.sha256)
+    ft_audio_root = (
+        adapter_audio_root(audio_root, adapter, adapter_info.sha256, ft_requested=True)
+        if "ft" in requested
+        else None
+    )
     context = EvaluationContext(
         lang=lang,
         fleurs_config=language.fleurs_config,
@@ -363,7 +377,8 @@ def evaluate_language(
             synthesizer_factory=factory,
             scorers=scorers,
             systems=requested,
-            audio_root=eval_audio_root,
+            audio_root=audio_root,
+            ft_audio_root=ft_audio_root,
             anchor=anchor,
             bootstrap=eval_config.bootstrap,
             seeds=seeds,
@@ -456,7 +471,11 @@ def evaluate_codeswitch(
     except (OSError, ValueError) as error:
         return _fail(str(error), RUNTIME_EXIT)
     result_out = out if out is not None else results_dir / "codeswitch" / f"{lang}.json"
-    eval_audio_root = adapter_audio_root(audio_root, adapter, adapter_info.sha256)
+    ft_audio_root = (
+        adapter_audio_root(audio_root, adapter, adapter_info.sha256, ft_requested=True)
+        if "ft" in requested
+        else None
+    )
     try:
         result, _scores = run_codeswitch(
             rows,
@@ -466,7 +485,8 @@ def evaluate_codeswitch(
             asr=backend,
             systems=requested,
             voice_id=voice,
-            audio_root=eval_audio_root,
+            audio_root=audio_root,
+            ft_audio_root=ft_audio_root,
             allow_unreviewed=allow_unreviewed,
             adapter=adapter_info,
             base_model=BaseModelInfo(

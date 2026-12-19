@@ -390,6 +390,7 @@ def synthesize_codeswitch(
     systems: Sequence[System] = CODESWITCH_SYSTEMS,
     voice_id: str = DEFAULT_VOICE,
     audio_root: Path = DEFAULT_AUDIO_ROOT,
+    ft_audio_root: Path | None = None,
 ) -> list[Path]:
     """Synthesise base/ft audio for every row (skip existing files)."""
     written: list[Path] = []
@@ -399,7 +400,8 @@ def synthesize_codeswitch(
         for system in systems:
             if system == "gt":
                 continue
-            out = audio_path(audio_root, lang, system, row.utt_id)
+            root = ft_audio_root if system == "ft" and ft_audio_root is not None else audio_root
+            out = audio_path(root, lang, system, row.utt_id)
             if out.exists():
                 continue
             out.parent.mkdir(parents=True, exist_ok=True)
@@ -425,6 +427,7 @@ def score_codeswitch(
     systems: Sequence[System] = CODESWITCH_SYSTEMS,
     voice_id: str = DEFAULT_VOICE,
     audio_root: Path = DEFAULT_AUDIO_ROOT,
+    ft_audio_root: Path | None = None,
 ) -> tuple[dict[str, CodeSwitchSystemMetrics], list[CodeSwitchUtteranceScore]]:
     """Score every requested system on the code-switch rows."""
     metrics: dict[str, CodeSwitchSystemMetrics] = {}
@@ -438,9 +441,10 @@ def score_codeswitch(
         total_span_chars = 0
         total_spans = 0
         variant_matches: Counter[str] = Counter()
+        root = ft_audio_root if system == "ft" and ft_audio_root is not None else audio_root
         for row in rows:
             plain, spans = extract_span_specs(row.text)
-            audio = to_16k(load_audio(audio_path(audio_root, lang, system, row.utt_id)))
+            audio = to_16k(load_audio(audio_path(root, lang, system, row.utt_id)))
             if len(audio.samples) == 0:
                 hypothesis = ""
             else:
@@ -491,6 +495,7 @@ def run_codeswitch(
     systems: Sequence[System] = CODESWITCH_SYSTEMS,
     voice_id: str = DEFAULT_VOICE,
     audio_root: Path = DEFAULT_AUDIO_ROOT,
+    ft_audio_root: Path | None = None,
     allow_unreviewed: bool = False,
     adapter: AdapterInfo,
     base_model: BaseModelInfo,
@@ -509,6 +514,7 @@ def run_codeswitch(
         systems=requested,
         voice_id=voice_id,
         audio_root=audio_root,
+        ft_audio_root=ft_audio_root,
     )
     del synthesizer
     gc.collect()
@@ -520,6 +526,7 @@ def run_codeswitch(
         systems=requested,
         voice_id=voice_id,
         audio_root=audio_root,
+        ft_audio_root=ft_audio_root,
     )
     n_unreviewed = sum(1 for row in rows if row.status == "needs_review")
     result = CodeSwitchResult(

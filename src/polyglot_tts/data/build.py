@@ -132,16 +132,24 @@ def build_fleurs_manifests(
     available_hours = sum(clip.duration_s for clip in candidates) / 3600.0
     rng = random.Random(seed)
     rng.shuffle(candidates)
-    # Hold the val split out of the seeded shuffle before the hours cut, so val
-    # is identical for every training budget and the train set at each budget
-    # is a duration prefix of the remaining shuffled clips (nested subsets).
-    n_val = (
-        min(max(20, round(0.02 * len(candidates))), len(candidates) - 1)
-        if len(candidates) > 1
-        else 0
-    )
-    val_clips = rng.sample(candidates, n_val)
-    val_stems = {clip.stem for clip in val_clips}
+    # Hold whole sentence groups (fleurs_id) out of the seeded candidate
+    # shuffle before the hours cut, so val is identical for every training
+    # budget, val and train never share a sentence, and the train set at each
+    # budget is a duration prefix of the remaining shuffled clips.
+    groups: dict[int, list[FleursClip]] = {}
+    for clip in candidates:
+        groups.setdefault(clip.fleurs_id, []).append(clip)
+    val_sentences = sorted(groups)
+    random.Random(seed).shuffle(val_sentences)
+    val_stems: set[str] = set()
+    val_target = max(20, round(0.02 * len(candidates)))
+    for sentence in val_sentences:
+        group = groups[sentence]
+        if len(val_stems) + len(group) >= len(candidates):
+            continue
+        val_stems.update(clip.stem for clip in group)
+        if len(val_stems) >= val_target:
+            break
     train_candidates = [clip for clip in candidates if clip.stem not in val_stems]
     target_seconds = hours * 3600.0
     taken: list[FleursClip] = []
@@ -151,7 +159,7 @@ def build_fleurs_manifests(
         seconds += clip.duration_s
         if seconds >= target_seconds:
             break
-    split_of = {clip.stem: "val" for clip in val_clips}
+    split_of = {stem: "val" for stem in val_stems}
     for clip in taken:
         split_of[clip.stem] = "train"
 

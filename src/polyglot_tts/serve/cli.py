@@ -30,6 +30,8 @@ VOCODERS = ("torch", "coreml", "onnx")
 DEFAULT_EXPORT_DIR = Path("artifacts/export")
 LOCAL_SERVER_START_TIMEOUT_S = 60.0
 LOCAL_SERVER_STOP_TIMEOUT_S = 30.0
+BENCH_PROBE_HTTP_URL = "http://127.0.0.1:8000"
+BENCH_PROBE_TIMEOUT_S = 1.0
 
 
 def validate_vocoder(vocoder: str) -> None:
@@ -45,6 +47,21 @@ def _attach_vocoder(synthesizer: StreamingSynthesizer, vocoder: str, export_dir:
     from polyglot_tts.model.vocoder import attach_exported_vocoder
 
     return attach_exported_vocoder(synthesizer, vocoder, export_dir=export_dir)
+
+
+def _probe_running_server() -> bool:
+    """Whether a healthy server is already listening on the default local URL."""
+    try:
+        response = httpx.get(f"{BENCH_PROBE_HTTP_URL}/healthz", timeout=BENCH_PROBE_TIMEOUT_S)
+    except (httpx.HTTPError, OSError):
+        return False
+    if response.status_code != 200:
+        return False
+    try:
+        payload = response.json()
+    except ValueError:
+        return False
+    return isinstance(payload, dict) and payload.get("status") == "ok"
 
 
 def validate_batching(batching: int) -> None:
@@ -399,13 +416,16 @@ def bench(
     if batching < 1:
         raise typer.BadParameter(f"--batching must be at least 1, got {batching}")
     levels = _parse_concurrency(concurrency)
-    if url is None:
+    target_url = url
+    if target_url is None:
         validate_vocoder(engine)
         validate_batching(batching)
+        if _probe_running_server():
+            target_url = BENCH_PROBE_HTTP_URL
+            typer.echo("using running server")
     try:
         bench_texts = bench_mod.load_texts(_resolved_texts(texts))
         baseline = bench_mod.load_report(compare) if compare is not None else None
-        target_url = url
         if target_url is None:
             with _local_server(
                 vocoder=engine, batching=batching, export_dir=export_dir

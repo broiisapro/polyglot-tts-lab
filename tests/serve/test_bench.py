@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Literal
 
+import httpx
 import pytest
 import typer
 from typer.testing import CliRunner
@@ -196,6 +198,7 @@ def test_bench_cli_starts_a_local_server_when_no_url_is_given(
         return FakeSynthesizer(), "cpu"
 
     monkeypatch.setattr(serve_cli, "_build_synthesizer", fake_build)
+    monkeypatch.setattr(serve_cli, "_probe_running_server", lambda: False)
     out = tmp_path / "local.json"
     serve_cli.bench(concurrency="1", requests=1, out=out, url=None, texts=FIXTURE_TEXTS)
     captured = capsys.readouterr()
@@ -395,6 +398,81 @@ def test_default_output_path_uses_the_chip_slug(monkeypatch: pytest.MonkeyPatch)
     assert serve_cli._resolved_out(placeholder) == Path("results/bench/apple-m9-pro.json")
     custom = Path("/tmp/custom-bench.json")
     assert serve_cli._resolved_out(custom) == custom
+
+
+class _FakeResponse:
+    def __init__(self, status_code: int, payload: object) -> None:
+        self.status_code = status_code
+        self._payload = payload
+
+    def json(self) -> object:
+        return self._payload
+
+
+def test_bench_cli_probes_running_server_when_url_omitted(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    calls: list[tuple[str, float | None]] = []
+
+    def fake_get(url: str, *, timeout: float | None = None) -> _FakeResponse:
+        calls.append((url, timeout))
+        return _FakeResponse(200, {"status": "ok"})
+
+    def forbidden_local_server(**kwargs: object) -> object:
+        raise AssertionError(f"local server should not start: {kwargs}")
+
+    async def fake_run_bench(url: str, **kwargs: object) -> BenchReport:
+        del kwargs
+        assert "127.0.0.1:8000" in url
+        return make_report({1: 4.0})
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    monkeypatch.setattr(serve_cli, "_local_server", forbidden_local_server)
+    monkeypatch.setattr(serve_cli, "_run_bench", fake_run_bench)
+    out = tmp_path / "running.json"
+    serve_cli.bench(concurrency="1", requests=1, out=out, url=None, texts=FIXTURE_TEXTS)
+    captured = capsys.readouterr().out
+    assert calls == [("http://127.0.0.1:8000/healthz", 1.0)]
+    assert "using running server" in captured
+    assert out.exists()
+
+
+def test_bench_cli_falls_back_to_local_server_when_probe_fails(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    calls: list[str] = []
+
+    def fake_get(url: str, *, timeout: float | None = None) -> _FakeResponse:
+        del timeout
+        calls.append(url)
+        raise httpx.ConnectError("connection refused")
+
+    @contextlib.contextmanager
+    def fake_local_server(**kwargs: object) -> Iterator[str]:
+        del kwargs
+        yield "ws://127.0.0.1:12345"
+
+    seen: list[str] = []
+
+    async def fake_run_bench(url: str, **kwargs: object) -> BenchReport:
+        del kwargs
+        seen.append(url)
+        return make_report({1: 4.0})
+
+    monkeypatch.setattr(httpx, "get", fake_get)
+    monkeypatch.setattr(serve_cli, "_local_server", fake_local_server)
+    monkeypatch.setattr(serve_cli, "_run_bench", fake_run_bench)
+    out = tmp_path / "local.json"
+    serve_cli.bench(concurrency="1", requests=1, out=out, url=None, texts=FIXTURE_TEXTS)
+    captured = capsys.readouterr().out
+    assert calls == ["http://127.0.0.1:8000/healthz"]
+    assert seen == ["ws://127.0.0.1:12345"]
+    assert "using running server" not in captured
+    assert out.exists()
 
 
 def test_compare_reports_c16_only_reports_ratios_and_speedup_na() -> None:

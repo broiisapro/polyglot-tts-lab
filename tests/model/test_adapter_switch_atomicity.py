@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -56,7 +57,14 @@ def _save_adapter(
             emb_rows=table.emb_weight.detach()[ids].clone(),
             head_rows=table.head_weight.detach()[ids].clone(),
         ),
-        {"seed": 1337},
+        {
+            "seed": 1337,
+            "tokenizer_sha256": tokenizer_ext.tokenizer_sha256(assets),
+            "base_revision": json.loads(
+                (assets / tokenizer_ext.ADDED_TOKENS_FILE).read_text(encoding="utf-8")
+            ).get("base_revision")
+            or "test-revision",
+        },
     )
 
 

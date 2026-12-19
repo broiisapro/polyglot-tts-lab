@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 from types import SimpleNamespace
@@ -101,12 +102,24 @@ def save_pa_adapter(tmp_path: Path, plan: tokenizer_ext.ExtensionPlan, assets: P
             emb_rows=table.emb_weight.detach()[pa_ids].clone(),
             head_rows=table.head_weight.detach()[pa_ids].clone(),
         ),
-        {"seed": 1337},
+        {
+            "seed": 1337,
+            "tokenizer_sha256": tokenizer_ext.tokenizer_sha256(assets),
+            "base_revision": json.loads(
+                (assets / tokenizer_ext.ADDED_TOKENS_FILE).read_text(encoding="utf-8")
+            ).get("base_revision")
+            or "test-revision",
+        },
     )
 
 
-def make_synth(tmp_path: Path, watermarker: Any | None = None) -> tuple[ChatterboxSynth, Any, Any]:
-    assets, plan = make_extension_assets(tmp_path, TEXTS)
+def make_synth(
+    tmp_path: Path,
+    watermarker: Any | None = None,
+    *,
+    base_revision: str | None = None,
+) -> tuple[ChatterboxSynth, Any, Any]:
+    assets, plan = make_extension_assets(tmp_path, TEXTS, base_revision=base_revision)
     raw = make_base_tokenizer(tmp_path)
     save_pa_adapter(tmp_path, plan, assets)
     t3 = build_tiny_t3(BASE_VOCAB)

@@ -89,6 +89,9 @@ def make_extension_assets(
     tmp_path: Path,
     texts: dict[str, list[str]],
     extra_tokens: list[str] | None = None,
+    *,
+    base_repo: str | None = None,
+    base_revision: str | None = None,
 ) -> tuple[Path, tokenizer_ext.ExtensionPlan]:
     """Write `mtl_extended.json` and `added_tokens.json` into `tmp_path/assets`."""
     tmp_path.mkdir(parents=True, exist_ok=True)
@@ -96,5 +99,7 @@ def make_extension_assets(
     tokenizer = tokenizer_ext.ExtendedTokenizer(base)
     plan = tokenizer_ext.plan_extension(tokenizer.vocab, texts, LANGUAGE_CONFIGS)
     assets = tmp_path / "assets"
-    tokenizer_ext.write_extension(base, plan, assets)
+    tokenizer_ext.write_extension(
+        base, plan, assets, base_repo=base_repo, base_revision=base_revision
+    )
     return assets, plan

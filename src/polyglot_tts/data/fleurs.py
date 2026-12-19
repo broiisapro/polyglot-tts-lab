@@ -137,7 +137,7 @@ def iter_fleurs_clips(
     restricts the stream to the given clip stems, so a second pass over a 1.5 GB
     train parquet never holds more than one batch.
     """
-    columns = ["id", "num_samples", "path", "transcription"]
+    columns = ["id", "num_samples", "path", "raw_transcription"]
     if with_audio:
         columns.append("audio")
     for batch in pq.ParquetFile(path).iter_batches(batch_size=256, columns=columns):
@@ -153,7 +153,7 @@ def iter_fleurs_clips(
                 fleurs_id=int(row["id"]),
                 stem=stem,
                 num_samples=int(row["num_samples"]),
-                text=str(row["transcription"]),
+                text=str(row["raw_transcription"]),
                 audio_bytes=audio_bytes if with_audio else None,
             )
 
@@ -176,12 +176,12 @@ def read_english_glosses(path: str | Path) -> dict[int, str]:
     """
     glosses: dict[int, str] = {}
     for batch in pq.ParquetFile(path).iter_batches(
-        batch_size=1024, columns=["id", "path", "transcription"]
+        batch_size=1024, columns=["id", "path", "raw_transcription"]
     ):
         rows = sorted(batch.to_pylist(), key=lambda row: (str(row["path"]), int(row["id"])))
         for row in rows:
             glosses.setdefault(
-                int(row["id"]), unicodedata.normalize("NFC", str(row["transcription"]))
+                int(row["id"]), unicodedata.normalize("NFC", str(row["raw_transcription"]))
             )
     return glosses
 

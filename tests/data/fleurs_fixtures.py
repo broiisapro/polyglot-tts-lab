@@ -16,6 +16,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import soundfile as sf
 
+from polyglot_tts.text.normalize import normalize_for_eval
 from polyglot_tts.types import Audio
 
 AUDIO_STRUCT = pa.struct([("bytes", pa.binary()), ("path", pa.string())])
@@ -51,6 +52,16 @@ def write_fleurs_parquet(path: str | Path, rows: list[dict[str, object]]) -> Pat
     the real files.
     """
     path = Path(path)
+    raw_texts: list[str] = []
+    normalized_texts: list[str] = []
+    for row in rows:
+        raw = str(row.get("raw_text", row.get("text", "")))
+        if "normalized_text" in row:
+            normalized = str(row["normalized_text"])
+        else:
+            normalized = normalize_for_eval(raw, str(row.get("lang_code", "pa")))
+        raw_texts.append(raw)
+        normalized_texts.append(normalized)
     columns: dict[str, pa.Array] = {
         "id": pa.array([cast(int, row["id"]) for row in rows], pa.int32()),
         "num_samples": pa.array([len(_audio(row).samples) for row in rows], pa.int32()),
@@ -61,8 +72,8 @@ def write_fleurs_parquet(path: str | Path, rows: list[dict[str, object]]) -> Pat
             [{"bytes": wav_bytes(_audio(row)), "path": f"{row['stem']}.wav"} for row in rows],
             AUDIO_STRUCT,
         ),
-        "transcription": pa.array([str(row["text"]) for row in rows], pa.string()),
-        "raw_transcription": pa.array([str(row["text"]) for row in rows], pa.string()),
+        "transcription": pa.array(normalized_texts, pa.string()),
+        "raw_transcription": pa.array(raw_texts, pa.string()),
         "gender": pa.array([1] * len(rows), pa.int64()),
         "lang_id": pa.array([73] * len(rows), pa.int64()),
         "language": pa.array([str(row.get("language", "Punjabi")) for row in rows], pa.string()),

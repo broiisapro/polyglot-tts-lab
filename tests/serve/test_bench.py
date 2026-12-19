@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
+from typing import Literal
 
 import pytest
 import typer
@@ -29,7 +30,7 @@ def make_report(
     ttfa_p50: dict[int, float] | None = None,
     rtf_p50: dict[int, float] | None = None,
     rtf_p95: dict[int, float] | None = None,
-    system: str = "ft",
+    system: Literal["base", "ft"] = "ft",
     batching: int = 1,
 ) -> BenchReport:
     p95 = ttfa_p95 or {}
@@ -245,14 +246,14 @@ def test_compare_reports_prints_per_level_ratios_and_speedup_verdicts() -> None:
     assert result.passed is True
     text = bench.format_comparison(result)
     assert "concurrency 1: ratio 1.25x" in text
-    assert "SPEEDUP 1.500 PASS" in text
+    assert "SPEEDUP 1.50 PASS" in text
     assert "P95 TTFA c=4: 20.0 ms vs baseline 20.0 ms PASS" in text
 
     slower = make_report({1: 4.0, 4: 5.0, 16: 7.4})
     result = bench.compare_reports(slower, baseline)
     assert result.speedup == pytest.approx(1.48)
     assert result.passed is False
-    assert "SPEEDUP 1.480 FAIL" in bench.format_comparison(result)
+    assert "SPEEDUP 1.48 FAIL" in bench.format_comparison(result)
 
 
 def test_compare_reports_p95_ttfa_at_c4_verdict() -> None:
@@ -270,26 +271,30 @@ def test_compare_reports_p95_ttfa_at_c4_verdict() -> None:
     assert result.ttfa_passed is False
     assert result.passed is False
     text = bench.format_comparison(result)
-    assert "SPEEDUP 1.500 PASS" in text
+    assert "SPEEDUP 1.50 PASS" in text
     assert "P95 TTFA c=4: 21.0 ms vs baseline 20.0 ms FAIL" in text
 
 
-def test_compare_reports_requires_a_concurrency_4_level() -> None:
-    with pytest.raises(ValueError, match="concurrency=4"):
-        bench.compare_reports(
-            make_report({1: 4.0, 16: 5.0}), make_report({1: 4.0, 4: 5.0, 16: 5.0})
-        )
-    with pytest.raises(ValueError, match="concurrency=4"):
-        bench.compare_reports(
-            make_report({1: 4.0, 4: 5.0, 16: 5.0}), make_report({1: 4.0, 16: 5.0})
-        )
+def test_compare_reports_without_c4_reports_speedup_na() -> None:
+    first = bench.compare_reports(
+        make_report({1: 4.0, 16: 5.0}), make_report({1: 4.0, 4: 5.0, 16: 5.0})
+    )
+    second = bench.compare_reports(
+        make_report({1: 4.0, 4: 5.0, 16: 5.0}), make_report({1: 4.0, 16: 5.0})
+    )
+    assert first.speedup is None
+    assert second.speedup is None
+    assert "SPEEDUP n/a" in bench.format_comparison(first)
+    assert "SPEEDUP n/a" in bench.format_comparison(second)
 
 
-def test_compare_reports_requires_a_concurrency_16_level() -> None:
-    with pytest.raises(ValueError, match="concurrency=16"):
-        bench.compare_reports(make_report({1: 4.0}), make_report({1: 4.0, 16: 5.0}))
-    with pytest.raises(ValueError, match="concurrency=16"):
-        bench.compare_reports(make_report({1: 4.0, 16: 5.0}), make_report({1: 4.0}))
+def test_compare_reports_without_c16_reports_speedup_na() -> None:
+    first = bench.compare_reports(make_report({1: 4.0}), make_report({1: 4.0, 16: 5.0}))
+    second = bench.compare_reports(make_report({1: 4.0, 16: 5.0}), make_report({1: 4.0}))
+    assert first.speedup is None
+    assert second.speedup is None
+    assert "SPEEDUP n/a" in bench.format_comparison(first)
+    assert "SPEEDUP n/a" in bench.format_comparison(second)
 
 
 def test_bench_cli_compare_prints_ratios_and_verdict(

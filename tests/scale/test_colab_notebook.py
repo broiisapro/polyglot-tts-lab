@@ -50,7 +50,8 @@ def _ptl_invocations() -> list[list[Any]]:
                     args.extend(shlex.split(element.value))
                 else:
                     args.append("<dynamic>")
-            invocations.append(args)
+            assert args and args[0] == "ptl", "run_ptl calls must pass a full ptl command"
+            invocations.append(args[1:])
     return invocations
 
 

@@ -263,3 +263,35 @@ def test_cli_build_train_hours_caps_at_available(
     assert result.exit_code == 0, result.output
     assert "FLEURS train pa:" in result.output
     assert "available_hours=0.0033" in result.output
+
+
+def test_nested_val_applies_minimum_after_utmos(tmp_path: Path) -> None:
+    rows = [
+        cv_row(
+            index,
+            speaker=f"raw-client-{index % 40:03d}",
+            duration_s=3.0,
+            text="це тестове речення для перевірки якості звуку",
+        )
+        for index in range(80)
+    ]
+    archive = write_cv_archive(tmp_path / "uk", rows)
+    config = load_language_config(UK_CONFIG_PATH)
+    calls = 0
+
+    def scorer(audio: object) -> float:
+        nonlocal calls
+        calls += 1
+        return 1.0 if calls % 5 == 0 else 4.0
+
+    result = cv.prepare_cv(
+        config,
+        archive,
+        out_dir=tmp_path / "out",
+        utmos=scorer,
+        speaker_salt="s",
+        train_hours=0.02,
+    )
+    assert result.utmos_rejected > 0
+    assert len(result.val_rows) >= 20
+    assert {row.split for row in result.val_rows} == {"val"}

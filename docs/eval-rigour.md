@@ -35,6 +35,18 @@ Most stored manifests also carry `text_norm` values computed with the previous
 normaliser; rebuilding manifests or recomputing `normalize_for_eval(text, lang)`
 before leakage checks and rescoring avoids stale comparisons.
 
+## ASR transcripts and silence hallucinations
+
+Whisper's language is always forced. Both Whisper backends use the standard
+temperature fallback `(0.0, 0.2, 0.4, 0.6, 0.8, 1.0)` with
+`compression_ratio_threshold=2.4`, `logprob_threshold=-1.0` and
+`no_speech_threshold=0.6` (previously MLX fixed `temperature=0.0`, disabling
+those fallbacks). Near-silent outputs are therefore skipped or retried instead
+of being hallucinated into roughly twenty characters. Per-utterance rows in
+`results/eval/<code>.utts.jsonl` store `hypothesis_raw` and `hypothesis_norm` so
+impossible CERs can be audited from the transcript without the summary carrying
+transcript text.
+
 ## Code-switching evaluation (FR-2.4)
 
 ### Set format

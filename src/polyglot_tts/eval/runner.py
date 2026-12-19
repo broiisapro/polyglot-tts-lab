@@ -81,6 +81,8 @@ class UtteranceScore:
     short_output: bool = False
     scorer_error: str | None = None
     seed_index: int = 0
+    hypothesis_raw: str = ""
+    hypothesis_norm: str = ""
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -96,6 +98,8 @@ class UtteranceScore:
             "short_output": self.short_output,
             "scorer_error": self.scorer_error,
             "seed_index": self.seed_index,
+            "hypothesis_raw": self.hypothesis_raw,
+            "hypothesis_norm": self.hypothesis_norm,
         }
 
 
@@ -361,6 +365,8 @@ def _score_pass(
                 short_output=duration_s < MIN_SCORER_S,
                 scorer_error=row_scorer_error,
                 seed_index=seed_index,
+                hypothesis_raw=hypothesis,
+                hypothesis_norm=normalised,
             )
         )
     return _PassResult(

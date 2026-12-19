@@ -222,7 +222,7 @@ async def test_more_than_the_queue_depth_returns_busy_without_hanging(
     server_factory: Callable[..., LiveServer],
 ) -> None:
     server = server_factory(synthesizer=FakeSynthesizer(token_delay_s=0.01))
-    long_text = "x" * 300
+    long_text = "x" * 400
     sockets = []
     try:
         for index in range(40):
@@ -243,7 +243,7 @@ async def test_more_than_the_queue_depth_returns_busy_without_hanging(
 
         replies = await asyncio.gather(*(first_reply(websocket) for websocket in sockets))
         assert "timeout" not in replies
-        assert replies.count("busy") >= 1
+        assert replies.count("busy") == 7
     finally:
         await asyncio.gather(*(websocket.close() for websocket in sockets), return_exceptions=True)
 

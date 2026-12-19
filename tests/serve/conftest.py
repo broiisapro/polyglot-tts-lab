@@ -19,6 +19,7 @@ from polyglot_tts.fakes import FakeSynthesizer
 from polyglot_tts.serve.app import create_app
 from polyglot_tts.serve.batch_fake import BatchingFakeSynthesizer
 from polyglot_tts.serve.engine import Engine
+from polyglot_tts.serve.protocol import MAX_WS_MESSAGE_BYTES
 
 START_TIMEOUT_S = 20.0
 STOP_TIMEOUT_S = 30.0
@@ -91,6 +92,7 @@ def start_server(
         log_level="warning",
         lifespan="on",
         access_log=False,
+        ws_max_size=4 * MAX_WS_MESSAGE_BYTES,
     )
     server = uvicorn.Server(config)
     thread = threading.Thread(target=server.run, name="test-tts-server", daemon=True)

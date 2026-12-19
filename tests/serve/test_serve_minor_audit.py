@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import pytest
@@ -59,14 +59,14 @@ async def test_http_tts_non_package_exception_maps_to_internal(
     assert response.json()["code"] == "internal"
 
 
-def test_ws_non_package_exception_maps_to_internal() -> None:
+def test_ws_non_package_exception_maps_to_internal(monkeypatch: pytest.MonkeyPatch) -> None:
     engine = Engine(FakeSynthesizer())
 
     async def boom(request: SynthRequest) -> Any:
         del request
         raise RuntimeError("submit exploded")
 
-    engine.submit = boom
+    monkeypatch.setattr(cast(Any, engine), "submit", boom)
     app = create_app(engine)
     with TestClient(app, base_url="http://127.0.0.1") as client:
         with client.websocket_connect("/v1/stream") as websocket:

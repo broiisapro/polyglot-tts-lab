@@ -44,10 +44,9 @@ silently decoding with the wrong weights.
   request's analyzer, sliced to its valid prefix for prefill. This replaces
   the hooks that the single-request path installs on the shared backbone.
 - **Early finish and cancel**: a request that hits the stop token or
-  `max_new_tokens` is marked finished and its rows become zero dummy rows in
-  later forwards; it still occupies a cache row (static batch membership) but
-  cannot affect the other rows. `cancel(index)` does the same for a cancelled
-  request.
+  `max_new_tokens` is marked finished, its rows are dropped from the KV cache
+  and its slot is free for later continuous admission. `cancel(index)` does
+  the same for a cancelled request.
 - **Batch of one**: uses the same batched graph without padding; tiny-model
   tests verify bit-identical tokens, chunks and wav for the single-request
   stream. For batches of two or more, padding changes floating-point reduction
@@ -64,16 +63,17 @@ last request, or an exception during a forward.
 
 ### Constraints and next steps
 
-- The batch membership is fixed at construction: a new request waits for the
-  next batch (the micro-batching worker in `serve/` handles the queue and
-  fairness across languages).
-- One extra cache row pair per finished request remains in the forward until
-  the whole batch drains; acceptable for ≤ 4 requests and avoids reindexing the
-  cache mid-flight.
+- Continuous admission lets the micro-batching worker in `serve/` add
+  compatible queued requests to a running batch through `admit(req)`; finished
+  or cancelled rows are dropped and freed slots are reused. Old batches stop
+  admitting after `MAX_NEW_TOKENS` decode steps so same-language streams cannot
+  starve other languages.
+- Cache columns no active row uses are trimmed after drop/merge/admission, so
+  the cache stays bounded by the active prefills plus `MAX_NEW_TOKENS`; a
+  batch with no active rows closes and leaves no extra cache rows behind.
 - Unit tests run on the tiny CPU model; real-weight MPS TTFA/RTF measurements
   belong to the GPU benchmark tasks and are recorded in `results/bench/`.
-- `docs/latency.md` will gain the ONNX export notes and the streaming
-  first-chunk profile table as those tasks land.
+- The ONNX export notes and streaming first-chunk profile are recorded below.
 
 ## Micro-batching worker (FR-2.7)
 

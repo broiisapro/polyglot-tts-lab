@@ -533,12 +533,16 @@ def create_app(
         )
         try:
             result = await engine.synthesize(request)
+            pcm = float32_to_pcm16le(result.audio.samples)
+            return Response(
+                content=_wav_bytes(pcm, result.audio.sample_rate), media_type="audio/wav"
+            )
         except BusyError as exc:
             raise _HttpError(503, "busy", str(exc)) from exc
         except PolyglotTTSError as exc:
             raise _HttpError(422, error_code_for(exc), str(exc)) from exc
-        pcm = float32_to_pcm16le(result.audio.samples)
-        return Response(content=_wav_bytes(pcm, result.audio.sample_rate), media_type="audio/wav")
+        except Exception as exc:  # noqa: BLE001 - map unexpected failures to a wire error
+            raise _HttpError(500, "internal", "internal server error") from exc
 
     @app.websocket("/v1/stream")
     async def stream(websocket: WebSocket) -> None:
@@ -550,7 +554,7 @@ def create_app(
             await websocket.accept()
         except Exception:  # noqa: BLE001 - never accepted means nothing to do
             return
-        inbox: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        inbox: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue(maxsize=8)
         reader = asyncio.create_task(_read_messages(websocket, inbox))
         try:
             while True:
@@ -585,7 +589,17 @@ def create_app(
                             "synthesize messages are the only requests accepted while idle",
                         )
                         continue
-                    if not await _serve_request(websocket, engine, parsed, inbox):
+                    try:
+                        keep_serving = await _serve_request(websocket, engine, parsed, inbox)
+                    except Exception:  # noqa: BLE001 - map unexpected failures to a wire error
+                        await _send_error(
+                            websocket,
+                            parsed.request_id,
+                            "internal",
+                            "internal server error",
+                        )
+                        continue
+                    if not keep_serving:
                         break
                 elif kind == "cancel":
                     continue

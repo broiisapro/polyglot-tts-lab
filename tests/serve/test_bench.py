@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import contextlib
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
+import httpx
 import pytest
 import typer
 from typer.testing import CliRunner
@@ -187,6 +188,7 @@ def test_bench_cli_starts_a_local_server_when_no_url_is_given(
         return FakeSynthesizer(), "cpu"
 
     monkeypatch.setattr(serve_cli, "_build_synthesizer", fake_build)
+    monkeypatch.setattr(serve_cli, "_probe_running_server", lambda: False)
     out = tmp_path / "local.json"
     serve_cli.bench(concurrency="1", requests=1, out=out, url=None, texts=FIXTURE_TEXTS)
     captured = capsys.readouterr()
@@ -412,7 +414,7 @@ def test_bench_cli_probes_running_server_when_url_omitted(
         assert "127.0.0.1:8000" in url
         return make_report({1: 4.0})
 
-    monkeypatch.setattr(serve_cli.httpx, "get", fake_get)
+    monkeypatch.setattr(httpx, "get", fake_get)
     monkeypatch.setattr(serve_cli, "_local_server", forbidden_local_server)
     monkeypatch.setattr(serve_cli, "_run_bench", fake_run_bench)
     out = tmp_path / "running.json"
@@ -433,10 +435,10 @@ def test_bench_cli_falls_back_to_local_server_when_probe_fails(
     def fake_get(url: str, *, timeout: float | None = None) -> _FakeResponse:
         del timeout
         calls.append(url)
-        raise serve_cli.httpx.ConnectError("connection refused")
+        raise httpx.ConnectError("connection refused")
 
     @contextlib.contextmanager
-    def fake_local_server(**kwargs: object):
+    def fake_local_server(**kwargs: object) -> Iterator[str]:
         del kwargs
         yield "ws://127.0.0.1:12345"
 
@@ -447,7 +449,7 @@ def test_bench_cli_falls_back_to_local_server_when_probe_fails(
         seen.append(url)
         return make_report({1: 4.0})
 
-    monkeypatch.setattr(serve_cli.httpx, "get", fake_get)
+    monkeypatch.setattr(httpx, "get", fake_get)
     monkeypatch.setattr(serve_cli, "_local_server", fake_local_server)
     monkeypatch.setattr(serve_cli, "_run_bench", fake_run_bench)
     out = tmp_path / "local.json"

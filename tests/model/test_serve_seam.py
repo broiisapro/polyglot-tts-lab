@@ -29,13 +29,13 @@ BASE_TEXT = "ਸਤ ਸ੍ਰੀ ਅਕਾਲ"
 
 
 @pytest.fixture(scope="module")
-def client() -> Iterator[TestClient]:
+def client(tmp_path_factory: pytest.TempPathFactory) -> Iterator[TestClient]:
     model_config = load_model_config(REPO_ROOT / "configs/model.yaml")
     device = select_device(model_config)
     synth = ChatterboxSynth.from_config(
         model_config=model_config,
         tokenizer_dir=REPO_ROOT / "assets/tokenizer",
-        adapter_dir=REPO_ROOT / "artifacts/adapters",
+        adapter_dir=tmp_path_factory.mktemp("empty-adapters"),
         device=device,
     )
     engine = Engine(synth)

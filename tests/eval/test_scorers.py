@@ -42,6 +42,8 @@ def peak_frequency(audio: Audio) -> float:
 class SpyScorer:
     """Records every input and enforces the 16 kHz contract like a real scorer."""
 
+    name = "spy"
+
     def __init__(self) -> None:
         self.inputs: list[Audio] = []
 
@@ -96,19 +98,22 @@ def test_24k_input_resampled_to_16k(tmp_path: Path) -> None:
         english=None,
     )
     asr = SpyAsr()
-    spies = {
-        "asr": asr,
-        "sim_wavlm": SpyScorer(),
-        "sim_ecapa": SpyScorer(),
-        "utmos": SpyScorer(),
-    }
+    sim_wavlm = SpyScorer()
+    sim_ecapa = SpyScorer()
+    utmos = SpyScorer()
+    spies: list[tuple[str, SpyAsr | SpyScorer]] = [
+        ("asr", asr),
+        ("sim_wavlm", sim_wavlm),
+        ("sim_ecapa", sim_ecapa),
+        ("utmos", utmos),
+    ]
     metrics, rows = score_systems(
         [item],
         ScorerSet(
-            asr=asr,  # type: ignore[arg-type]
-            sim_wavlm=spies["sim_wavlm"],  # type: ignore[arg-type]
-            sim_ecapa=spies["sim_ecapa"],  # type: ignore[arg-type]
-            utmos=spies["utmos"],  # type: ignore[arg-type]
+            asr=asr,
+            sim_wavlm=sim_wavlm,
+            sim_ecapa=sim_ecapa,
+            utmos=utmos,
         ),
         lang="pa",
         whisper_code="pa",
@@ -118,7 +123,7 @@ def test_24k_input_resampled_to_16k(tmp_path: Path) -> None:
     )
     assert "base" in metrics
     assert rows and rows[0].system == "base"
-    for name, spy in spies.items():
+    for name, spy in spies:
         assert spy.inputs, name
         for seen in spy.inputs:
             assert seen.sample_rate == SCORER_SAMPLE_RATE

@@ -321,6 +321,7 @@ class ChatterboxSynth:
         self.s3gen = bundle.s3gen
         self.ve = bundle.ve
         self.device = bundle.device
+        expected_revision = source.revision if isinstance(source, ModelConfig) else None
         self._base_raw = bundle.tokenizer.tokenizer
         if isinstance(adapter_dir, str) and adapter_dir.startswith("hf://"):
             from polyglot_tts.model.adapters import resolve_adapter_source
@@ -348,6 +349,7 @@ class ChatterboxSynth:
             self._extended: tokenizer_ext.ExtendedTokenizer | None = None
             self.row_table: rows.TextRowTable | None = None
             self._warnings: list[str] = []
+            self._base_revision = expected_revision
             logger.warning(
                 "no tokenizer assets under %s: starting in base-only mode; "
                 "system='ft' will report no fine-tuned adapter",
@@ -357,6 +359,9 @@ class ChatterboxSynth:
             assets_dir = self._assets_dir
             self._plan = tokenizer_ext.load_plan(assets_dir)
             self._extended = tokenizer_ext.load_extended_tokenizer(assets_dir)
+            self._base_revision = (
+                expected_revision if expected_revision is not None else self._plan.base_revision
+            )
             if row_table is not None:
                 # The model was already extended (for example by the trainer on
                 # the same bundle); reuse its table instead of resizing twice.
@@ -461,9 +466,28 @@ class ChatterboxSynth:
             return
         if self._adapter_dir is None:
             raise UnsupportedLanguageError(f"no fine-tuned adapter for {language}")
-        lora_dir = self._adapter_dir / language / lora.ADAPTER_SUBDIR
+        adapter_root = self._adapter_dir / language
+        lora_dir = adapter_root / lora.ADAPTER_SUBDIR
         if not (lora_dir / "adapter_config.json").is_file():
             raise UnsupportedLanguageError(f"no fine-tuned adapter for {language}")
+        meta = lora.load_meta(adapter_root)
+        expected_sha = (
+            tokenizer_ext.tokenizer_sha256(self._assets_dir)
+            if self._assets_dir is not None
+            else None
+        )
+        actual_sha = meta.get("tokenizer_sha256")
+        if expected_sha is None or actual_sha != expected_sha:
+            raise ValueError(
+                f"adapter {language} tokenizer_sha256 mismatch: "
+                f"expected {expected_sha!r}, got {actual_sha!r}"
+            )
+        actual_revision = meta.get("base_revision")
+        if self._base_revision is not None and actual_revision != self._base_revision:
+            raise ValueError(
+                f"adapter {language} base_revision mismatch: "
+                f"expected {self._base_revision!r}, got {actual_revision!r}"
+            )
         lora.inject_saved_adapter(self.t3.tfmr, language, lora_dir)
         self._injected.append(language)
         self._lora_controller = None

@@ -116,6 +116,8 @@ class ExtensionPlan:
 
     base_vocab_size: int
     added_tokens: tuple[AddedToken, ...]
+    base_repo: str | None = None
+    base_revision: str | None = None
 
     @property
     def extended_vocab_size(self) -> int:
@@ -130,10 +132,12 @@ class ExtensionPlan:
         self, base_repo: str | None = None, base_revision: str | None = None
     ) -> dict[str, Any]:
         data: dict[str, Any] = {"schema_version": SCHEMA_VERSION}
-        if base_repo is not None:
-            data["base_repo"] = base_repo
-        if base_revision is not None:
-            data["base_revision"] = base_revision
+        resolved_repo = base_repo if base_repo is not None else self.base_repo
+        resolved_revision = base_revision if base_revision is not None else self.base_revision
+        if resolved_repo is not None:
+            data["base_repo"] = resolved_repo
+        if resolved_revision is not None:
+            data["base_revision"] = resolved_revision
         data["base_vocab_size"] = self.base_vocab_size
         data["extended_vocab_size"] = self.extended_vocab_size
         data["tokens"] = [entry.to_json() for entry in self.added_tokens]
@@ -153,7 +157,12 @@ class ExtensionPlan:
             )
             for entry in data["tokens"]
         )
-        return cls(base_vocab_size=int(data["base_vocab_size"]), added_tokens=entries)
+        return cls(
+            base_vocab_size=int(data["base_vocab_size"]),
+            added_tokens=entries,
+            base_repo=data.get("base_repo"),
+            base_revision=data.get("base_revision"),
+        )
 
 
 def plan_extension(

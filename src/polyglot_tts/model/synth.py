@@ -788,7 +788,6 @@ class ChatterboxSynth:
         chunk_tokens: int = 50,
     ) -> Iterator[FloatArray]:
         """Chunked synthesis following D-43; `close()` cancels the producer."""
-        torch.manual_seed(req.seed)
         return ChatterboxStream(self, req, first_chunk_tokens, chunk_tokens)
 
     def start_batch(
@@ -864,6 +863,11 @@ class ChatterboxSynth:
         repetition_penalty = RepetitionPenaltyLogitsProcessor(penalty=1.2)
         min_p_warper = MinPLogitsWarper(min_p=0.05)
         top_p_warper = TopPLogitsWarper(top_p=0.95)
+        try:
+            generator = torch.Generator(device=device.type)
+        except (RuntimeError, NotImplementedError):
+            generator = torch.Generator()
+        generator.manual_seed(req.seed)
 
         with torch.inference_mode():
             output = patched(
@@ -893,7 +897,7 @@ class ChatterboxSynth:
                 logits = min_p_warper(ids_for_proc, logits)
                 logits = top_p_warper(ids_for_proc, logits)
                 probs = torch.softmax(logits, dim=-1)
-                next_token = torch.multinomial(probs, num_samples=1)
+                next_token = torch.multinomial(probs, num_samples=1, generator=generator)
                 generated_ids = torch.cat([generated_ids, next_token], dim=1)
                 token_scalar = next_token.view(-1)[0]
                 token_id = int(token_scalar)

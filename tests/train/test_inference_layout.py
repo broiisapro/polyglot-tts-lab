@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 import torch
 
+from polyglot_tts.train.dataset import TextSpeechBatch
 from polyglot_tts.train.trainer import Trainer
 from tests.train.helpers import build_tiny_trainable, make_config, make_samples
 from tests.train.test_batching import disable_dropout
@@ -15,7 +16,7 @@ from tests.train.test_batching import disable_dropout
 
 def _capture_forward(
     monkeypatch: pytest.MonkeyPatch, trainer: Trainer, samples: list[Any]
-) -> tuple[torch.Tensor, torch.Tensor]:
+) -> tuple[torch.Tensor, TextSpeechBatch]:
     captured: dict[str, Any] = {}
 
     def capture(out: Any, batch: Any) -> tuple[torch.Tensor, torch.Tensor]:
@@ -25,7 +26,7 @@ def _capture_forward(
 
     monkeypatch.setattr(trainer, "_losses", capture)
     trainer._forward(samples)
-    return captured["speech_logits"], captured["batch"]
+    return cast(torch.Tensor, captured["speech_logits"]), cast(TextSpeechBatch, captured["batch"])
 
 
 def _inference_prefill_speech_logits(model: Any, trainer: Trainer, sample: Any) -> torch.Tensor:
@@ -56,7 +57,7 @@ def _inference_prefill_speech_logits(model: Any, trainer: Trainer, sample: Any) 
     )
     hidden = output.hidden_states[-1]
     speech_start = cond_emb.size(1) + text_tokens.size(1)
-    return t3.speech_head(hidden[:, speech_start:, :])
+    return cast(torch.Tensor, t3.speech_head(hidden[:, speech_start:, :]))
 
 
 def test_training_logits_match_the_inference_prefill_layout(

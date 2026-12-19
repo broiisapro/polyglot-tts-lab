@@ -38,6 +38,7 @@ from polyglot_tts.train.dataset import (
     collate,
     next_token_targets,
     pad_stack,
+    training_speech_targets,
 )
 from polyglot_tts.types import Audio
 
@@ -307,6 +308,7 @@ class Trainer:
             start_speech_token=self.model.t3.hp.start_speech_token,
             pad_multiple_text=self.config.pad_multiple_text,
             pad_multiple_speech=self.config.pad_multiple_speech,
+            start_speech_tokens=2,
         )
         shape = (
             batch.text_tokens.size(0),
@@ -325,7 +327,7 @@ class Trainer:
     def _sample_lengths(self, samples: list[PrecomputedSample]) -> list[int]:
         """Scored-token length per sample, used for bucketing and the budget."""
         return [
-            len(self._encode_text(sample.text)) + 1 + len(sample.speech_tokens)
+            len(self._encode_text(sample.text)) + 2 + len(sample.speech_tokens)
             for sample in samples
         ]
 
@@ -348,7 +350,7 @@ class Trainer:
 
     def _losses(self, out: Any, batch: TextSpeechBatch) -> tuple[torch.Tensor, torch.Tensor]:
         hp = self.model.t3.hp
-        speech_targets = next_token_targets(
+        speech_targets = training_speech_targets(
             batch.speech_tokens, batch.speech_token_lens, hp.stop_speech_token
         )
         text_targets = next_token_targets(
@@ -425,7 +427,14 @@ class Trainer:
         speech_emb = t3.speech_emb(batch.speech_tokens)
         if hp.input_pos_emb == "learned":
             text_emb = text_emb + t3.text_pos_emb(batch.text_tokens)
-            speech_emb = speech_emb + t3.speech_pos_emb(batch.speech_tokens)
+            # Inference assigns learned speech positions [0, 0, 1, ..., N] to
+            # the two BOS embeddings and the real speech tokens.
+            speech_positions = torch.clamp(
+                torch.arange(batch.speech_tokens.size(1), device=batch.speech_tokens.device) - 1,
+                min=0,
+                max=t3.speech_pos_emb.emb.num_embeddings - 1,
+            )
+            speech_emb = speech_emb + t3.speech_pos_emb.get_fixed_embedding(speech_positions)
         len_cond = cond_emb.size(1)
         if cond_emb.size(0) != text_emb.size(0):
             cond_emb = cond_emb.expand(text_emb.size(0), -1, -1)

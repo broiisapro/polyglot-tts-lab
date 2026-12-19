@@ -364,9 +364,11 @@ def _prepare_cv_nested(
 ) -> CvResult:
     """Nested-budget selection for the scaling curve (E8).
 
-    Val speakers are chosen once from all cheap-filtered candidates with the
-    same seeded whole-speaker rule regardless of `hours`, and their clips are
-    scored first so the val set is identical for every budget. The main
+    Whole val speakers are added in the same seeded few-clips-first order
+    regardless of `hours` until the val split holds the target
+    `max(20, round(0.02 * candidates))` UTMOS-passing clips (or the archive
+    cannot supply more while leaving a train clip), so the minimum applies
+    after UTMOS and the val set is identical for every budget. The main
     candidates are scored in a fixed round-robin sequence (round 0 is every
     speaker's first clip, round 1 their second, ...), which extends as a prefix
     when more clips pass the UTMOS bound; the per-speaker cap
@@ -384,22 +386,25 @@ def _prepare_cv_nested(
     durations = {clip.path: (clip.duration_ms or 0) / 1000.0 for clip in candidates}
     mean_duration = sum(durations.values()) / len(candidates)
     val_target = max(20, round(0.02 * len(candidates)))
-    val_speakers = _choose_val_speakers(by_speaker, speakers, target_clips=val_target)
-    val_clips = [
-        clip for speaker in speakers if speaker in val_speakers for clip in by_speaker[speaker]
-    ]
-
+    val_speakers: set[str] = set()
+    val_passed: list[tuple[CvClip, float]] = []
     scored = 0
     utmos_rejected = 0
-    val_passed: list[tuple[CvClip, float]] = []
-    for clip in val_clips:
-        audio = load_audio(root / "clips" / clip.path, target_sr=CV_FILTER_TARGET_SR)
-        scored += 1
-        if utmos(audio) < filters.min_utmos:
-            utmos_rejected += 1
-            rejected[UTMOS] += 1
-            continue
-        val_passed.append((clip, audio.duration_s))
+    remaining = len(candidates)
+    for speaker in speakers:
+        clips = by_speaker[speaker]
+        if len(val_passed) >= val_target or remaining - len(clips) < 1:
+            break
+        for clip in clips:
+            audio = load_audio(root / "clips" / clip.path, target_sr=CV_FILTER_TARGET_SR)
+            scored += 1
+            if utmos(audio) < filters.min_utmos:
+                utmos_rejected += 1
+                rejected[UTMOS] += 1
+                continue
+            val_passed.append((clip, audio.duration_s))
+        val_speakers.add(speaker)
+        remaining -= len(clips)
 
     main_by_speaker = {
         speaker: clips for speaker, clips in by_speaker.items() if speaker not in val_speakers

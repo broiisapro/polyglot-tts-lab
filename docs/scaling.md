@@ -62,12 +62,14 @@ For the curve to compare like with like, each larger training budget must
 contain the smaller budget's data. `ptl data prep-cv --train-hours <hours>`
 builds that nested subset for a Common Voice language:
 
-- **Same val set for every budget.** Whole val speakers are chosen once from
-  all cheap-filtered candidates by the seeded few-clips-first rule
-  (`max(20, round(0.02 × candidates))` clips, leaving at least one candidate
-  for train) and their clips are scored first, so the UTMOS-filtered val rows
-  are identical no matter which `--train-hours` value is requested. Train never
-  contains a val speaker.
+- **Same val set for every budget.** Whole val speakers are added in the
+  seeded few-clips-first order from the cheap-filtered candidates, leaving at
+  least one candidate for train, until the UTMOS-filtered val split holds the
+  target `max(20, round(0.02 × candidates))` passing clips. The minimum is
+  therefore applied after UTMOS (a speaker whose clips fail UTMOS is rejected
+  and further whole speakers are added), and the val rows are identical no
+  matter which `--train-hours` value is requested. Train never contains a val
+  speaker.
 - **Nested train sets.** Main candidates are ordered in a fixed round-robin
   sequence: round 0 holds every train speaker's first clip, round 1 every
   speaker's second clip, and so on (speakers ordered by seeded shuffle then

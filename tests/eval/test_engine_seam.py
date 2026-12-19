@@ -14,6 +14,7 @@ import pytest
 from typer.testing import CliRunner
 
 from polyglot_tts.audio import load_audio
+from polyglot_tts.eval import cli as eval_cli
 from polyglot_tts.eval.cli import app as eval_app
 from polyglot_tts.schemas import EvalSummary
 
@@ -21,7 +22,12 @@ PA_ITEMS = Path("tests/fixtures/fleurs_mini/pa/eval.jsonl")
 
 
 @pytest.mark.model
-def test_chatterbox_base_only_eval_writes_a_valid_summary(tmp_path: Path) -> None:
+def test_chatterbox_base_only_eval_writes_a_valid_summary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    empty_adapters = tmp_path / "adapters"
+    empty_adapters.mkdir()
+    monkeypatch.setattr(eval_cli, "DEFAULT_ADAPTERS_DIR", empty_adapters)
     out = tmp_path / "pa.json"
     result = CliRunner().invoke(
         eval_app,

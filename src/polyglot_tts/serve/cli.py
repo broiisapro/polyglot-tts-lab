@@ -159,6 +159,7 @@ def run_server(
         vocoder=vocoder,
         batching=batching,
         ws_idle_timeout_s=ws_idle_timeout_s,
+        host=host,
     )
     uvicorn.run(application, host=host, port=port)
 
@@ -303,6 +304,7 @@ class _LocalBenchServer:
             engine_name="chatterbox",
             vocoder=effective_vocoder,
             batching=self.batching,
+            host="127.0.0.1",
         )
         config = uvicorn.Config(
             application,

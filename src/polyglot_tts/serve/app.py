@@ -16,6 +16,7 @@ import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 import numpy as np
 import soundfile as sf
@@ -23,6 +24,7 @@ from fastapi import FastAPI, Request, WebSocket
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from polyglot_tts.errors import (
@@ -51,6 +53,22 @@ from polyglot_tts.serve.protocol import (
 )
 from polyglot_tts.serve.streaming import float32_to_pcm16le
 from polyglot_tts.types import SynthRequest
+
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+# Starlette's TrustedHostMiddleware splits the Host header on the first colon,
+# so an IPv6 bracket host arrives as "["; TestClient also uses "testserver".
+TRUSTED_LOCAL_HOSTS = ["localhost", "127.0.0.1", "[::1]", "[", "testserver"]
+
+
+def _origin_is_local(origin: str | None) -> bool:
+    if origin is None:
+        return True
+    try:
+        hostname = urlsplit(origin).hostname
+    except ValueError:
+        return False
+    return hostname is not None and hostname.lower() in LOOPBACK_HOSTS
+
 
 DEFAULT_WS_IDLE_TIMEOUT_S = 60.0
 MAX_ERROR_FIELD_CHARS = 64
@@ -431,6 +449,7 @@ def create_app(
     vocoder: str = "torch",
     batching: int = 1,
     ws_idle_timeout_s: float | None = DEFAULT_WS_IDLE_TIMEOUT_S,
+    host: str = "127.0.0.1",
 ) -> FastAPI:
     """Build the ASGI app around one engine instance."""
     if ws_idle_timeout_s is not None and ws_idle_timeout_s < 0:
@@ -455,6 +474,12 @@ def create_app(
         lifespan=lifespan,
     )
     app.add_middleware(BodySizeLimitMiddleware, max_bytes=MAX_REQUEST_BYTES)
+    if host.lower() in LOOPBACK_HOSTS:
+        app.add_middleware(
+            TrustedHostMiddleware,
+            allowed_hosts=list(TRUSTED_LOCAL_HOSTS),
+            www_redirect=False,
+        )
 
     @app.exception_handler(_HttpError)
     async def _on_http_error(_: Request, exc: _HttpError) -> JSONResponse:
@@ -517,6 +542,10 @@ def create_app(
 
     @app.websocket("/v1/stream")
     async def stream(websocket: WebSocket) -> None:
+        if not _origin_is_local(websocket.headers.get("origin")):
+            with contextlib.suppress(Exception):
+                await websocket.close(code=1008, reason="origin not allowed")
+            return
         try:
             await websocket.accept()
         except Exception:  # noqa: BLE001 - never accepted means nothing to do

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
+from typing import Literal
 
 import pytest
 import typer
@@ -26,8 +27,16 @@ def make_report(
     engine: str = "fake",
     *,
     ttfa_p95: dict[int, float] | None = None,
+    ttfa_p50: dict[int, float] | None = None,
+    rtf_p50: dict[int, float] | None = None,
+    rtf_p95: dict[int, float] | None = None,
+    system: Literal["base", "ft"] = "ft",
+    batching: int = 1,
 ) -> BenchReport:
     p95 = ttfa_p95 or {}
+    p50 = ttfa_p50 or {}
+    rtf50 = rtf_p50 or {}
+    rtf95 = rtf_p95 or {}
     return BenchReport(
         chip="Apple M5",
         memory_gb=32,
@@ -35,14 +44,15 @@ def make_report(
         torch="2.6.0",
         device="cpu",
         engine=engine,
-        system="ft",
+        system=system,
+        batching=batching,
         levels=[
             BenchLevel(
                 concurrency=concurrency,
                 requests=4,
                 errors=0,
-                ttfa_ms=Percentiles(p50=10.0, p95=p95.get(concurrency, 20.0)),
-                rtf=Percentiles(p50=0.5, p95=0.6),
+                ttfa_ms=Percentiles(p50=p50.get(concurrency, 10.0), p95=p95.get(concurrency, 20.0)),
+                rtf=Percentiles(p50=rtf50.get(concurrency, 0.5), p95=rtf95.get(concurrency, 0.6)),
                 audio_s_per_s=throughput,
             )
             for concurrency, throughput in levels.items()
@@ -236,14 +246,14 @@ def test_compare_reports_prints_per_level_ratios_and_speedup_verdicts() -> None:
     assert result.passed is True
     text = bench.format_comparison(result)
     assert "concurrency 1: ratio 1.25x" in text
-    assert "SPEEDUP 1.500 PASS" in text
+    assert "SPEEDUP 1.50 PASS" in text
     assert "P95 TTFA c=4: 20.0 ms vs baseline 20.0 ms PASS" in text
 
     slower = make_report({1: 4.0, 4: 5.0, 16: 7.4})
     result = bench.compare_reports(slower, baseline)
     assert result.speedup == pytest.approx(1.48)
     assert result.passed is False
-    assert "SPEEDUP 1.480 FAIL" in bench.format_comparison(result)
+    assert "SPEEDUP 1.48 FAIL" in bench.format_comparison(result)
 
 
 def test_compare_reports_p95_ttfa_at_c4_verdict() -> None:
@@ -261,26 +271,30 @@ def test_compare_reports_p95_ttfa_at_c4_verdict() -> None:
     assert result.ttfa_passed is False
     assert result.passed is False
     text = bench.format_comparison(result)
-    assert "SPEEDUP 1.500 PASS" in text
+    assert "SPEEDUP 1.50 PASS" in text
     assert "P95 TTFA c=4: 21.0 ms vs baseline 20.0 ms FAIL" in text
 
 
-def test_compare_reports_requires_a_concurrency_4_level() -> None:
-    with pytest.raises(ValueError, match="concurrency=4"):
-        bench.compare_reports(
-            make_report({1: 4.0, 16: 5.0}), make_report({1: 4.0, 4: 5.0, 16: 5.0})
-        )
-    with pytest.raises(ValueError, match="concurrency=4"):
-        bench.compare_reports(
-            make_report({1: 4.0, 4: 5.0, 16: 5.0}), make_report({1: 4.0, 16: 5.0})
-        )
+def test_compare_reports_without_c4_reports_speedup_na() -> None:
+    first = bench.compare_reports(
+        make_report({1: 4.0, 16: 5.0}), make_report({1: 4.0, 4: 5.0, 16: 5.0})
+    )
+    second = bench.compare_reports(
+        make_report({1: 4.0, 4: 5.0, 16: 5.0}), make_report({1: 4.0, 16: 5.0})
+    )
+    assert first.speedup is None
+    assert second.speedup is None
+    assert "SPEEDUP n/a" in bench.format_comparison(first)
+    assert "SPEEDUP n/a" in bench.format_comparison(second)
 
 
-def test_compare_reports_requires_a_concurrency_16_level() -> None:
-    with pytest.raises(ValueError, match="concurrency=16"):
-        bench.compare_reports(make_report({1: 4.0}), make_report({1: 4.0, 16: 5.0}))
-    with pytest.raises(ValueError, match="concurrency=16"):
-        bench.compare_reports(make_report({1: 4.0, 16: 5.0}), make_report({1: 4.0}))
+def test_compare_reports_without_c16_reports_speedup_na() -> None:
+    first = bench.compare_reports(make_report({1: 4.0}), make_report({1: 4.0, 16: 5.0}))
+    second = bench.compare_reports(make_report({1: 4.0, 16: 5.0}), make_report({1: 4.0}))
+    assert first.speedup is None
+    assert second.speedup is None
+    assert "SPEEDUP n/a" in bench.format_comparison(first)
+    assert "SPEEDUP n/a" in bench.format_comparison(second)
 
 
 def test_bench_cli_compare_prints_ratios_and_verdict(
@@ -381,3 +395,91 @@ def test_default_output_path_uses_the_chip_slug(monkeypatch: pytest.MonkeyPatch)
     assert serve_cli._resolved_out(placeholder) == Path("results/bench/apple-m9-pro.json")
     custom = Path("/tmp/custom-bench.json")
     assert serve_cli._resolved_out(custom) == custom
+
+
+def test_compare_reports_c16_only_reports_ratios_and_speedup_na() -> None:
+    baseline = make_report(
+        {1: 4.0, 16: 5.0},
+        ttfa_p50={1: 10.0, 16: 12.0},
+        rtf_p50={1: 0.5, 16: 0.55},
+    )
+    current = make_report(
+        {1: 5.0, 16: 7.5},
+        ttfa_p50={1: 9.0, 16: 11.0},
+        rtf_p50={1: 0.4, 16: 0.5},
+    )
+
+    result = bench.compare_reports(current, baseline)
+    assert [(row.concurrency, row.ratio) for row in result.levels] == [
+        (1, 1.25),
+        (16, 1.5),
+    ]
+    assert result.speedup is None
+    assert result.passed is True
+    text = bench.format_comparison(result)
+    assert "SPEEDUP n/a" in text
+    assert "TTFA p50" in text
+    assert "TTFA p95" in text
+    assert "RTF p50" in text
+    assert "RTF p95" in text
+
+
+def test_compare_reports_c1_only_has_ratios_and_speedup_na() -> None:
+    baseline = make_report({1: 4.0}, ttfa_p50={1: 10.0}, rtf_p95={1: 0.6})
+    current = make_report({1: 3.0}, ttfa_p50={1: 12.0}, rtf_p95={1: 0.5})
+
+    result = bench.compare_reports(current, baseline)
+    assert len(result.levels) == 1
+    row = result.levels[0]
+    assert row.concurrency == 1
+    assert row.ratio == pytest.approx(0.75)
+    assert row.ttfa_p50_ratio == pytest.approx(1.2)
+    assert row.ttfa_p95_ratio == pytest.approx(1.0)
+    assert row.rtf_p50_ratio == pytest.approx(1.0)
+    assert row.rtf_p95_ratio == pytest.approx(0.5 / 0.6)
+    assert result.speedup is None
+    assert result.passed is True
+    assert "SPEEDUP n/a" in bench.format_comparison(result)
+
+
+def test_compare_reports_refuses_incompatible_baseline() -> None:
+    current = make_report({1: 4.0, 4: 5.0, 16: 5.0})
+    with pytest.raises(ValueError, match="system"):
+        bench.compare_reports(current, make_report({1: 4.0, 4: 5.0, 16: 5.0}, system="base"))
+    with pytest.raises(ValueError, match="batching"):
+        bench.compare_reports(current, make_report({1: 4.0, 4: 5.0, 16: 5.0}, batching=2))
+
+
+def test_format_comparison_truncates_speedup_but_gates_on_exact_value() -> None:
+    baseline = make_report({4: 5.0, 16: 5.0})
+    near_threshold = make_report({4: 5.0, 16: 7.499})
+    result = bench.compare_reports(near_threshold, baseline)
+    assert result.speedup == pytest.approx(1.4998)
+    assert result.speedup_passed is False
+    assert "SPEEDUP 1.49 FAIL" in bench.format_comparison(result)
+
+    exact = bench.compare_reports(make_report({4: 5.0, 16: 7.5}), baseline)
+    assert exact.speedup_passed is True
+    assert "SPEEDUP 1.50 PASS" in bench.format_comparison(exact)
+
+
+def test_bench_cli_writes_report_when_compare_rejects_baseline(
+    live_server: LiveServer, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    baseline_path = tmp_path / "baseline.json"
+    baseline = make_report({1: 4.0, 4: 5.0, 16: 5.0}, system="base")
+    baseline_path.write_text(baseline.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    out = tmp_path / "current.json"
+
+    with pytest.raises(typer.Exit) as exit_info:
+        serve_cli.bench(
+            concurrency="1,4,16",
+            requests=2,
+            out=out,
+            url=live_server.ws_url,
+            texts=FIXTURE_TEXTS,
+            compare=baseline_path,
+        )
+    assert exit_info.value.exit_code == 1
+    assert out.exists()
+    assert "wrote " in capsys.readouterr().out

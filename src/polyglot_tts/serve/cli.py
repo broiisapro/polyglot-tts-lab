@@ -431,7 +431,6 @@ def bench(
                     batching=batching,
                 )
             )
-        comparison = bench_mod.compare_reports(report, baseline) if baseline is not None else None
     except _CLIENT_FAILURES as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
@@ -439,7 +438,13 @@ def bench(
     bench_mod.write_report(report, out_path)
     typer.echo(f"wrote {out_path}")
     typer.echo(bench_mod.format_table(report))
-    if comparison is not None:
+    comparison = None
+    if baseline is not None:
+        try:
+            comparison = bench_mod.compare_reports(report, baseline)
+        except _CLIENT_FAILURES as exc:
+            typer.echo(f"error: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
         typer.echo(bench_mod.format_comparison(comparison))
     errors = sum(level.errors for level in report.levels)
     if errors:

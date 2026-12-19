@@ -43,10 +43,12 @@ SPECIAL = {"[STOP]", "[UNK]", "[SPACE]", "[START]"}
 BASE_VOCAB_SIZE = 300
 
 
-def make_base_tokenizer(tmp_path: Path, extra: list[str] | None = None) -> Path:
+def make_base_tokenizer(
+    tmp_path: Path, extra: list[str] | None = None, *, vocab_size: int = BASE_VOCAB_SIZE
+) -> Path:
     tmp_path.mkdir(parents=True, exist_ok=True)
     tokens = list(BASE_TOKENS) + list(extra or [])
-    while len(tokens) < BASE_VOCAB_SIZE:
+    while len(tokens) < vocab_size:
         tokens.append(f"[fill{len(tokens):03d}]")
     vocab = {token: index for index, token in enumerate(tokens)}
     data: dict[str, Any] = {

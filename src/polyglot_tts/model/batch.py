@@ -85,25 +85,10 @@ def _make_generator(seed: int, device: torch.device) -> torch.Generator:
 
 
 def _new_alignment_analyzer(text_tokens_slice: tuple[int, int], eos_idx: int) -> Any:
-    """An `AlignmentStreamAnalyzer` without hooks; attention maps are fed in."""
-    from chatterbox.models.t3.inference.alignment_stream_analyzer import (
-        AlignmentStreamAnalyzer,
-    )
+    """A hook-free guarded alignment analyzer; attention maps are fed in."""
+    from polyglot_tts.model.alignment import new_unhooked_analyzer
 
-    analyzer = AlignmentStreamAnalyzer.__new__(AlignmentStreamAnalyzer)
-    analyzer.text_tokens_slice = tuple(text_tokens_slice)
-    analyzer.eos_idx = eos_idx
-    first, last = analyzer.text_tokens_slice
-    analyzer.alignment = torch.zeros(0, last - first)
-    analyzer.curr_frame_pos = 0
-    analyzer.text_position = 0
-    analyzer.started = False
-    analyzer.started_at = None
-    analyzer.complete = False
-    analyzer.completed_at = None
-    analyzer.generated_tokens = []
-    analyzer.last_aligned_attns = [None, None, None]
-    return analyzer
+    return new_unhooked_analyzer(text_tokens_slice, eos_idx)
 
 
 class BatchedDecoder:

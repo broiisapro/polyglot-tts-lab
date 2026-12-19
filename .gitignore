@@ -8,7 +8,9 @@
 !/data/eval/codeswitch/
 /artifacts/
 /site/dist/
+# MOS kit keys are private; raw ratings stay local too.
 /mos/kits/*/key.json
+/mos/ratings/
 
 # Python
 /.venv/

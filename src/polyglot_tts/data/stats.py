@@ -2,11 +2,12 @@
 
 Hours, clips and speakers come from the train and val manifests; the character
 inventory also includes the evaluation subset, because the extended tokenizer
-must cover train, val, eval and full-test text. A character counts as covered
-only when it is itself a one-character token in
-`assets/tokenizer/mtl_extended.json`; characters that merely occur inside
-longer token strings, metadata keys or special tokens do not count. When the
-tokenizer file does not exist the output says `uncovered=n/a`.
+must cover train, val, eval and full-test text. Text is NFC-normalised and
+lowercased before building the inventory, matching the tokenizer's encoding
+path. A character counts as covered only when it is itself a one-character
+token in `assets/tokenizer/mtl_extended.json`; characters that merely occur
+inside longer token strings, metadata keys or special tokens do not count. When
+the tokenizer file does not exist the output says `uncovered=n/a`.
 """
 
 from __future__ import annotations
@@ -75,7 +76,7 @@ def tokenizer_characters(path: str | Path) -> set[str] | None:
 def _character_inventory(texts: list[str]) -> set[str]:
     inventory: set[str] = set()
     for text in texts:
-        inventory.update(unicodedata.normalize("NFC", text))
+        inventory.update(unicodedata.normalize("NFC", text).lower())
     return inventory
 
 

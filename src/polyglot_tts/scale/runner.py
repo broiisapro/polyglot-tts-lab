@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -15,6 +16,7 @@ from polyglot_tts.data import cv as data_cv
 from polyglot_tts.eval import cli as eval_cli
 from polyglot_tts.eval.scaling import ScalingPoint
 from polyglot_tts.model import loader as model_loader
+from polyglot_tts.scale.session import language_lock
 from polyglot_tts.train import dataset as train_dataset
 from polyglot_tts.train import precompute as train_precompute
 from polyglot_tts.train import trainer as train_trainer
@@ -57,6 +59,55 @@ def _discover_cv_archive(data_root: Path) -> Path:
     )
 
 
+def first_100_s_per_step(metrics_path: str | Path, *, limit: int = 100) -> float | None:
+    """Mean `step_s` over the first `limit` trainer metric rows, or None if incomplete."""
+    path = Path(metrics_path)
+    if not path.is_file():
+        return None
+    values: list[float] = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            row = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(row, dict):
+            continue
+        value = row.get("step_s")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            continue
+        if not math.isfinite(float(value)):
+            continue
+        values.append(float(value))
+        if len(values) >= limit:
+            break
+    if len(values) < limit:
+        return None
+    return sum(values) / len(values)
+
+
+def _print_first_100_if_ready(metrics_path: Path, printed: list[bool]) -> None:
+    if printed[0]:
+        return
+    average = first_100_s_per_step(metrics_path)
+    if average is None:
+        return
+    print(
+        f"measured_s_per_step_100={average:.4f} s/step over first 100 training steps",
+        flush=True,
+    )
+    printed[0] = True
+
+
+def _watch_first_100(metrics_path: Path, stop: threading.Event, printed: list[bool]) -> None:
+    while not stop.is_set():
+        _print_first_100_if_ready(metrics_path, printed)
+        if printed[0]:
+            return
+        stop.wait(0.25)
+
+
 def run_local_scale(
     lang: str,
     hours: float,
@@ -71,8 +122,57 @@ def run_local_scale(
     device: str | None = None,
     seed: int = 1337,
     utmos_device: str = "cpu",
+    lock_dir: Path | None = None,
+    session_id: str = "local",
 ) -> LocalScaleResult:
     """Build nested data, train and evaluate one scaling budget locally."""
+    if lock_dir is not None:
+        with language_lock(lock_dir, lang, session_id):
+            return _run_local_scale_unlocked(
+                lang,
+                hours,
+                archive=archive,
+                data_root=data_root,
+                artifacts_root=artifacts_root,
+                results_root=results_root,
+                configs_root=configs_root,
+                tokenizer_dir=tokenizer_dir,
+                eval_items_dir=eval_items_dir,
+                device=device,
+                seed=seed,
+                utmos_device=utmos_device,
+            )
+    return _run_local_scale_unlocked(
+        lang,
+        hours,
+        archive=archive,
+        data_root=data_root,
+        artifacts_root=artifacts_root,
+        results_root=results_root,
+        configs_root=configs_root,
+        tokenizer_dir=tokenizer_dir,
+        eval_items_dir=eval_items_dir,
+        device=device,
+        seed=seed,
+        utmos_device=utmos_device,
+    )
+
+
+def _run_local_scale_unlocked(
+    lang: str,
+    hours: float,
+    *,
+    archive: Path | None = None,
+    data_root: Path = DEFAULT_DATA_ROOT,
+    artifacts_root: Path = DEFAULT_ARTIFACTS_ROOT,
+    results_root: Path = DEFAULT_RESULTS_ROOT,
+    configs_root: Path = DEFAULT_CONFIGS_ROOT,
+    tokenizer_dir: Path = DEFAULT_TOKENIZER_DIR,
+    eval_items_dir: Path | None = None,
+    device: str | None = None,
+    seed: int = 1337,
+    utmos_device: str = "cpu",
+) -> LocalScaleResult:
     if not math.isfinite(float(hours)) or float(hours) <= 0.0:
         raise ValueError(f"hours must be finite and positive, got {hours}")
     requested = float(hours)
@@ -165,7 +265,21 @@ def run_local_scale(
         manifest_sha256=manifest_sha,
         max_steps=steps,
     )
-    train_result = trainer.train(train_samples, val_samples)
+    metrics_path = run_dir / "metrics.jsonl"
+    printed_timing = [False]
+    stop_watch = threading.Event()
+    watcher = threading.Thread(
+        target=_watch_first_100,
+        args=(metrics_path, stop_watch, printed_timing),
+        daemon=True,
+    )
+    watcher.start()
+    try:
+        train_result = trainer.train(train_samples, val_samples)
+    finally:
+        stop_watch.set()
+        watcher.join(timeout=1.0)
+    _print_first_100_if_ready(metrics_path, printed_timing)
     result_steps = int(getattr(train_result, "steps", steps) or steps)
 
     summary_path = (

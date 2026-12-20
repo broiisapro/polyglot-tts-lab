@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, field_validator
 
 LANGUAGES = ("pa", "ta", "bn", "ur", "fa", "uk", "vi", "ro")
 
@@ -37,6 +37,14 @@ class ModelConfig(BaseModel):
     files: list[str]
     devices: list[Literal["mps", "cpu", "cuda"]] = ["mps", "cpu"]
     dtype: Literal["fp32", "bf16"] = "fp32"
+    repetition_stop: int | str = 2
+
+    @field_validator("repetition_stop")
+    @classmethod
+    def _validate_repetition_stop(cls, value: int | str) -> int | str:
+        from polyglot_tts.model.repetition import normalize_repetition_stop
+
+        return normalize_repetition_stop(value)
 
 
 class CvFilters(BaseModel):

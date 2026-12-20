@@ -9,13 +9,14 @@ import time
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import httpx
 import typer
 import websockets
 
 from polyglot_tts.fakes import FakeSynthesizer
+from polyglot_tts.model.repetition import normalize_repetition_stop
 from polyglot_tts.schemas import BenchReport
 from polyglot_tts.serve import bench as bench_mod
 from polyglot_tts.serve import client
@@ -63,6 +64,16 @@ def _probe_running_server() -> bool:
     except ValueError:
         return False
     return isinstance(payload, dict) and payload.get("status") == "ok"
+
+
+def validate_repetition_stop(repetition_stop: int | str | None) -> int | str | None:
+    """Validate and canonicalise an optional repetition-stop override."""
+    if repetition_stop is None:
+        return None
+    try:
+        return normalize_repetition_stop(repetition_stop)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from exc
 
 
 def validate_batching(batching: int) -> None:
@@ -122,6 +133,11 @@ def serve(
         "--ws-idle-timeout-s",
         help="Close idle WebSocket connections after this many seconds (0 disables).",
     ),
+    repetition_stop: str | None = typer.Option(
+        None,
+        "--repetition-stop",
+        help="Repetition stop rule: 2 (upstream), N>=3, aligned80, or N@alignedP.",
+    ),
 ) -> None:
     """Start the streaming TTS API server."""
     if engine not in ("chatterbox", "fake"):
@@ -132,7 +148,13 @@ def serve(
         raise typer.BadParameter("--token-delay-ms must not be negative")
     if ws_idle_timeout_s < 0:
         raise typer.BadParameter("--ws-idle-timeout-s must not be negative")
-    synthesizer, device = _build_synthesizer(engine, token_delay_ms, adapter=adapter)
+    resolved_repetition = validate_repetition_stop(repetition_stop)
+    if resolved_repetition is None:
+        synthesizer, device = _build_synthesizer(engine, token_delay_ms, adapter=adapter)
+    else:
+        synthesizer, device = _build_synthesizer(
+            engine, token_delay_ms, adapter=adapter, repetition_stop=resolved_repetition
+        )
     synthesizer = _ensure_batching(
         synthesizer, batching, token_delay_ms / 1000.0, engine_name=engine
     )
@@ -188,15 +210,24 @@ def run_server(
 
 
 def _build_synthesizer(
-    engine_name: str, token_delay_ms: int, adapter: str | None = None
+    engine_name: str,
+    token_delay_ms: int,
+    adapter: str | None = None,
+    *,
+    repetition_stop: int | str | None = None,
 ) -> tuple[StreamingSynthesizer, str]:
     """Construct the selected engine; the real model is imported lazily."""
     if engine_name == "fake":
-        return FakeSynthesizer(token_delay_s=token_delay_ms / 1000.0), "cpu"
-    return _load_chatterbox_synth(adapter)
+        fake = FakeSynthesizer(token_delay_s=token_delay_ms / 1000.0)
+        if repetition_stop is not None:
+            cast(Any, fake).repetition_stop = normalize_repetition_stop(repetition_stop)
+        return fake, "cpu"
+    return _load_chatterbox_synth(adapter, repetition_stop=repetition_stop)
 
 
-def _load_chatterbox_synth(adapter: str | None = None) -> tuple[StreamingSynthesizer, str]:
+def _load_chatterbox_synth(
+    adapter: str | None = None, *, repetition_stop: int | str | None = None
+) -> tuple[StreamingSynthesizer, str]:
     """Build the real synthesizer from the pinned model config.
 
     The import is inside the function so the fake engine never touches model
@@ -215,9 +246,12 @@ def _load_chatterbox_synth(adapter: str | None = None) -> tuple[StreamingSynthes
 
     model_config = load_model_config(_model_config_path())
     device = _select_device(model_config.devices)
-    if adapter is None:
-        return ChatterboxSynth(model_config, device=device), device
-    return ChatterboxSynth(model_config, device=device, adapter_dir=adapter), device
+    kwargs: dict[str, Any] = {"device": device}
+    if adapter is not None:
+        kwargs["adapter_dir"] = adapter
+    if repetition_stop is not None:
+        kwargs["repetition_stop"] = normalize_repetition_stop(repetition_stop)
+    return ChatterboxSynth(model_config, **kwargs), device
 
 
 def _model_config_path() -> Path:
@@ -298,12 +332,14 @@ class _LocalBenchServer:
         export_dir: Path = DEFAULT_EXPORT_DIR,
         synthesizer: StreamingSynthesizer | None = None,
         device: str | None = None,
+        repetition_stop: int | str | None = None,
     ) -> None:
         self.vocoder = vocoder
         self.batching = batching
         self.export_dir = export_dir
         self._synthesizer = synthesizer
         self._device = device
+        self.repetition_stop = repetition_stop
         self._server: Any = None
         self._thread: threading.Thread | None = None
 
@@ -316,8 +352,16 @@ class _LocalBenchServer:
         if self._synthesizer is not None:
             synthesizer = self._synthesizer
             device = self._device or "cpu"
-        else:
+            if self.repetition_stop is not None:
+                cast(Any, synthesizer).repetition_stop = normalize_repetition_stop(
+                    self.repetition_stop
+                )
+        elif self.repetition_stop is None:
             synthesizer, device = _build_synthesizer("chatterbox", 0)
+        else:
+            synthesizer, device = _build_synthesizer(
+                "chatterbox", 0, repetition_stop=self.repetition_stop
+            )
         synthesizer = _ensure_batching(synthesizer, self.batching, engine_name="chatterbox")
         effective_vocoder = _attach_vocoder(synthesizer, self.vocoder, self.export_dir)
         engine = Engine(synthesizer, batching=self.batching)
@@ -367,10 +411,19 @@ class _LocalBenchServer:
 
 @contextmanager
 def _local_server(
-    *, vocoder: str, batching: int, export_dir: Path = DEFAULT_EXPORT_DIR
+    *,
+    vocoder: str,
+    batching: int,
+    export_dir: Path = DEFAULT_EXPORT_DIR,
+    repetition_stop: int | str | None = None,
 ) -> Iterator[str]:
     """Run a local server for one benchmark and yield its WebSocket URL."""
-    server = _LocalBenchServer(vocoder=vocoder, batching=batching, export_dir=export_dir)
+    server = _LocalBenchServer(
+        vocoder=vocoder,
+        batching=batching,
+        export_dir=export_dir,
+        repetition_stop=repetition_stop,
+    )
     url = server.start()
     try:
         yield url
@@ -405,6 +458,7 @@ def bench(
     batching: int = 1,
     compare: Path | None = None,
     export_dir: Path = DEFAULT_EXPORT_DIR,
+    repetition_stop: int | str | None = None,
 ) -> None:
     """Concurrent WebSocket benchmark; delegated to by `ptl bench`.
 
@@ -423,6 +477,7 @@ def bench(
     if batching < 1:
         raise typer.BadParameter(f"--batching must be at least 1, got {batching}")
     levels = _parse_concurrency(concurrency)
+    resolved_repetition = validate_repetition_stop(repetition_stop)
     target_url = url
     if target_url is None:
         validate_vocoder(engine)
@@ -434,9 +489,14 @@ def bench(
         bench_texts = bench_mod.load_texts(_resolved_texts(texts))
         baseline = bench_mod.load_report(compare) if compare is not None else None
         if target_url is None:
-            with _local_server(
-                vocoder=engine, batching=batching, export_dir=export_dir
-            ) as local_url:
+            local_kwargs: dict[str, Any] = {
+                "vocoder": engine,
+                "batching": batching,
+                "export_dir": export_dir,
+            }
+            if resolved_repetition is not None:
+                local_kwargs["repetition_stop"] = resolved_repetition
+            with _local_server(**local_kwargs) as local_url:
                 report = asyncio.run(
                     _run_bench(
                         local_url,

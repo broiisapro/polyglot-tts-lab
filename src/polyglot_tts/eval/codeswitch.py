@@ -83,6 +83,7 @@ class CodeSwitchResult(BaseModel):
     systems: dict[str, CodeSwitchSystemMetrics]
     adapter: AdapterInfo
     base_model: BaseModelInfo
+    repetition_stop: int | str = 2
     git_sha: str
     created_at: str
 
@@ -501,6 +502,7 @@ def run_codeswitch(
     base_model: BaseModelInfo,
     git_sha: str,
     created_at: str | None = None,
+    repetition_stop: int | str = 2,
 ) -> tuple[CodeSwitchResult, list[CodeSwitchUtteranceScore]]:
     """Synthesise, release the model, score and build the result."""
     requested = tuple(system for system in systems if system != "gt")
@@ -544,6 +546,7 @@ def run_codeswitch(
         systems=metrics,
         adapter=adapter,
         base_model=base_model,
+        repetition_stop=repetition_stop,
         git_sha=git_sha,
         created_at=created_at if created_at is not None else utc_now(),
     )

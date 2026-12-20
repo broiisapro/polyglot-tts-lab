@@ -11,3 +11,4 @@ devices:
   - mps
   - cpu
 dtype: fp32
+repetition_stop: 2

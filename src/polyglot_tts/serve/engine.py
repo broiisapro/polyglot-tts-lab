@@ -19,7 +19,7 @@ import time
 from collections import deque
 from collections.abc import AsyncGenerator, Callable, Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any, Protocol, cast
 
 from polyglot_tts.errors import PolyglotTTSError
 from polyglot_tts.types import FloatArray, StreamingSynthesizer, SynthRequest, SynthResult
@@ -310,6 +310,11 @@ class Engine:
     def watermarked(self) -> bool:
         """Whether the synthesizer watermarks its output."""
         return bool(getattr(self._synth, "watermarked", False))
+
+    @property
+    def repetition_stop(self) -> int | str:
+        """The repetition-stop rule reported by the synthesizer."""
+        return cast(int | str, getattr(self._synth, "repetition_stop", 2))
 
     @property
     def queue_depth(self) -> int:

@@ -84,11 +84,13 @@ def _make_generator(seed: int, device: torch.device) -> torch.Generator:
     return generator.manual_seed(seed)
 
 
-def _new_alignment_analyzer(text_tokens_slice: tuple[int, int], eos_idx: int) -> Any:
+def _new_alignment_analyzer(
+    text_tokens_slice: tuple[int, int], eos_idx: int, *, repetition_stop: Any = None
+) -> Any:
     """A hook-free guarded alignment analyzer; attention maps are fed in."""
     from polyglot_tts.model.alignment import new_unhooked_analyzer
 
-    return new_unhooked_analyzer(text_tokens_slice, eos_idx)
+    return new_unhooked_analyzer(text_tokens_slice, eos_idx, repetition_stop=repetition_stop)
 
 
 class BatchedDecoder:
@@ -132,6 +134,9 @@ class BatchedDecoder:
         self._max_new_tokens = (
             generate.MAX_NEW_TOKENS if max_new_tokens is None else int(max_new_tokens)
         )
+        from polyglot_tts.model.repetition import parse_repetition_stop
+
+        self._repetition_rule = parse_repetition_stop(getattr(synth, "repetition_stop", 2))
         if self._max_new_tokens < 1:
             raise ValueError("max_new_tokens must be positive")
         self._needs_alignment = bool(self._t3.hp.is_multilingual)
@@ -214,6 +219,7 @@ class BatchedDecoder:
             analyzer = _new_alignment_analyzer(
                 (int(len_cond), int(len_cond) + text_len),
                 int(t3.hp.stop_speech_token),
+                repetition_stop=self._repetition_rule,
             )
         return _RequestState(
             index=index,

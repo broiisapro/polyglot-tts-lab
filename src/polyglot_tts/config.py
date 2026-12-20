@@ -123,6 +123,8 @@ class TrainConfig(BaseModel):
     train_hours: float | None = None
     ckpt_every: int = 250
     eval_every: int = 250
+    early_stop_patience: int = 0
+    early_stop_min_steps: int = 0
     seed: int = 1337
     loss: LossWeights = LossWeights()
     device: Literal["mps", "cpu", "cuda"] = "mps"

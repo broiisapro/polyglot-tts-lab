@@ -508,6 +508,7 @@ def create_app(
             "engine": engine_name,
             "vocoder": vocoder,
             "batching": batching,
+            "repetition_stop": engine.repetition_stop,
             "sample_rate": engine.sample_rate,
             "watermarked": engine.watermarked,
         }

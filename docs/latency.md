@@ -377,3 +377,54 @@ this 2-layer tiny model, so its ceiling is higher than 82%, but the same host
 overheads lower `r`. Real-weight TTFA is measured by the GPU benchmark task;
 this tiny-profile bound plus the GPU benchmark conversion findings are why T3
 decoder export remains deferred.
+
+## Repetition-stop truncation audit
+
+Run-5 FLEURS results (`results/eval/<lang>.utts.jsonl`, 100 utterances per
+language) show that the upstream alignment analyzer's repetition rule stops
+many sentences before the text is finished. The table counts outputs whose
+normalised transcript is under 60 % or 80 % of the normalised reference
+length, the `short_output` flag, runaways (audio longer than twice `gt`), and
+the `forcing EOS ... token_repetition=True` log lines per language:
+
+| Language | base <60 % | ft <60 % | base <80 % | ft <80 % | base short / runaway | ft short / runaway | forced token_repetition lines |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| uk | 17 | 15 | 25 | 22 | 3 / 0 | 0 / 0 | 189 |
+| ro | 37 | 23 | 44 | 26 | 3 / 0 | 6 / 0 | 183 |
+| pa | 40 | 10 | 62 | 24 | 7 / 12 | 3 / 0 | 196 |
+| ta | 73 | 18 | 79 | 19 | 1 / 7 | 0 / 0 | 189 |
+| bn | 47 | 11 | 63 | 22 | 10 / 9 | 0 / 0 | 181 |
+
+Forced token-repetition stops occur 181–196 times per language across base
+and ft (~0.9–1.0 per utterance). Upstream does not gate `token_repetition` on
+the alignment reaching the end of the text; old eval logs did not record
+`text_position`, so the runner now logs the analyzer's `text_position`,
+text length, alignment percentage, speech-token count and configured
+`repetition_stop` value at every token-repetition forced stop. Parsing the
+`Sampling` progress at the forced stops in the stored logs gives medians of
+148–170 speech tokens (IQR 76–232, min 15–18, max 316–928); 155–169 of each
+language's forced stops happened before 250 speech tokens, while the run-5
+sentences average roughly 250 tokens.
+
+### Configurable repetition rule
+
+`ChatterboxSynth` and `ModelConfig` accept `repetition_stop` (default `2` when
+omitted from `configs/model.yaml`):
+
+- `2` (or `"upstream"`/`"default"`): upstream behaviour — stop on two
+  consecutive identical speech tokens after the 15-token warm-up guard.
+- an integer `N >= 2` (or `"N"`/`"Nx"`): stop only after `N` consecutive
+  identical speech tokens.
+- `"aligned80"` (general `"alignedP"`, 1–100 %): honour the upstream
+  two-repeat rule only once the analyzer's alignment position reaches `P` %
+  of the text tokens.
+- `"N@alignedP"`: combine both gates.
+
+The same rule is wired through offline synthesis, streaming, batching and
+validation generation for base and ft. `ptl eval --repetition-stop ...`
+overrides the model config for an evaluation run, keys non-default eval audio
+caches by rule, and records the resolved value in `results/eval/<lang>.json`
+(and code-switch results); `/healthz` and `results/bench/<chip>.json` record
+it for serving and benchmarks. The default remains `2` until lane G's
+evaluation-only comparison on uk and ta decides whether a stricter rule cuts
+truncation without increasing runaways.

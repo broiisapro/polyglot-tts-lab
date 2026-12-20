@@ -22,6 +22,7 @@ import httpx
 import numpy as np
 import websockets
 
+from polyglot_tts.model.repetition import normalize_repetition_stop
 from polyglot_tts.schemas import BenchLevel, BenchReport, Percentiles
 from polyglot_tts.serve import client, sysinfo
 from polyglot_tts.serve.client import SynthSystem
@@ -360,6 +361,15 @@ async def run_bench(
     else:
         watermark_rate = 0.0
     reported_batching = health.get("batching")
+    raw_repetition = health.get("repetition_stop", 2)
+    try:
+        reported_repetition = normalize_repetition_stop(
+            raw_repetition
+            if isinstance(raw_repetition, (int, str)) and not isinstance(raw_repetition, bool)
+            else 2
+        )
+    except ValueError:
+        reported_repetition = 2
     return BenchReport(
         chip=sysinfo.chip(),
         memory_gb=sysinfo.memory_gb(),
@@ -372,6 +382,7 @@ async def run_bench(
         batching=reported_batching
         if isinstance(reported_batching, int) and not isinstance(reported_batching, bool)
         else 0,
+        repetition_stop=reported_repetition,
         healthz=health,
         system=system_type,
         levels=bench_levels,

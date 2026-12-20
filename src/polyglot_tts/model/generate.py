@@ -13,6 +13,7 @@ import torch
 
 from polyglot_tts.model import attention, tokenizer_ext
 from polyglot_tts.model.alignment import guarded_upstream_analyzer
+from polyglot_tts.model.repetition import RepetitionStopRule, RepetitionStopValue
 
 MAX_NEW_TOKENS = 1000
 GREEDY_TEMPERATURE = 1e-4
@@ -47,6 +48,7 @@ def generate_speech_tokens(
     cfg_weight: float = 0.5,
     max_new_tokens: int | None = None,
     greedy: bool = False,
+    repetition_stop: RepetitionStopValue | RepetitionStopRule | None = None,
 ) -> torch.Tensor:
     """Sample speech tokens for one request and drop the start/stop tokens."""
     from chatterbox.models.s3tokenizer import drop_invalid_tokens
@@ -69,7 +71,10 @@ def generate_speech_tokens(
             )
         with attention.restore_attention_state(t3.tfmr):
             try:
-                with guarded_upstream_analyzer(), torch.inference_mode():
+                with (
+                    guarded_upstream_analyzer(repetition_stop),
+                    torch.inference_mode(),
+                ):
                     predicted = t3.inference(
                         t3_cond=cond,
                         text_tokens=text_tokens.to(t3.device),

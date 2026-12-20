@@ -38,6 +38,7 @@ from polyglot_tts.eval.bootstrap import bootstrap_corpus
 from polyglot_tts.eval.metrics import corpus_cer, corpus_wer, utterance_cer, utterance_wer
 from polyglot_tts.eval.speaker import MIN_SCORER_S, SpeakerScorer, to_16k
 from polyglot_tts.eval.utmos import NaturalnessScorer
+from polyglot_tts.model.repetition import normalize_repetition_stop
 from polyglot_tts.schemas import (
     AdapterInfo,
     AsrInfo,
@@ -125,6 +126,7 @@ class EvaluationContext:
     voice_id: str = DEFAULT_VOICE
     git_sha: str = "unknown"
     created_at: str | None = None
+    repetition_stop: int | str = 2
 
 
 def seed_for_utt(utt_id: str) -> int:
@@ -188,6 +190,16 @@ def adapter_audio_root(
         raise ValueError("adapter audio cache requires a non-empty adapter source or sha256")
     digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:16]
     return Path(audio_root) / "adapters" / digest
+
+
+def repetition_audio_root(audio_root: str | Path, repetition_stop: int | str) -> Path:
+    """Key cached eval audio by a non-default repetition-stop rule."""
+    root = Path(audio_root)
+    canonical = normalize_repetition_stop(repetition_stop)
+    if canonical == 2:
+        return root
+    slug = str(canonical).replace("@", "-")
+    return root / f"repetition-{slug}"
 
 
 def load_eval_items(path: str | Path) -> list[EvalItem]:
@@ -572,6 +584,7 @@ def run_evaluation(
         systems=metrics,
         adapter=context.adapter,
         base_model=context.base_model,
+        repetition_stop=normalize_repetition_stop(context.repetition_stop),
         git_sha=context.git_sha,
         created_at=context.created_at if context.created_at is not None else utc_now(),
     )

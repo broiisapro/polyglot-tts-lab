@@ -113,6 +113,7 @@ class EvalSummary(BaseModel):
     asr: AsrInfo
     voice_id: str
     seed_policy: str
+    repetition_stop: int | str = 2
     systems: dict[str, SystemMetrics]
     adapter: AdapterInfo
     base_model: BaseModelInfo
@@ -157,6 +158,7 @@ class BenchReport(BaseModel):
     engine: str
     vocoder: str = "torch"
     batching: int = 1
+    repetition_stop: int | str = 2
     healthz: dict[str, Any] = Field(default_factory=dict)
     system: System
     levels: list[BenchLevel]

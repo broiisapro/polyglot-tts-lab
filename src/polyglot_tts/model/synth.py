@@ -43,6 +43,11 @@ from polyglot_tts.errors import TextTooLongError, UnknownVoiceError, Unsupported
 from polyglot_tts.model import attention, generate, lora, rows, tokenizer_ext, warmstart
 from polyglot_tts.model import voices as voice_registry
 from polyglot_tts.model.loader import ChatterboxV3, load_chatterbox
+from polyglot_tts.model.repetition import (
+    RepetitionStopRule,
+    RepetitionStopValue,
+    parse_repetition_stop,
+)
 from polyglot_tts.model.voices import ANCHOR_LANGUAGE, Voice
 from polyglot_tts.text.normalize import normalize_source_text
 from polyglot_tts.types import Audio, FloatArray, SynthRequest, SynthResult
@@ -314,10 +319,18 @@ class ChatterboxSynth:
         language_configs: dict[str, LanguageConfig] | None = None,
         watermarker: Any | None = None,
         row_table: rows.TextRowTable | None = None,
+        repetition_stop: RepetitionStopValue | None = None,
     ) -> None:
         bundle = (
             load_chatterbox(source, device=device) if isinstance(source, ModelConfig) else source
         )
+        if repetition_stop is None:
+            if isinstance(source, ModelConfig):
+                repetition_stop = source.repetition_stop
+            else:
+                repetition_stop = getattr(bundle, "repetition_stop", 2)
+        self._repetition_rule: RepetitionStopRule = parse_repetition_stop(repetition_stop)
+        self.repetition_stop: RepetitionStopValue = self._repetition_rule.canonical()
         self._bundle = bundle
         self.t3 = bundle.t3
         self.s3gen = bundle.s3gen
@@ -407,6 +420,7 @@ class ChatterboxSynth:
         voices_path: str | Path | None = None,
         device: str | None = None,
         model_config: ModelConfig | None = None,
+        repetition_stop: RepetitionStopValue | None = None,
     ) -> ChatterboxSynth:
         """Load the pinned base model and build the synthesizer."""
         config = model_config
@@ -423,6 +437,7 @@ class ChatterboxSynth:
             tokenizer_dir=tokenizer_dir,
             adapter_dir=adapter_dir,
             voices_path=voices_path,
+            repetition_stop=repetition_stop,
         )
 
     def languages(self) -> list[str]:
@@ -755,6 +770,7 @@ class ChatterboxSynth:
             seed=req.seed,
             temperature=req.temperature,
             cfg_weight=req.cfg_weight,
+            repetition_stop=self._repetition_rule,
         )
         wav = generate.vocode_speech_tokens(self.s3gen, tokens, gen_ref)
         # Upstream T3.inference caches a backend module as a child of t3; keep
@@ -784,7 +800,11 @@ class ChatterboxSynth:
             nfkd_normalize=True,
         )
         tokens = generate.generate_speech_tokens(
-            self.t3, text_tokens, self._fresh_cond(cond), seed=seed
+            self.t3,
+            text_tokens,
+            self._fresh_cond(cond),
+            seed=seed,
+            repetition_stop=self._repetition_rule,
         )
         wav = generate.vocode_speech_tokens(self.s3gen, tokens, gen_ref)
         # Upstream T3.inference caches a backend module as a child of t3; keep
@@ -862,6 +882,7 @@ class ChatterboxSynth:
                 text_tokens_slice=(len_cond, len_cond + text_tokens.size(-1)),
                 alignment_layer_idx=9,
                 eos_idx=t3.hp.stop_speech_token,
+                repetition_stop=self._repetition_rule,
             )
         patched = T3HuggingfaceBackend(
             config=t3.cfg,

@@ -159,6 +159,13 @@ folder/config use the requested label while the result filename,
 the cloud path. Without `--local` the command refuses and points to the
 approval-guarded cloud runner.
 
+`ptl scale run --local` also accepts `--lock-dir <shared-dir> --session-id <id>`
+for parallel runs: it takes a per-language exclusive lock under the shared
+directory and refuses to start if another session holds the language, releasing
+it after the run. The trainer's first 100 `step_s` values are summarised as
+`measured_s_per_step_100=<s> s/step` as soon as they exist (and at the end as a
+fallback) so GPU choices can be compared.
+
 On a CUDA device (`--device cuda`, for example Google Colab) the runner selects
 `configs/scale/model_cuda.json` (devices `["cuda", "cpu"]`), writes the scale
 config with `device: cuda` and `dtype: bf16`, and evaluates with the
@@ -169,31 +176,45 @@ M5 runs keep `fp32` and the local model policy.
 ## Google Colab runner and data export
 
 `notebooks/colab_runner.ipynb` runs the confirm check and the scaling curve on
-an A100 Colab runtime straight from the public repository:
+a CUDA Colab runtime straight from the public repository. **L4** is the
+recommended GPU for this workload (the probe accepts any CUDA runtime and
+prints the device name). It is safe for several sessions running in parallel
+against one Google Drive:
 
-- clones a pinned commit from the `PINNED_COMMIT` cell parameter and installs
-  with `uv sync --frozen` (the locked Linux torch wheel includes CUDA and its
-  NVIDIA dependencies), then verifies `torch.cuda.is_available()`;
+- clones a pinned commit from the `PINNED_COMMIT` cell parameter (the pinned
+  commit includes early stopping and the training-layout fixes), installs with
+  `uv sync --frozen` (the locked Linux torch wheel includes CUDA and its NVIDIA
+  dependencies), checks `torch.cuda.is_available()` and names the device;
 - mounts Google Drive and keeps `data/`, `artifacts/` (runs, checkpoints,
-  adapters and eval audio), `results/`, `assets/tokenizer/` and `logs/` under
-  `MyDrive/polyglot-tts-lab/`, so outputs persist across disconnected sessions
-  and completed scaling result files are skipped on re-run;
+  adapters and eval audio), `results/`, `assets/` and `logs/` under
+  `MyDrive/polyglot-tts-lab/`. `SESSION_ID` gives each parallel session its own
+  local clone path, repository temp directory, `logs/<session>/` directory and
+  `downloads/polyglot-tts-lab-results-<session>.zip`;
+- **one shared tokenizer for all sessions and languages.** Upload the Mac's
+  `assets/tokenizer/` once to `MyDrive/polyglot-tts-lab/assets/tokenizer/`
+  (or upload `main-adapters.zip` containing it). Every session runs
+  `ptl scale prepare-tokenizer --out <shared-dir> --expected-sha256 <hex>`;
+  the directory is written once atomically from the source when absent and
+  never overwritten, and any hash mismatch refuses to continue. Sessions never
+  run `ptl model extend-tokenizer`;
 - fetches FLEURS eval subsets (and builds FLEURS train manifests for requested
-  non-`uk` languages) from the Hub, unpacks the `uk` data bundle from Drive,
-  and runs `ptl model extend-tokenizer`;
-- `MODE = "confirm"` trains one language (default `uk`) with the main config
-  on `--device cuda` and evaluates `gt,base,ft` with `--asr
-  faster-whisper-cuda`, printing `short_outputs`, the `forcing EOS token`
-  warning count as `forced_eos` and gt/base/ft CER. This is the cheap check
-  that the double-BOS training layout matches inference before retraining on
-  the M5;
+  non-`uk` languages) from the Hub; optionally unpacks the `uk` bundle from
+  Drive for confirm mode;
+- `MODE = "confirm"` (optional; uk was confirmed on the M5) trains one
+  language with the main config on `--device cuda` and evaluates `gt,base,ft`
+  with `--asr faster-whisper-cuda`, printing `short_outputs`, the `forcing EOS
+  token` warning count as `forced_eos` and gt/base/ft CER;
 - `MODE = "scaling"` runs `ptl scale run --lang <code> --hours <h> --local
-  --device cuda` for the 1 h and maximum-available-hours (capped 20 h) points
-  of each requested language, writing `results/scaling/<lang>-<h>h.json` and
-  `artifacts/adapters/scale/<lang>-<h>h/` under Drive;
-- the final cell writes `MyDrive/polyglot-tts-lab/downloads/polyglot-tts-lab-results.zip`
-  with results JSON, logs and run `metrics.jsonl` (adapters optional via
-  `INCLUDE_ADAPTERS_IN_ZIP`).
+  --device cuda --session-id <id> --lock-dir <shared-locks>` for the 1 h and
+  maximum-available-hours (capped 20 h) points of each requested language.
+  The shared lock refuses a language another session is already running, and
+  the session prints the `measured_s_per_step_100` timing after the first 100
+  training steps;
+- `MODE = "collect"` writes one combined
+  `downloads/polyglot-tts-lab-results-all.zip`; normal modes write one
+  `downloads/polyglot-tts-lab-results-<SESSION_ID>.zip` containing that
+  session's result JSON, logs, `metrics.jsonl` (and optionally its adapters).
+  Temporary zip files are session-specific, so parallel sessions never collide.
 
 Create the `uk` data bundle on the Mac with:
 
@@ -202,13 +223,13 @@ uv run ptl scale export-data --lang uk --out ~/Desktop/uk-data.zip
 ```
 
 `ptl scale export-data --lang uk --out <zip>` packs every
-`data/processed/uk/**/*.jsonl` manifest, `available_hours.json` sidecars and
-every audio file those manifests reference, using repo-relative archive paths
-(`data/processed/uk/...`). Unzipping in the repository root restores the
-processed uk manifests and WAVs needed for the confirm run and evaluation;
-upload the zip to `MyDrive/polyglot-tts-lab/uk-data.zip`. Common Voice
-`uk` scaling points still need their nested budget manifests (`h1`, `hmax`)
-from the archive or an exported bundle containing them.
+`data/processed/uk/**/*.jsonl` manifest (all budgets present), sidecar files
+and every audio file those manifests reference, using repo-relative archive
+paths (`data/processed/uk/...`). The current Mac installation has only the
+default `train.jsonl`/`val.jsonl` under `data/processed/uk` (no archive on the
+Mac), so that bundle has no nested `h1`/`hmax` uk manifests and uk cannot be
+added to the parallel scaling lists until an archive produces and exports those
+budgets; the seven FLEURS languages run their scaling points from Hub data.
 
 ## Cloud-GPU runner
 

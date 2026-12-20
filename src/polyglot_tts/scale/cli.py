@@ -11,6 +11,7 @@ from polyglot_tts.cloud.scale import format_hours
 from polyglot_tts.config import LANGUAGES
 from polyglot_tts.scale import export as export_mod
 from polyglot_tts.scale import runner
+from polyglot_tts.scale import session as session_mod
 from polyglot_tts.scale.runner import (
     DEFAULT_ARTIFACTS_ROOT,
     DEFAULT_CONFIGS_ROOT,
@@ -58,6 +59,12 @@ def run_command(
     utmos_device: str = typer.Option(
         "cpu", "--utmos-device", help="UTMOS device for Common Voice."
     ),
+    lock_dir: Path | None = typer.Option(
+        None, "--lock-dir", help="Shared directory for per-language session locks."
+    ),
+    session_id: str = typer.Option(
+        "local", "--session-id", help="Session id owning shared language locks."
+    ),
 ) -> None:
     """Run one scaling budget locally with nested manifests and evaluation."""
     if lang not in LANGUAGES:
@@ -87,8 +94,10 @@ def run_command(
             device=device,
             seed=seed,
             utmos_device=utmos_device,
+            lock_dir=lock_dir,
+            session_id=session_id,
         )
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, session_mod.LanguageLockError) as error:
         typer.echo(f"error: {error}", err=True)
         raise typer.Exit(code=RUNTIME_EXIT) from error
     typer.echo(
@@ -118,3 +127,22 @@ def export_data_command(
         typer.echo(f"error: {error}", err=True)
         raise typer.Exit(code=RUNTIME_EXIT) from error
     typer.echo(summary.format())
+
+
+@app.command("prepare-tokenizer")
+def prepare_tokenizer_command(
+    out: Path = typer.Option(..., "--out", help="Shared tokenizer directory."),
+    expected_sha256: str = typer.Option(
+        ..., "--expected-sha256", help="Expected SHA-256 over the tokenizer directory."
+    ),
+    source: Path | None = typer.Option(
+        None, "--from", help="Source tokenizer directory used only when the target is absent."
+    ),
+) -> None:
+    """Verify the shared tokenizer, writing it once from source when absent."""
+    try:
+        digest = session_mod.prepare_shared_tokenizer(out, expected_sha256, source=source)
+    except (OSError, ValueError) as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(code=RUNTIME_EXIT) from error
+    typer.echo(f"SCALE TOKENIZER out={out} sha256={digest}")

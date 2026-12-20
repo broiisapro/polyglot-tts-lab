@@ -10,6 +10,7 @@ import typer
 from polyglot_tts.cloud.scale import format_hours
 from polyglot_tts.config import LANGUAGES
 from polyglot_tts.scale import export as export_mod
+from polyglot_tts.scale import points as points_mod
 from polyglot_tts.scale import runner
 from polyglot_tts.scale import session as session_mod
 from polyglot_tts.scale.runner import (
@@ -146,3 +147,40 @@ def prepare_tokenizer_command(
         typer.echo(f"error: {error}", err=True)
         raise typer.Exit(code=RUNTIME_EXIT) from error
     typer.echo(f"SCALE TOKENIZER out={out} sha256={digest}")
+
+
+@app.command("record-point")
+def record_point_command(
+    lang: str = typer.Option(..., "--lang", help="Language code."),
+    hours: float = typer.Option(..., "--hours", help="Training budget in hours."),
+    eval_summary: Path = typer.Option(
+        ..., "--eval-summary", help="Existing EvalSummary JSON from the same backend."
+    ),
+    results_dir: Path = typer.Option(
+        DEFAULT_RESULTS_ROOT, "--results-dir", help="Results directory."
+    ),
+    provider: str = typer.Option("local", "--provider", help="Compute provider label."),
+    gpu: str = typer.Option("cuda", "--gpu", help="GPU/device label."),
+    cost_usd: float = typer.Option(0.0, "--cost-usd", help="Cost in USD."),
+) -> None:
+    """Write a scaling point from an existing evaluation summary."""
+    if lang not in LANGUAGES:
+        typer.echo(f"error: unknown language {lang!r}", err=True)
+        raise typer.Exit(code=USAGE_EXIT)
+    try:
+        point, path = points_mod.record_eval_point(
+            lang,
+            hours,
+            eval_summary,
+            results_dir=results_dir,
+            provider=provider,
+            gpu=gpu,
+            cost_usd=cost_usd,
+        )
+    except (OSError, ValueError) as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(code=RUNTIME_EXIT) from error
+    typer.echo(
+        f"SCALE POINT {point.language} hours={format_hours(point.train_hours)} "
+        f"steps={point.steps} backend={point.eval_summary.asr.backend} -> {path}"
+    )

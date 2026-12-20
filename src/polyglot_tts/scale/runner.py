@@ -208,15 +208,19 @@ def _run_local_scale_unlocked(
         if available is not None and 0.0 < float(available) < requested:
             effective = float(available)
     elif language_config.train_source == "cv":
-        cv_archive = archive if archive is not None else _discover_cv_archive(data_root)
-        data_cv.prepare_cv(
-            language_config,
-            cv_archive,
-            out_dir=data_root / "processed",
-            utmos=_utmos_scorer(utmos_device),  # type: ignore[arg-type]
-            seed=seed,
-            train_hours=requested,
-        )
+        prebuilt = all((manifest_dir / name).is_file() for name in ("train.jsonl", "val.jsonl"))
+        if archive is None and prebuilt:
+            pass
+        else:
+            cv_archive = archive if archive is not None else _discover_cv_archive(data_root)
+            data_cv.prepare_cv(
+                language_config,
+                cv_archive,
+                out_dir=data_root / "processed",
+                utmos=_utmos_scorer(utmos_device),  # type: ignore[arg-type]
+                seed=seed,
+                train_hours=requested,
+            )
     else:
         raise ValueError(f"{lang}: unsupported train source {language_config.train_source!r}")
 

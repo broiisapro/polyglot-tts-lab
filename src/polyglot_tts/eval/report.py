@@ -613,11 +613,33 @@ def _scaling_section(
     ]
     curve_lines: list[str] = []
     for lang in ordered_languages(list(scaling_points)):
-        points: list[tuple[float, float, int, str, str, float, str, bool]] = []
+        points: list[tuple[float, float, int, str, str, float, str, bool, str]] = []
         main = summaries.get(lang)
         main_hours: float | None = None
         if main is not None and "ft" in main.systems:
             main_hours = float(main.adapter.train_hours)
+        main_scaling: tuple[Path, ScalingPoint] | None = None
+        if main_hours is not None:
+            for path, point in scaling_points[lang]:
+                if abs(point.train_hours - main_hours) <= 1e-9:
+                    main_scaling = (path, point)
+                    break
+        if main_scaling is not None:
+            path, point = main_scaling
+            points.append(
+                (
+                    float(point.train_hours),
+                    point.eval_summary.systems["ft"].cer,
+                    point.steps,
+                    point.provider,
+                    point.gpu,
+                    point.cost_usd,
+                    f"scaling/{path.name}",
+                    True,
+                    point.eval_summary.asr.backend,
+                )
+            )
+        elif main is not None and "ft" in main.systems and main_hours is not None:
             points.append(
                 (
                     main_hours,
@@ -628,6 +650,7 @@ def _scaling_section(
                     0.0,
                     f"eval/{lang}.json",
                     True,
+                    main.asr.backend,
                 )
             )
         for path, point in scaling_points[lang]:
@@ -643,11 +666,18 @@ def _scaling_section(
                     point.cost_usd,
                     f"scaling/{path.name}",
                     False,
+                    point.eval_summary.asr.backend,
                 )
+            )
+        backends = sorted({row[8] for row in points})
+        if len(backends) > 1:
+            raise ValueError(
+                f"{lang}: scaling curve mixes ASR backends {', '.join(backends)}; "
+                "evaluate all curve points with one backend"
             )
         points.sort(key=lambda row: row[0])
         curve_parts: list[str] = []
-        for hours, cer, steps, provider, gpu, cost, source, is_main in points:
+        for hours, cer, steps, provider, gpu, cost, source, is_main, _backend in points:
             suffix = " (main run)" if is_main else ""
             table_lines.append(
                 f"| {lang} | {_format_hours(hours)} | {_fmt(cer)} | {steps} | {provider} | "

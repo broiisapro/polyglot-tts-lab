@@ -122,6 +122,12 @@ def test_report_scaling_has_no_not_nested_label(tmp_path: Path) -> None:
 
 def test_report_scaling_records_the_evaluation_asr_backend(tmp_path: Path) -> None:
     results = copy_fixture_results(tmp_path)
+    main_path = results / "eval" / "pa.json"
+    main_payload = json.loads(main_path.read_text(encoding="utf-8"))
+    main_payload["asr"].update(
+        {"backend": "faster-whisper-cuda", "model": "large-v3", "revision": "n/a"}
+    )
+    main_path.write_text(json.dumps(main_payload, ensure_ascii=False) + "\n", encoding="utf-8")
     path = add_scaling(results, "pa", 10.0, 0.120)
     payload = json.loads(path.read_text(encoding="utf-8"))
     payload["eval_summary"]["asr"].update(

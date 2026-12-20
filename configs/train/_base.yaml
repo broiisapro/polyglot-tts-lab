@@ -19,6 +19,8 @@ gradient_checkpointing: true
 max_steps: 3000
 ckpt_every: 250
 eval_every: 250
+early_stop_patience: 4
+early_stop_min_steps: 1000
 seed: 1337
 loss:
   speech: 1.0

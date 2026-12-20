@@ -702,6 +702,8 @@ class Trainer:
 
         losses: list[float] = []
         adapter_dir: Path | None = None
+        non_improving = 0
+        final_step = start_step
         for step in range(start_step, step_limit):
             step_started = time.perf_counter()
             self.optimizer.zero_grad(set_to_none=True)
@@ -757,19 +759,29 @@ class Trainer:
                 }
             )
             done = step + 1
+            final_step = done
             if self.config.empty_cache_every > 0 and done % self.config.empty_cache_every == 0:
                 self._empty_cache()
             elif self._mps_driver_gb() > MPS_DRIVER_CACHE_LIMIT_GB:
                 self._empty_cache()
+            stop_early = False
             if eval_every > 0 and val_samples and (done % eval_every == 0 or done == step_limit):
                 val_loss = self.validate(val_samples)
                 self._log({"step": done, "val_loss": val_loss})
                 if best_val is None or val_loss < best_val:
                     best_val = val_loss
+                    non_improving = 0
                     if self.adapter_dir is not None:
                         adapter_dir = self._save_adapter(done, val_loss)
+                else:
+                    non_improving += 1
                 if write_wavs:
                     self._write_validation_wavs(done, val_samples)
+                stop_early = (
+                    self.config.early_stop_patience > 0
+                    and non_improving >= self.config.early_stop_patience
+                    and done >= self.config.early_stop_min_steps
+                )
             if ckpt_every > 0 and done % ckpt_every == 0:
                 ckpt.save_checkpoint(
                     self.run_dir,
@@ -788,6 +800,14 @@ class Trainer:
                         "seed": self.config.seed,
                     },
                 )
+            if stop_early:
+                logger.info(
+                    "early stop at step %d: %d evals without improvement (best val %s)",
+                    done,
+                    non_improving,
+                    best_val,
+                )
+                break
 
         adapter_exists = (
             self.adapter_dir is not None and (self.adapter_dir / lora.META_FILE).is_file()
@@ -806,7 +826,7 @@ class Trainer:
             lang=self.model.language,
             run_dir=self.run_dir,
             adapter_dir=adapter_dir,
-            steps=step_limit,
+            steps=final_step,
             losses=losses,
             best_val_loss=best_val,
             elapsed_s=time.perf_counter() - started,

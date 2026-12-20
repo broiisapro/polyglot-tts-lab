@@ -161,12 +161,12 @@ def test_local_runner_uses_prebuilt_cv_budget_without_archive(
     budget.mkdir(parents=True)
     for split in ("train", "val"):
         (budget / f"{split}.jsonl").write_text("{}\n", encoding="utf-8")
-    monkeypatch.chdir(tmp_path)
     (tmp_path / "fixtures").mkdir()
     summary = scaling_payload(
         copy_fixture_results(tmp_path / "fixtures"), "uk", 1.0, 0.2, provider="local"
     )["eval_summary"]
     summary["lang"] = "uk"
+    monkeypatch.chdir(tmp_path)
 
     def forbidden_prepare_cv(*args: Any, **kwargs: Any) -> Any:
         raise AssertionError("prepare_cv must not run for prebuilt exported manifests")

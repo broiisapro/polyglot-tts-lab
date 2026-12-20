@@ -59,8 +59,14 @@ automatically whenever `results/scaling/*.json` files exist) adds a
   selection, so the main run is the curve's 3 h point and is labeled
   `main run` in the table and curve without any "not nested" caveat. Local
   points show `provider=local`, their selected device as GPU, and cost `0.00`.
+- if a scaling file `<lang>-3h.json` exists, it is used as the language's 3 h
+  point instead of `results/eval/<lang>.json`, so evaluating the main adapters
+  with the same Colab CUDA ASR backend gives three same-backend curve points;
+- `report --scaling` refuses a language whose selected curve points use more
+  than one ASR backend (for example an M5 `mlx` 3 h point mixed with Colab
+  `faster-whisper-cuda` scaling points), naming the mixed backends;
 - a `Scaling-point ASR:` line naming each embedded evaluation summary's ASR
-  backend/model/revision, so mixed local or CUDA backends are visible in the
+  backend/model/revision, so local or CUDA backends are visible in the
   report (for example `faster-whisper-cuda` from Colab).
 
 Languages without scaling files do not appear in the section, and when no
@@ -210,6 +216,13 @@ against one Google Drive:
   The shared lock refuses a language another session is already running, and
   the session prints the `measured_s_per_step_100` timing after the first 100
   training steps;
+- `MODE = "main3h"` extracts `MyDrive/polyglot-tts-lab/main-adapters.zip`
+  (the 8 main adapters plus tokenizer packed after the M5 run), evaluates each
+  adapter with `gt,base,ft` on the same `faster-whisper-cuda` backend and
+  writes `ptl scale record-point --hours 3` as
+  `results/scaling/<lang>-3h.json`. The report then uses those files as the
+  3 h curve points, so the 1 h, 3 h and maximum-available points share one ASR
+  backend; it refuses a language's curve if backends still mix;
 - `MODE = "collect"` writes one combined
   `downloads/polyglot-tts-lab-results-all.zip`; normal modes write one
   `downloads/polyglot-tts-lab-results-<SESSION_ID>.zip` containing that
@@ -223,13 +236,24 @@ uv run ptl scale export-data --lang uk --out ~/Desktop/uk-data.zip
 ```
 
 `ptl scale export-data --lang uk --out <zip>` packs every
-`data/processed/uk/**/*.jsonl` manifest (all budgets present), sidecar files
-and every audio file those manifests reference, using repo-relative archive
-paths (`data/processed/uk/...`). The current Mac installation has only the
-default `train.jsonl`/`val.jsonl` under `data/processed/uk` (no archive on the
-Mac), so that bundle has no nested `h1`/`hmax` uk manifests and uk cannot be
-added to the parallel scaling lists until an archive produces and exports those
-budgets; the seven FLEURS languages run their scaling points from Hub data.
+`data/processed/uk/**/*.jsonl` manifest (default and every nested budget such
+as `h1/` and `h<max>/` that is present), sidecar files and every audio file
+those manifests reference, using repo-relative archive paths
+(`data/processed/uk/...`). On the current Mac `data/processed/uk` has only the
+default `train.jsonl`/`val.jsonl` (and WAVs), so a bundle exported now does
+**not** contain nested `h1`/`hmax` manifests. uk can be added to a scaling
+session once the nested budgets are generated from a Common Voice archive:
+
+```bash
+uv run ptl data prep-cv --lang uk --archive <cv-dir> --train-hours 1
+uv run ptl data prep-cv --lang uk --archive <cv-dir> --train-hours <max-hours>
+uv run ptl scale export-data --lang uk --out ~/Desktop/uk-data.zip
+```
+
+`ptl scale run --local` reuses those prebuilt `data/processed/uk/h<h>/` manifests
+when no archive is present on Colab, and the notebook reads the maximum `h*`
+budget when no `available_hours.json` sidecar exists. The seven FLEURS
+languages run their scaling points from Hub data.
 
 ## Cloud-GPU runner
 

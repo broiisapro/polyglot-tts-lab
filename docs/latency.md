@@ -408,8 +408,8 @@ sentences average roughly 250 tokens.
 
 ### Configurable repetition rule
 
-`ChatterboxSynth` accepts `repetition_stop` (and `configs/model.yaml` carries
-it, default `2`):
+`ChatterboxSynth` and `ModelConfig` accept `repetition_stop` (default `2` when
+omitted from `configs/model.yaml`):
 
 - `2` (or `"upstream"`/`"default"`): upstream behaviour — stop on two
   consecutive identical speech tokens after the 15-token warm-up guard.

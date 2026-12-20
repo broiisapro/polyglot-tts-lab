@@ -48,7 +48,7 @@ class ScriptedSpeechHead(torch.nn.Module):
         return logits
 
 
-def _make_multilingual_synth(tmp_path: Path) -> ChatterboxSynth:
+def _make_multilingual_synth(tmp_path: Path, *, repetition_stop: Any = None) -> ChatterboxSynth:
     raw = make_base_tokenizer(tmp_path, vocab_size=2454)
     base = tokenizer_ext.ExtendedTokenizer(raw)
     plan = tokenizer_ext.plan_extension(base.vocab, TEXTS, LANGUAGE_CONFIGS)
@@ -64,6 +64,9 @@ def _make_multilingual_synth(tmp_path: Path) -> ChatterboxSynth:
         conds=SimpleNamespace(t3=make_cond(), gen={}),
         device="cpu",
     )
+    kwargs: dict[str, Any] = {}
+    if repetition_stop is not None:
+        kwargs["repetition_stop"] = repetition_stop
     synth = ChatterboxSynth(
         cast(Any, bundle),
         tokenizer_dir=assets,
@@ -71,6 +74,7 @@ def _make_multilingual_synth(tmp_path: Path) -> ChatterboxSynth:
         voices_path=None,
         language_configs=LANGUAGE_CONFIGS,
         watermarker=FakeWatermarker(),
+        **kwargs,
     )
     assert synth.row_table is not None
     controller = lora.inject_lora(synth.t3, LoraSettings(r=4, alpha=8, dropout=0.0), ["pa"])

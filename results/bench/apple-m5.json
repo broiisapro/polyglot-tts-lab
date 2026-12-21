@@ -1,0 +1,84 @@
+{
+  "schema_version": 1,
+  "chip": "Apple M5",
+  "memory_gb": 32,
+  "gpu_cores": 10,
+  "os": "macOS 27.3",
+  "torch": "2.6.0",
+  "device": "mps",
+  "engine": "chatterbox",
+  "vocoder": "torch",
+  "batching": 1,
+  "repetition_stop": 2,
+  "healthz": {
+    "status": "ok",
+    "device": "mps",
+    "chip": "Apple M5",
+    "languages": [
+      "pa",
+      "ta",
+      "bn",
+      "ur",
+      "fa",
+      "uk",
+      "vi",
+      "ro"
+    ],
+    "voices": [
+      "default"
+    ],
+    "engine": "chatterbox",
+    "vocoder": "torch",
+    "batching": 1,
+    "repetition_stop": 2,
+    "sample_rate": 24000,
+    "watermarked": true
+  },
+  "system": "ft",
+  "levels": [
+    {
+      "concurrency": 1,
+      "requests": 32,
+      "errors": 0,
+      "ttfa_ms": {
+        "p50": 3429.0,
+        "p95": 3663.45
+      },
+      "rtf": {
+        "p50": 3.234764349108297,
+        "p95": 3.9659294561078755
+      },
+      "audio_s_per_s": 0.30319432390514345
+    },
+    {
+      "concurrency": 4,
+      "requests": 32,
+      "errors": 0,
+      "ttfa_ms": {
+        "p50": 43355.0,
+        "p95": 49615.35
+      },
+      "rtf": {
+        "p50": 11.56505881951584,
+        "p95": 20.395407606738537
+      },
+      "audio_s_per_s": 0.32793391279726125
+    },
+    {
+      "concurrency": 16,
+      "requests": 32,
+      "errors": 0,
+      "ttfa_ms": {
+        "p50": 197966.5,
+        "p95": 218455.25
+      },
+      "rtf": {
+        "p50": 39.536261757435945,
+        "p95": 82.25154528739014
+      },
+      "audio_s_per_s": 0.3234607548521234
+    }
+  ],
+  "watermark_detect_rate_stream": 1.0,
+  "git_sha": "57b3992ff990765a4243ba45251b85157e539727"
+}

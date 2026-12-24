@@ -40,8 +40,11 @@ from polyglot_tts.eval.report import (
     check_readme,
     check_report,
     gate_report,
+    has_scaling_block,
     render_readme_block,
+    render_scaling_block,
     replace_readme_block,
+    replace_scaling_block,
     write_report,
 )
 from polyglot_tts.eval.runner import (
@@ -861,6 +864,15 @@ def watermark_study_command(
     )
 
 
+def _filled_scaling_page(results: Path) -> tuple[Path, str, str] | None:
+    """`docs/scaling.md` beside the results: its path, its text and the text it should have."""
+    path = results.parent / "docs" / "scaling.md"
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    if not has_scaling_block(text):
+        return None
+    return path, text, replace_scaling_block(text, render_scaling_block(results))
+
+
 def run_report(
     *,
     check: bool,
@@ -904,6 +916,16 @@ def run_report(
                         err=True,
                     )
                     stale = True
+            page = _filled_scaling_page(results)
+            if page is not None and page[1] == page[2]:
+                typer.echo("SCALING PAGE UP TO DATE")
+            elif page is not None:
+                typer.echo(
+                    f"SCALING PAGE STALE: {page[0]} differs from the committed results; "
+                    "run `ptl report --scaling`",
+                    err=True,
+                )
+                stale = True
             return 1 if stale else 0
         new_readme: str | None = None
         if readme is not None:
@@ -913,8 +935,12 @@ def run_report(
             new_readme = replace_readme_block(
                 readme.read_text(encoding="utf-8"), render_readme_block(results)
             )
+        page = _filled_scaling_page(results) if scaling else None
         path = write_report(results, scaling=scaling_opt)
         typer.echo(f"wrote {path}")
+        if page is not None:
+            page[0].write_text(page[2], encoding="utf-8")
+            typer.echo(f"updated {page[0]}")
         if readme is not None and new_readme is not None:
             readme.write_text(new_readme, encoding="utf-8")
             typer.echo(f"updated {readme}")
@@ -959,7 +985,10 @@ def report_command(
     scaling: bool = typer.Option(
         False,
         "--scaling",
-        help="Include the CER vs training hours scaling table and curve.",
+        help=(
+            "Include the CER vs training hours scaling table and curve, "
+            "and fill the results table in docs/scaling.md."
+        ),
     ),
 ) -> None:
     """Render results/REPORT.md for an explicit results directory."""

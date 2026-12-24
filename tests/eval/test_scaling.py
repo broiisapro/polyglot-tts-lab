@@ -11,7 +11,13 @@ import pytest
 from typer.testing import CliRunner
 
 from polyglot_tts.eval.cli import app as eval_app
-from polyglot_tts.eval.report import check_report, render_report, write_report
+from polyglot_tts.eval.report import (
+    SCALING_END,
+    SCALING_START,
+    check_report,
+    render_report,
+    write_report,
+)
 from polyglot_tts.eval.scaling import ScalingPoint, load_scaling_points
 
 FIXTURE_RESULTS = Path("tests/fixtures/results")
@@ -40,6 +46,7 @@ def scaling_payload(
     summary["schema_version"] = 2
     summary["systems"]["ft"]["cer"] = cer
     summary["systems"]["ft"]["cer_ci95"] = [cer * 0.9, cer * 1.1]
+    summary["adapter"]["steps"] = steps
     return {
         "schema_version": 1,
         "language": lang,
@@ -123,7 +130,7 @@ def test_report_scaling_complete_has_table_curve_and_links(tmp_path: Path) -> No
     report = render_report(results, scaling=True)
     assert "## CER vs training hours" in report
     assert (
-        "| Language | Hours | FT CER | Steps | Provider | GPU | Cost (USD) | Source |"
+        "| Language | Hours | FT CER | Step kept | Provider | GPU | Cost (USD) | Source |"
     ) in report
     assert (
         "| pa | 3 | 0.160 | 3000 | local | n/a | 0.00 | [eval/pa.json](eval/pa.json) (main run) |"
@@ -205,7 +212,7 @@ def test_report_cli_scaling_and_check(tmp_path: Path) -> None:
 
     path = results / "scaling" / "pa-10h.json"
     payload = json.loads(path.read_text(encoding="utf-8"))
-    payload["steps"] = 9999
+    payload["eval_summary"]["adapter"]["steps"] = 9999
     path.write_text(json.dumps(payload), encoding="utf-8")
     stale = runner.invoke(eval_app, ["report", "--check", "--results", str(results)])
     assert stale.exit_code == 1
@@ -280,3 +287,78 @@ def test_report_refuses_one_recogniser_with_different_settings(tmp_path: Path) -
     paths[1].write_text(json.dumps(payload), encoding="utf-8")
     with pytest.raises(ValueError, match="mixes models or settings of recorded"):
         render_report(results, scaling=True)
+
+
+def test_report_shows_the_step_that_was_kept(tmp_path: Path) -> None:
+    results = copy_fixture_results(tmp_path)
+    path = add_scaling(results, "pa", 1.0, 0.4, steps=750)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["steps"] = 1000  # the run went on to 1000; the best adapter is from step 750
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    assert "| pa | 1 | 0.400 | 750 |" in render_report(results)
+
+
+def _page(tmp_path: Path) -> Path:
+    page = tmp_path / "docs" / "scaling.md"
+    page.parent.mkdir()
+    page.write_text(f"# Study\n\n{SCALING_START}\n{SCALING_END}\n\nAfter.\n", encoding="utf-8")
+    return page
+
+
+def _report(results: Path, *options: str) -> tuple[int, str]:
+    result = CliRunner().invoke(eval_app, ["report", "--results", str(results), *options])
+    return result.exit_code, result.output
+
+
+def test_page_lists_every_point_as_pending_before_the_study(tmp_path: Path) -> None:
+    results, page = copy_fixture_results(tmp_path), _page(tmp_path)
+    assert _report(results, "--scaling")[0] == 0
+    text = page.read_text(encoding="utf-8")
+    for lang in LANGS:
+        assert f"| {lang} | pending | pending | pending | pending |" in text
+    assert text.startswith("# Study\n") and text.endswith("\nAfter.\n")
+
+
+def test_page_shows_the_points_with_their_intervals(tmp_path: Path) -> None:
+    results, page = copy_fixture_results(tmp_path), _page(tmp_path)
+    add_scaling(results, "pa", 1.0, 0.400)
+    add_scaling(results, "pa", 3.0, 0.300)
+    add_scaling(results, "pa", 4.28932, 0.200)
+    path = add_scaling(results, "uk", 1.0, 0.500)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["eval_summary"]["adapter"]["train_source"] = "cv-scs-27.0"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    assert _report(results, "--scaling")[0] == 0
+    text = page.read_text(encoding="utf-8")
+    base = json.loads((results / "eval" / "pa.json").read_text())["systems"]["base"]["cer"]
+    assert (
+        f"| pa | {base:.3f} | 0.400 (0.360\u20130.440) | 0.300 (0.270\u20130.330) | "
+        "4.29 h: 0.200 (0.180\u20130.220) |"
+    ) in text
+    uk = next(line for line in text.splitlines() if line.startswith("| uk |"))
+    assert "0.500 (0.450\u20130.550)" in uk and uk.endswith("| no larger set |")
+    assert "| ta | pending | pending | pending | pending |" in text
+    assert "stop rule `2`" in text
+
+
+def test_check_notices_a_page_that_is_out_of_date(tmp_path: Path) -> None:
+    results, page = copy_fixture_results(tmp_path), _page(tmp_path)
+    path = add_scaling(results, "pa", 1.0, 0.400)
+    assert _report(results, "--scaling")[0] == 0
+    assert _report(results, "--check")[0] == 0
+    page.write_text(page.read_text(encoding="utf-8").replace("0.400 (", "0.100 ("))
+    code, output = _report(results, "--check")
+    assert code == 1 and "SCALING PAGE STALE" in output
+    assert _report(results)[0] == 0
+    assert "0.400 (" not in page.read_text(encoding="utf-8")  # only --scaling writes the page
+    _set_rule(path, 3)
+    before = page.read_text(encoding="utf-8")
+    assert _report(results, "--scaling")[0] == 1
+    assert page.read_text(encoding="utf-8") == before
+
+
+def test_a_page_without_the_markers_is_left_alone(tmp_path: Path) -> None:
+    results, page = copy_fixture_results(tmp_path), _page(tmp_path)
+    page.write_text("# Study\n", encoding="utf-8")
+    assert _report(results, "--scaling")[0] == 0
+    assert page.read_text(encoding="utf-8") == "# Study\n"

@@ -16,8 +16,9 @@ apostrophes, and collapsing whitespace.
 
 ### Reference-side impact of the expanded normaliser
 
-Existing committed result JSON files do not store ASR hypotheses, so system-CER
-changes require rescoring stored audio. On the 100 committed FLEURS references
+The per-utterance rows in `results/eval/<code>.utts.jsonl` hold the transcripts,
+so a change to the normaliser can be scored again without audio. On the 100
+committed FLEURS references
 per language, comparing the previous normaliser output with the expanded one:
 
 | Language | References changed | Characters removed (old minus new) | CER between old and new normalised reference |
@@ -31,9 +32,10 @@ per language, comparing the previous normaliser output with the expanded one:
 | vi | 0 | 0 | 0.000000 |
 | ro | 0 | 0 | 0.000000 |
 
-Most stored manifests also carry `text_norm` values computed with the previous
-normaliser; rebuilding manifests or recomputing `normalize_for_eval(text, lang)`
-before leakage checks and rescoring avoids stale comparisons.
+Manifests and test sets also store the normalised text as `text_norm`. The test
+sets match the present normaliser. In the training sets, 8 of the 2374 Ukrainian
+rows have the older form (a curly apostrophe). `ptl data leakage-check` normalises
+both sides again, so this doesn't affect it.
 
 ## ASR transcripts and silence hallucinations
 
@@ -105,7 +107,9 @@ was noted and in older result files.
 
 ### Set format
 
-Each language has a JSONL file at `data/eval/codeswitch/<code>.jsonl` with one
+There are sets for Punjabi, Tamil and Urdu, 40 sentences each. No native speaker
+has checked them yet, so every row still says `needs_review` and there are no
+results. A set is a JSONL file at `data/eval/codeswitch/<code>.jsonl` with one
 sentence per line:
 
 | Field | Meaning |
@@ -318,9 +322,11 @@ to cover pass and fail cases without loading real speaker weights.
 
 With `ptl eval --seeds K`, the per-utterance seed for seed index `k` is the
 original single-seed value for `k = 0` and `sha256(f"{utt_id}:{k}")[:8] % 2**31`
-for `k > 0`; base and ft share text, voice and seed for each `k`. Phase-1 audio
-is cached per seed (seed 0 keeps the original `<utt_id>.wav` path, seed `k`
-uses `<utt_id>.seed<k>.wav`). The ASR fixture lookup key follows the same rule:
+for `k > 0`; base and ft share text, voice and seed for each `k`. Clips are
+kept per seed (`<utt_id>.wav` for seed 0, `<utt_id>.seed<k>.wav` for seed `k`),
+under `artifacts/eval_audio/`, in `repetition-<rule>/` for every stop rule but the
+default, and for fine-tuned clips in a folder named after the adapter's checksum.
+The ASR fixture lookup key follows the same rule:
 `{system}/{utt_id}` for `k = 0` and `{system}/{utt_id}.seed{k}` for `k > 0`, so
 recorded backends can supply a different transcript per seed.
 

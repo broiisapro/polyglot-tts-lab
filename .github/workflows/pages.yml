@@ -18,12 +18,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: astral-sh/setup-uv@v10.3.0
-        with:
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
-      - name: Sync dependencies
-        run: uv sync --frozen
+      - uses: ./.github/actions/linux-env
       - name: Build site
         run: uv run ptl site build
       - name: Check site

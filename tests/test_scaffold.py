@@ -1,8 +1,11 @@
 """Trivial scaffold tests: the package imports and every subpackage exists."""
 
 import importlib
+from pathlib import Path
+from typing import Any
 
 import pytest
+import yaml
 
 import polyglot_tts
 
@@ -17,3 +20,56 @@ def test_version() -> None:
 def test_subpackage_imports(name: str) -> None:
     module = importlib.import_module(f"polyglot_tts.{name}")
     assert module.__name__ == f"polyglot_tts.{name}"
+
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+WORKFLOWS = REPO_ROOT / ".github" / "workflows"
+REQUIRED_CHECKS = {"lint", "test", "integrations", "attribution", "secrets"}
+
+
+def _workflow(name: str) -> dict[Any, Any]:
+    workflow: dict[Any, Any] = yaml.safe_load((WORKFLOWS / name).read_text(encoding="utf-8"))
+    return workflow
+
+
+def _pull_request_workflows() -> list[dict[Any, Any]]:
+    # YAML 1.1 reads the bare key "on" as the boolean True.
+    return [_workflow(name) for name in ("ci.yml", "attribution.yml", "secrets.yml")]
+
+
+def test_required_checks_keep_their_names() -> None:
+    jobs = {job for workflow in _pull_request_workflows() for job in workflow["jobs"]}
+    assert REQUIRED_CHECKS <= jobs
+
+
+def test_drafts_do_not_run_and_marking_ready_starts_them() -> None:
+    for workflow in _pull_request_workflows():
+        assert "ready_for_review" in workflow[True]["pull_request"]["types"]
+        for job in workflow["jobs"].values():
+            assert "github.event.pull_request.draft != true" in job["if"]
+
+
+def test_runs_on_main_are_never_cancelled_or_replaced() -> None:
+    concurrency = _workflow("ci.yml")["concurrency"]
+    assert concurrency["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
+    # A shared group keeps only one pending run, so each run on main needs its own.
+    assert "github.run_id" in concurrency["group"]
+
+
+def test_test_check_fails_unless_every_test_job_passed() -> None:
+    jobs = _workflow("ci.yml")["jobs"]
+    assert set(jobs["test"]["needs"]) == {"test-linux", "test-mac"}
+    assert jobs["test"]["if"].startswith("always()")
+
+
+def test_tests_left_out_on_linux_run_on_apple_silicon() -> None:
+    workflow = _workflow("ci.yml")
+    left_out = workflow["env"]["CORE_ML_TESTS"].split()
+    assert left_out
+    assert all((REPO_ROOT / path).is_file() for path in left_out)
+    scripts = {
+        name: "\n".join(step.get("run", "") for step in workflow["jobs"][name]["steps"])
+        for name in ("test-linux", "test-mac")
+    }
+    assert "--ignore=" in scripts["test-linux"]
+    assert "pytest $CORE_ML_TESTS" in scripts["test-mac"]

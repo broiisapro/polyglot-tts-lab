@@ -96,7 +96,13 @@ overflows 16 bits, that part is done again in PyTorch.
 
 ### What is left
 
-First sound is about 1.6 times the target. These were tried on real weights:
+The target of 0.8 s counts the first sound of speech that then plays without a
+pause. The M5 is far from that: it makes about 0.7 seconds of sound per second, so
+for a sentence of 7 seconds a listener has to buffer about 4.7 s first. That goes
+away only when speech is made faster than it plays.
+
+First sound alone comes after 1.29 s, and a smaller first chunk is a trade-off: it
+starts sooner and then pauses. On real weights:
 
 | First chunk | First sound | Longest pause after it | First chunk against the whole clip |
 |---|---:|---:|---:|
@@ -111,11 +117,9 @@ clips with different seeds are 4.2 to 4.9 dB apart. The join after the first chu
 is about equally good from 8 to 25 tokens. The times of the last runs scatter by
 about 0.1 to 0.4 s.
 
-The default stays at 25 tokens. The M5 makes about 0.7 seconds of sound per second,
-so playback runs dry after the first chunk whatever its size, and a shorter one
-moves the wait from before the first word to just after it. To play without a pause,
-a listener has to buffer about 4.7 s for a sentence of 7 seconds. That goes away
-only when speech is made faster than it plays.
+The default stays at 25 tokens. Playback runs dry after the first chunk whatever
+its size, and a shorter one moves the wait from before the first word to just after
+it. `first_chunk_tokens` sets it.
 
 Also tried, and not used:
 

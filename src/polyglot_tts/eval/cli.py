@@ -62,6 +62,7 @@ from polyglot_tts.eval.runner import (
     repetition_audio_root,
     resolve_anchor,
     run_evaluation,
+    words_audio_root,
     write_results,
 )
 from polyglot_tts.eval.speaker import EcapaSimilarity, WavLMSimilarity
@@ -229,6 +230,7 @@ def build_synthesizer_factory(
     model_config_path: Path = DEFAULT_MODEL_CONFIG,
     adapter: str | None = None,
     repetition_stop: int | str | None = None,
+    spell_out_numbers: bool | None = None,
 ) -> Callable[[], Synthesizer]:
     """The fake engine is local; the chatterbox engine imports lazily.
 
@@ -248,6 +250,11 @@ def build_synthesizer_factory(
         kwargs["adapter_dir"] = adapter
     if repetition_stop is not None:
         kwargs["repetition_stop"] = normalize_repetition_stop(repetition_stop)
+    if spell_out_numbers is not None:
+        del kwargs["model_config_path"]
+        kwargs["model_config"] = load_model_config(model_config_path).model_copy(
+            update={"spell_out_numbers": spell_out_numbers}
+        )
     return lambda: cast(Synthesizer, synth_cls.from_config(**kwargs))
 
 
@@ -301,6 +308,7 @@ def evaluate_language(
     eval_set: str = "fleurs",
     adapter: str | None = None,
     repetition_stop: int | str | None = None,
+    spell_out_numbers: bool | None = None,
 ) -> int:
     """Run one language end to end; returns the process exit code."""
     if engine not in ("chatterbox", "fake"):
@@ -328,6 +336,7 @@ def evaluate_language(
         )
     except ValueError as error:
         return _fail(str(error), USAGE_EXIT)
+    as_words = model_settings.spell_out_numbers if spell_out_numbers is None else spell_out_numbers
 
     if eval_set == "full":
         default_items = Path(DEFAULT_FULL_ITEMS_TEMPLATE.format(lang=lang))
@@ -364,6 +373,7 @@ def evaluate_language(
             model_config_path=model_config,
             adapter=adapter,
             repetition_stop=resolved_repetition,
+            spell_out_numbers=as_words,
         )
     except (AttributeError, ImportError) as error:
         return _fail(f"the chatterbox engine is unavailable: {error}", RUNTIME_EXIT)
@@ -392,7 +402,9 @@ def evaluate_language(
     except (OSError, ValueError) as error:
         return _fail(str(error), RUNTIME_EXIT)
 
-    eval_audio_root = repetition_audio_root(audio_root, resolved_repetition)
+    eval_audio_root = words_audio_root(
+        repetition_audio_root(audio_root, resolved_repetition), as_words
+    )
     ft_audio_root = (
         adapter_audio_root(eval_audio_root, adapter, adapter_info.sha256, ft_requested=True)
         if "ft" in requested
@@ -411,6 +423,7 @@ def evaluate_language(
         voice_id=voice,
         git_sha=git_sha(),
         repetition_stop=resolved_repetition,
+        spell_out_numbers=as_words,
     )
     out_subdir = "eval_full" if eval_set == "full" else "eval"
     out_path = out if out is not None else results_dir / out_subdir / f"{lang}.json"
@@ -460,6 +473,7 @@ def evaluate_codeswitch(
     allow_unreviewed: bool = False,
     adapter: str | None = None,
     repetition_stop: int | str | None = None,
+    spell_out_numbers: bool | None = None,
 ) -> int:
     """Evaluate the code-switch set for one language (FR-2.4)."""
     if engine not in ("chatterbox", "fake"):
@@ -480,6 +494,7 @@ def evaluate_codeswitch(
         )
     except ValueError as error:
         return _fail(str(error), USAGE_EXIT)
+    as_words = model_settings.spell_out_numbers if spell_out_numbers is None else spell_out_numbers
     if not requested:
         return _fail(
             "code-switching evaluation has no ground-truth audio; request base and/or ft",
@@ -518,6 +533,7 @@ def evaluate_codeswitch(
             model_config_path=model_config,
             adapter=adapter,
             repetition_stop=resolved_repetition,
+            spell_out_numbers=as_words,
         )
     except (AttributeError, ImportError) as error:
         return _fail(f"the chatterbox engine is unavailable: {error}", RUNTIME_EXIT)
@@ -535,7 +551,9 @@ def evaluate_codeswitch(
     except (OSError, ValueError) as error:
         return _fail(str(error), RUNTIME_EXIT)
     result_out = out if out is not None else results_dir / "codeswitch" / f"{lang}.json"
-    eval_audio_root = repetition_audio_root(audio_root, resolved_repetition)
+    eval_audio_root = words_audio_root(
+        repetition_audio_root(audio_root, resolved_repetition), as_words
+    )
     ft_audio_root = (
         adapter_audio_root(eval_audio_root, adapter, adapter_info.sha256, ft_requested=True)
         if "ft" in requested
@@ -561,6 +579,7 @@ def evaluate_codeswitch(
             ),
             git_sha=git_sha(),
             repetition_stop=resolved_repetition,
+            spell_out_numbers=as_words,
         )
     except (KeyError, OSError, PolyglotTTSError, ValueError) as error:
         return _fail(str(error), RUNTIME_EXIT)
@@ -630,6 +649,12 @@ def evaluate(
         "--repetition-stop",
         help="Repetition stop rule: 3 (default), 2 (upstream), N, aligned80, or N@alignedP.",
     ),
+    spell_out_numbers: bool | None = typer.Option(
+        None,
+        "--spell-out-numbers/--no-spell-out-numbers",
+        help="Write numbers as words before speaking (default: the model config's setting). "
+        "Give --out as well, so that the main results aren't replaced.",
+    ),
 ) -> None:
     """Evaluate the selected systems for one language."""
     if ctx.invoked_subcommand is not None:
@@ -654,6 +679,7 @@ def evaluate(
             allow_unreviewed=allow_unreviewed,
             adapter=adapter,
             repetition_stop=repetition_stop,
+            spell_out_numbers=spell_out_numbers,
         )
         raise typer.Exit(code=cs_code)
     if eval_set not in VALID_EVAL_SETS:
@@ -679,6 +705,7 @@ def evaluate(
         eval_set=eval_set,
         adapter=adapter,
         repetition_stop=repetition_stop,
+        spell_out_numbers=spell_out_numbers,
     )
     raise typer.Exit(code=code)
 

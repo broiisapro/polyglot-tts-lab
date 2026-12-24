@@ -302,6 +302,8 @@ def _run(
         eval_set=job.study.eval_set,
         adapter=str(job.adapter),
         repetition_stop=job.rule,
+        # The study speaks numbers as written, whatever the model's setting becomes.
+        spell_out_numbers=False,
     )
     if code != 0:
         raise RuntimeError(f"{job.lang}: evaluation failed with exit code {code}")

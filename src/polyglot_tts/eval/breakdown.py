@@ -469,6 +469,7 @@ def check_same_settings(breakdowns: Sequence[Breakdown]) -> None:
     """One page has one stop rule and one recogniser."""
     checks: tuple[tuple[str, Callable[[EvalSummary], object]], ...] = (
         ("stop rule", lambda summary: normalize_repetition_stop(summary.repetition_stop)),
+        ("way of speaking numbers", lambda summary: summary.spell_out_numbers),
         ("recogniser", recogniser),
     )
     for name, setting in checks:
@@ -546,6 +547,8 @@ def _settings(breakdowns: Sequence[Breakdown]) -> str:
     summary = breakdowns[0].summary
     asr = summary.asr
     text = f"Speech recogniser {asr.model} ({asr.backend}), stop rule {summary.repetition_stop}."
+    if summary.spell_out_numbers:
+        text += " Numbers were written as words before they were spoken."
     if asr.retry is None:
         text += " These transcripts are from before the recogniser's check for loops was corrected."
         if any(entry.lang == "ta" for entry in breakdowns):

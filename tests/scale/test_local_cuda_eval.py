@@ -101,6 +101,7 @@ def test_local_scale_runner_uses_cuda_model_config_and_cuda_asr_backend(
     result = CliRunner().invoke(root_app, [*command, "--repetition-stop", "3"])
     assert result.exit_code == 0, result.output
     assert seen["eval"]["repetition_stop"] == 3
+    assert seen["eval"]["spell_out_numbers"] is False
     assert seen["eval"]["asr"] == "faster-whisper-cuda"
     assert (
         Path(seen["eval"]["model_config"]).resolve()

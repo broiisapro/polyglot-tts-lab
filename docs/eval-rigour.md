@@ -37,6 +37,33 @@ sets match the present normaliser. In the training sets, 8 of the 2374 Ukrainian
 rows have the older form (a curly apostrophe). `ptl data leakage-check` normalises
 both sides again, so this doesn't affect it.
 
+## Numbers spoken from words
+
+`ptl eval --spell-out-numbers` writes numbers as words before they are spoken,
+for base and fine-tuned alike. Without the option, `spell_out_numbers` in the
+model config decides, and `--no-spell-out-numbers` turns it off. Give `--out` as
+well, or the run replaces the language's main result:
+
+```
+ptl eval --lang uk --spell-out-numbers --out results/eval-numbers/uk.json
+```
+
+- The summary says which way was used (`spell_out_numbers`; older files count as
+  false). `text_sha256` in the rows is the checksum of the sentence before its
+  numbers are replaced.
+- The clips go into a folder `numbers-as-words/` inside the stop rule's folder,
+  so clips made the other way are never scored by mistake.
+- The report and `ptl eval errors` refuse to mix the two ways, and the report
+  doesn't compare a full set with a subset that was spoken the other way. The
+  scaling study speaks numbers as written, and its curve refuses anything else.
+- **Only the speech changes, not the scoring.** Sentence and transcript are
+  compared as written, so the error rates can be set beside earlier ones. Writing
+  the numbers of both as words would hardly matter: on the saved results it moved
+  the CER of the sentences with digits by at most 0.043, for real recordings and
+  the fine-tuned model in all eight languages.
+
+A sentence without digits is spoken from the same text either way.
+
 ## ASR transcripts and silence hallucinations
 
 Whisper's language is always forced. Both Whisper backends use the standard

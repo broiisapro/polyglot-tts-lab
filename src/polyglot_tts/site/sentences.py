@@ -27,6 +27,24 @@ DEFAULT_EVAL_DIR = Path("data/eval/fleurs100")
 DEFAULT_BENCH_TEXTS = Path("bench/texts.jsonl")
 EVAL_SOURCE = "eval-subset"
 BENCH_SOURCE = "bench-texts"
+# English names, as in `configs/languages/`. The rating page is built from any
+# working directory, so it cannot read those files.
+LANGUAGE_NAMES = {
+    "pa": "Punjabi",
+    "ta": "Tamil",
+    "bn": "Bengali",
+    "ur": "Urdu",
+    "fa": "Persian",
+    "uk": "Ukrainian",
+    "vi": "Vietnamese",
+    "ro": "Romanian",
+}
+RIGHT_TO_LEFT_LANGUAGES = frozenset({"ur", "fa"})
+
+
+def text_direction(lang: str) -> str:
+    """The HTML `dir` of a language's sentences."""
+    return "rtl" if lang in RIGHT_TO_LEFT_LANGUAGES else "ltr"
 
 
 class SiteSentence(BaseModel):

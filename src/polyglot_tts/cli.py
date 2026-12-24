@@ -139,7 +139,7 @@ def bench(
 @app.command("publish-adapters")
 def publish_adapters(
     dry_run: bool = typer.Option(
-        False, "--dry-run", help="Write the model card and upload plan without network."
+        False, "--dry-run", help="Write the model card and upload plan without uploading."
     ),
     out: Path | None = typer.Option(
         None, "--out", help="Directory for the card and upload plan (required with --dry-run)."
@@ -156,10 +156,16 @@ def publish_adapters(
     repo_id: str | None = typer.Option(
         None,
         "--repo-id",
-        help="Hugging Face model repo id (default: <HF_USER>/polyglot-tts-lab-adapters).",
+        help=(
+            "Hugging Face model repo id (default: <user>/polyglot-tts-lab-adapters, "
+            "with the user from HF_USER or the signed-in account)."
+        ),
     ),
 ) -> None:
-    """Upload trained adapters and tokenizer assets to the Hugging Face Hub."""
+    """Upload trained adapters and tokenizer assets to the Hugging Face Hub.
+
+    Signs in with HF_TOKEN, or else the login saved by `hf auth login`.
+    """
     publish_cli.run_publish_adapters(
         dry_run=dry_run,
         out=out,

@@ -102,6 +102,12 @@ def load_summaries(results_dir: Path) -> dict[str, EvalSummary]:
         summaries[summary.lang] = summary
     if not summaries:
         raise FileNotFoundError(f"no eval summaries under {directory}")
+    if len({summary.spell_out_numbers for summary in summaries.values()}) > 1:
+        words = [lang for lang, summary in summaries.items() if summary.spell_out_numbers]
+        raise ValueError(
+            f"{directory} mixes languages: numbers were written as words before speaking in "
+            f"{', '.join(words)} and not in the others"
+        )
     return summaries
 
 
@@ -373,9 +379,11 @@ def _seed_section(seed_summaries: dict[str, EvalSummary]) -> list[str]:
     """Base against fine-tuned over several seeds, each with its spread."""
     recognisers = {recogniser(summary) for summary in seed_summaries.values()}
     rules = {str(summary.repetition_stop) for summary in seed_summaries.values()}
-    if len(recognisers) > 1 or len(rules) > 1:
+    numbers = {summary.spell_out_numbers for summary in seed_summaries.values()}
+    if len(recognisers) > 1 or len(rules) > 1 or len(numbers) > 1:
         raise ValueError(
-            "the seed check mixes recognisers or repetition-stop rules; score every "
+            "the seed check mixes recognisers, repetition-stop rules or ways of speaking "
+            "numbers; score every "
             "language again with `ptl scale study --study seeds`"
         )
     lines = [
@@ -727,6 +735,16 @@ def _language_curve(
 
     The published model comes from its scaling file, else from the main evaluation.
     """
+    made_with_words = [
+        f"scaling/{path.name}" for path, point in entries if point.eval_summary.spell_out_numbers
+    ]
+    if main is not None and main.spell_out_numbers:
+        made_with_words.append(f"eval/{lang}.json")
+    if made_with_words:
+        raise ValueError(
+            f"{lang}: the scaling curve speaks numbers as written, but they were turned into "
+            f"words for {', '.join(made_with_words)}"
+        )
     points = [_curve_point(path, point, is_published=point.is_published) for path, point in entries]
     published = any(point.is_published for point in points)
     if main is not None and "ft" in main.systems and not published:
@@ -1012,6 +1030,11 @@ def render_report(
         "",
         *_eval_table(summaries),
         "",
+        *(
+            ["Numbers were written as words before they were spoken.", ""]
+            if any(summary.spell_out_numbers for summary in summaries.values())
+            else []
+        ),
         SOURCE_CAVEAT,
         "",
         SIM_CAVEAT,

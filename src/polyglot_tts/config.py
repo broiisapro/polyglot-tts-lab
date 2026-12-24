@@ -49,6 +49,9 @@ class ModelConfig(BaseModel):
     # What runs the speech transformer. "auto" is MLX on an Apple GPU when it is
     # installed, otherwise PyTorch. Both give the same tokens.
     decoder: DecoderChoice = "auto"
+    # Whether numbers are written as words before they're spoken. Off, because the
+    # published results were measured without it.
+    spell_out_numbers: bool = False
 
     @field_validator("repetition_stop")
     @classmethod

@@ -9,8 +9,19 @@ import typer
 from polyglot_tts.site import build as site_build
 from polyglot_tts.site import check as site_check
 from polyglot_tts.site import render as site_render
+from polyglot_tts.site.sentences import DEFAULT_EVAL_DIR
 
 app = typer.Typer(help="Render the static sample grid.")
+
+
+def _folder(option: str, named: Path | None, default: str | Path) -> Path:
+    """The default may be absent; a folder that was named must be there."""
+    if named is None:
+        return Path(default)
+    if not named.is_dir():
+        typer.echo(f"error: {option}: no folder at {named}", err=True)
+        raise typer.Exit(code=1)
+    return named
 
 
 @app.command("render-audio")
@@ -18,13 +29,16 @@ def render_audio(
     engine: str = typer.Option(
         "chatterbox", "--engine", help="Synthesis engine: chatterbox or fake."
     ),
-    results: Path = typer.Option(
-        Path("results"), "--results", help="Directory whose eval utterances get clips."
+    results: Path | None = typer.Option(
+        None, "--results", help="Directory whose eval utterances get clips (default: results)."
     ),
-    eval_dir: Path = typer.Option(
-        Path("data/eval/fleurs100"),
+    eval_dir: Path | None = typer.Option(
+        None,
         "--eval-dir",
-        help="Directory of per-language eval subsets; falls back to bench/texts.jsonl.",
+        help=(
+            "Directory of per-language eval subsets (default: data/eval/fleurs100); "
+            "falls back to bench/texts.jsonl."
+        ),
     ),
     items: int | None = typer.Option(
         None, "--items", help="Override the sentences per language (default: configs/site.yaml)."
@@ -32,6 +46,8 @@ def render_audio(
     out: Path = typer.Option(Path("site/audio"), "--out", help="Directory for the MP3s."),
 ) -> None:
     """Synthesise and save the committed demo MP3s."""
+    results = _folder("--results", results, site_render.DEFAULT_RESULTS_DIR)
+    eval_dir = _folder("--eval-dir", eval_dir, DEFAULT_EVAL_DIR)
     try:
         report = site_render.render_audio(
             engine=engine,
@@ -49,11 +65,13 @@ def render_audio(
 
 @app.command("build")
 def build(
-    results: Path = typer.Option(
-        Path("results"), "--results", help="Directory with eval summaries and bench reports."
+    results: Path | None = typer.Option(
+        None,
+        "--results",
+        help="Directory with eval summaries and bench reports (default: results).",
     ),
-    audio: Path = typer.Option(
-        Path("site/audio"), "--audio", help="Directory with the rendered MP3s."
+    audio: Path | None = typer.Option(
+        None, "--audio", help="Directory with the rendered MP3s (default: site/audio)."
     ),
     out: Path = typer.Option(Path("site/dist"), "--out", help="Directory for the static site."),
     repo_url: str = typer.Option(
@@ -62,13 +80,16 @@ def build(
     adapters_url: str = typer.Option(
         site_build.DEFAULT_ADAPTERS_URL, "--adapters-url", help="Adapters link shown on the page."
     ),
-    mos: Path = typer.Option(
-        site_build.DEFAULT_MOS_DIR,
+    mos: Path | None = typer.Option(
+        None,
         "--mos",
-        help="Directory with committed key-free MOS rater pages.",
+        help="Directory with committed key-free MOS rater pages (default: site/mos).",
     ),
 ) -> None:
     """Build the static site into site/dist/."""
+    results = _folder("--results", results, site_render.DEFAULT_RESULTS_DIR)
+    audio = _folder("--audio", audio, site_render.DEFAULT_AUDIO_DIR)
+    mos = _folder("--mos", mos, site_build.DEFAULT_MOS_DIR)
     try:
         report = site_build.build_site(
             results=results,

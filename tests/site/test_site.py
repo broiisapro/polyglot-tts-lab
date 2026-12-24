@@ -249,6 +249,7 @@ def test_build_with_results_but_no_audio_renders_an_empty_audio_banner(
     checked = site_check.check_site(dist)
     assert checked.ok, checked.problems
     assert checked.grid == "0x0x0"
+    (tmp_path / "missing").mkdir()
     result = runner.invoke(
         site_app,
         [
@@ -300,10 +301,22 @@ def test_build_without_results_renders_empty_state_page(tmp_path: Path) -> None:
     assert result.grid == "0x0x0"
 
 
+def test_cli_without_options_may_find_no_folders(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shutil.copytree("configs", tmp_path / "configs")
+    monkeypatch.chdir(tmp_path)
+    built = runner.invoke(site_app, ["build"])
+    assert built.exit_code == 0, built.output
+    assert "no results yet" in built.output.lower()
+
+
 def test_cli_builds_and_checks_the_empty_state_page(tmp_path: Path) -> None:
     results = tmp_path / "results"
     audio = tmp_path / "audio"
     dist = tmp_path / "dist"
+    results.mkdir()
+    audio.mkdir()
     built = runner.invoke(
         site_app,
         [

@@ -198,3 +198,25 @@ page.score(page.clips()[0], 3);
         + report("page.byId('progress').textContent"),
     )
     assert found == "Scored 1 of 6."
+
+
+def test_scores_are_not_carried_over_to_rebuilt_clips(page_dir: Path, tmp_path: Path) -> None:
+    rebuilt = tmp_path / "rebuilt"
+    shutil.copytree(page_dir, rebuilt)
+    html = (rebuilt / "index.html").read_text(encoding="utf-8")
+    build = re.search(r'const BUILD = "([0-9a-f]{12})";', html)
+    assert build is not None
+    (rebuilt / "index.html").write_text(
+        html.replace(build.group(1), "0" * 12), encoding="utf-8"
+    )
+    stored = run_page(
+        page_dir,
+        "const stored = {}; const page = load(stored); page.start('amna', 'yes', 'yes');\n"
+        "page.score(page.clips()[0], 4);\n" + report("stored"),
+    )
+    progress = run_page(
+        rebuilt,
+        f"const page = load({json.dumps(stored)}); page.start('amna', 'yes', 'yes');\n"
+        + report("page.byId('progress').textContent"),
+    )
+    assert progress == "Scored 0 of 6."

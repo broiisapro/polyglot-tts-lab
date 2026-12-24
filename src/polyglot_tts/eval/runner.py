@@ -259,7 +259,7 @@ def resolve_anchor(
 ) -> Audio:
     """Read the voice's anchor clip, creating it when missing (FR-1.17).
 
-    The chatterbox engine asks the model workstream for the anchor; the fake
+    The chatterbox engine asks `model.voices` for the anchor; the fake
     engine synthesises a fixed sentence with the base system instead.
     """
     path = voices_dir / voice_id / "anchor.wav"

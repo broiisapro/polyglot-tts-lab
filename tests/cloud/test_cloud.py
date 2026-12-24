@@ -202,8 +202,13 @@ def test_spend_guard_requires_confirm_and_approval(tmp_path: Path) -> None:
         require_spend_approval(1.0, confirm_spend=True, approvals_path=approvals)
 
 
-def test_cloud_cli_plan_output_and_validation(tmp_path: Path) -> None:
+def test_cloud_cli_plan_output_and_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     cfg = throughput_file(tmp_path)
+    # The plan caps budgets at the hours it finds under data/processed.
+    (tmp_path / "configs").symlink_to(REPO_ROOT / "configs")
+    monkeypatch.chdir(tmp_path)
     runner = CliRunner()
     result = runner.invoke(
         cloud_cli.app,

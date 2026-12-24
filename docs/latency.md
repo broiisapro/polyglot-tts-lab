@@ -17,7 +17,7 @@ back to back on 24 December 2026.
 | Seconds of sound per second | 0.13 | 0.71 | 1.0 |
 | Memory after five sentences | 18 GB | 8.5 GB | |
 
-Other programs were using the Mac: the load average was about 28 falling to 16
+Other programs were using the Mac: the load average was 21 falling to 16
 before, and 13 falling to 11 after, so part of the gap is load. The earlier code
 measured on a quieter machine gave 3.4 s to first sound and 0.30 seconds of sound
 per second (`results/bench/apple-m5.json`). That file hasn't been measured again

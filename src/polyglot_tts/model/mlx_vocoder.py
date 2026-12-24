@@ -13,6 +13,7 @@ places. `tests/model/test_mlx_vocoder.py` bounds the difference.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
@@ -130,7 +131,7 @@ class MlxMelSolver:
         h = h.transpose(0, 2, 1, 3).reshape(batch, count, -1)
         x = x + self._apply_linear(h, weights["out"])
         h = self._apply_linear(self._apply_norm(x, weights["ff_norm"]), weights["ff_in"])
-        h = 0.5 * h * (1 + mx.erf(h / np.sqrt(2.0).astype(np.float32).item()))
+        h = 0.5 * h * (1 + mx.erf(h / math.sqrt(2.0)))
         return x + self._apply_linear(h, weights["ff_out"])
 
     def _apply_stage(self, x: Any, time: Any, stage: tuple[Any, list[Any]]) -> Any:

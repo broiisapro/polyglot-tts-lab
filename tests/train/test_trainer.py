@@ -278,3 +278,12 @@ def test_resume_refuses_a_checkpoint_with_mismatched_meta(tmp_path: Path, field:
             trainer.train(
                 make_samples(4, seed=1), make_samples(2, seed=2), resume=True, write_wavs=False
             )
+
+
+def test_new_rows_have_their_own_learning_rate(tmp_path: Path) -> None:
+    model = build_tiny_trainable(tmp_path)
+    trainer = Trainer(model, make_config(lr=1e-3, new_rows_lr=1e-2), tmp_path / "run")
+    rates = {id(p): g["initial_lr"] for g in trainer.optimizer.param_groups for p in g["params"]}
+    assert rates[id(model.row_table.emb_param)] == 1e-2
+    assert rates[id(model.row_table.head_param)] == 1e-2
+    assert {rates[id(p)] for p in model.lora.trainable_parameters()} == {1e-3}

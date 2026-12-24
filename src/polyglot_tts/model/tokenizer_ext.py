@@ -14,6 +14,7 @@ and makes both steps explicit, so the extended NFC graphemes are actually used.
 from __future__ import annotations
 
 import json
+import re
 import unicodedata
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -323,6 +324,9 @@ class ExtendedTokenizer:
         return text_to_tokens(self.tokenizer, text, language_id, **kwargs)
 
 
+_BRACKETED = re.compile(r"\[([^\[\]]+)\]")
+
+
 def encode_text(
     raw_tokenizer: Tokenizer,
     text: str,
@@ -336,12 +340,23 @@ def encode_text(
     `lowercase` and `nfkd_normalize` mirror `MTLTokenizer.preprocess_text`; the
     extended path passes `nfkd_normalize=False` so the added NFC graphemes are
     used. The language token is prepended and whitespace becomes `[SPACE]`.
+
+    One difference: a control token spelled out in the text, such as `[hi]`, is
+    encoded with round brackets, so a text can't switch the language.
     """
     prepared = text
     if lowercase:
         prepared = prepared.lower()
     if nfkd_normalize:
         prepared = unicodedata.normalize("NFKD", prepared)
+    prepared = _BRACKETED.sub(
+        lambda match: (
+            match.group(0)
+            if raw_tokenizer.token_to_id(match.group(0)) is None
+            else f"({match.group(1)})"
+        ),
+        prepared,
+    )
     if language_id:
         prepared = LANGUAGE_TOKEN.format(language_id.lower()) + prepared
     prepared = "".join(SPACE_TOKEN if char.isspace() else char for char in prepared)

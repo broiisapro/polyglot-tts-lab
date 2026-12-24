@@ -3,9 +3,11 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Naturalness rating &mdash; {{ kit.kit_id }}</title>
+  <title>Naturalness rating &mdash; {{ language_name }}</title>
+  <link rel="icon" href="data:,">
   <style>
     :root {
+      color-scheme: light dark;
       --fg: #1c1e21;
       --muted: #5c6670;
       --bg: #fdfdfc;
@@ -13,8 +15,22 @@
       --line: #d8dcd6;
       --accent: #155e52;
       --error: #a03400;
+      --on-accent: #fff;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --fg: #e8e9e6;
+        --muted: #a3abb1;
+        --bg: #16181a;
+        --card: #1e2124;
+        --line: #343a3e;
+        --accent: #6fc7b6;
+        --error: #f08c5a;
+        --on-accent: #10201c;
+      }
     }
     * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
     body {
       margin: 0 auto;
       max-width: 52rem;
@@ -38,15 +54,17 @@
       border-radius: 4px;
       margin-left: 0.4rem;
       min-width: 12rem;
+      background: var(--bg);
+      color: var(--fg);
     }
-    label.choice { margin-right: 1.2rem; }
+    label.choice { display: inline-block; margin-right: 1.2rem; padding: 0.3rem 0; }
     button {
       font: inherit;
       padding: 0.45rem 0.9rem;
       border: 1px solid var(--accent);
       border-radius: 5px;
       background: var(--accent);
-      color: #fff;
+      color: var(--on-accent);
       cursor: pointer;
     }
     button[disabled] { opacity: 0.45; cursor: default; }
@@ -60,8 +78,43 @@
     }
     .clip h3 { margin: 0 0 0.3rem; font-size: 0.95rem; color: var(--muted); font-weight: 600; }
     .clip .text { margin: 0 0 0.5rem; }
+    .clip .text:lang(pa), .clip .text:lang(ta), .clip .text:lang(bn) {
+      font-size: 1.1rem;
+      line-height: 1.75;
+    }
+    .clip .text:lang(fa) { font-size: 1.15rem; line-height: 1.85; }
+    .clip .text:lang(ur) {
+      font-family: "Noto Nastaliq Urdu", "Jameel Noori Nastaleeq", "Urdu Typesetting", serif;
+      font-size: 1.15rem;
+      line-height: 2.4;
+    }
     .clip audio { width: 100%; max-width: 24rem; height: 2.3rem; display: block; margin-bottom: 0.6rem; }
-    .scale label { margin-right: 0.9rem; white-space: nowrap; }
+    .scale fieldset { margin: 0; padding: 0.4rem 0.5rem; }
+    .scale label {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.3rem;
+      min-height: 2.75rem;
+      margin: 0.15rem 0.3rem 0.15rem 0;
+      padding: 0 0.7rem;
+      border: 1px solid var(--line);
+      border-radius: 5px;
+      cursor: pointer;
+    }
+    .scale label.picked { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+    .status {
+      position: sticky;
+      top: 0;
+      z-index: 1;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 0.8rem;
+      padding: 0.5rem 0;
+      background: var(--bg);
+      border-bottom: 1px solid var(--line);
+    }
+    .status p { margin: 0; }
     .legend { color: var(--muted); font-size: 0.9rem; }
     #progress { font-weight: 600; }
     .download { margin-top: 1.5rem; }
@@ -70,20 +123,22 @@
 <body>
   <header>
     <h1>Naturalness rating</h1>
-    <p class="kit">Kit <strong>{{ kit.kit_id }}</strong> &middot; language <code>{{ kit.lang }}</code> &middot; {{ kit.items | length }} clips</p>
+    <p class="kit">{{ language_name }} &middot; {{ kit.items | length }} clips &middot; kit {{ kit.kit_id }}</p>
     <p class="intro">
       Listen to each clip and rate how natural the speech sounds, from
       <span class="legend">1 = very unnatural to 5 = completely natural</span>.
       Use headphones in a quiet room, and judge each clip on its own.
-      Nothing on this page is sent anywhere: your scores stay in this browser
-      until you download them, and the clip order differs per rater.
+      Nothing on this page is sent anywhere. Your scores are saved in this
+      browser only, so you can close the page and carry on later with the same
+      rater id. At the end, download the file and send it to the person who
+      asked you.
     </p>
   </header>
 
   <section id="setup">
     <h2>Before you start</h2>
-    <label class="field">Your rater id
-      <input type="text" id="rater-id" autocomplete="off" placeholder="e.g. rater-01">
+    <label class="field">Your rater id (keep this one, or type a nickname)
+      <input type="text" id="rater-id" autocomplete="off">
     </label>
     <fieldset>
       <legend>Are you a native speaker of this language?</legend>
@@ -95,25 +150,34 @@
       <label class="choice"><input type="radio" name="headphones" value="yes"> Yes</label>
       <label class="choice"><input type="radio" name="headphones" value="no"> No</label>
     </fieldset>
-    <p id="setup-error" class="error" hidden></p>
+    <p id="setup-error" class="error" role="alert" hidden></p>
     <button id="start" type="button">Start rating</button>
   </section>
 
   <section id="rating" hidden>
     <h2>Clips</h2>
-    <p id="progress">Scored 0 of {{ kit.items | length }}.</p>
+    <div class="status">
+      <p id="progress" aria-live="polite">Scored 0 of {{ kit.items | length }}.</p>
+      <button id="next" type="button">Next unscored clip</button>
+    </div>
     <div id="clips"></div>
     <div class="download">
       <button id="download" type="button" disabled>Download my ratings</button>
       <span id="download-hint" class="legend"> Score every clip to enable the download.</span>
-      <p id="download-error" class="error" hidden></p>
+      <p id="download-error" class="error" role="alert" hidden></p>
+      <p id="download-done" role="status" hidden></p>
     </div>
   </section>
 
   <script src="rater.js"></script>
   <script>
     const KIT = {{ kit_data | tojson }};
-    const scores = {};
+    const DIRECTION = {{ direction | tojson }};
+    const BUILD = {{ build | tojson }};
+    // Scores are saved against these exact clips.
+    const SAVED_AS = KIT.kit_id + ":" + BUILD;
+    let scores = {};
+    let order = [];
     let raterId = "";
     let nativeReply = false;
     let headphonesReply = false;
@@ -124,6 +188,16 @@
     const downloadButton = document.getElementById("download");
     const downloadHint = document.getElementById("download-hint");
     const downloadError = document.getElementById("download-error");
+    const downloadDone = document.getElementById("download-done");
+    const nextButton = document.getElementById("next");
+
+    // Reading `window.localStorage` itself throws when storage is blocked.
+    let storage = null;
+    try {
+      storage = window.localStorage;
+    } catch (error) {
+      storage = null;
+    }
 
     function showError(message) {
       setupError.textContent = message;
@@ -142,6 +216,7 @@
       const complete = scored === KIT.items.length;
       downloadButton.disabled = !complete;
       downloadHint.hidden = complete;
+      nextButton.hidden = complete;
     }
 
     function markScore(itemId, value, scale) {
@@ -150,6 +225,12 @@
       labels.forEach(function (label) {
         const input = label.querySelector("input");
         label.classList.toggle("picked", input.checked);
+      });
+      PtlRater.saveProgress(storage, SAVED_AS, {
+        rater_id: raterId,
+        native: nativeReply,
+        headphones: headphonesReply,
+        scores: scores,
       });
       updateProgress();
     }
@@ -163,15 +244,22 @@
       const text = document.createElement("p");
       text.className = "text";
       text.setAttribute("lang", KIT.lang);
+      text.setAttribute("dir", DIRECTION);
       text.textContent = item.text;
       card.appendChild(text);
       const audio = document.createElement("audio");
       audio.controls = true;
       audio.preload = "none";
       audio.src = item.audio;
+      audio.setAttribute("aria-label", "Clip " + (index + 1));
       card.appendChild(audio);
       const scale = document.createElement("div");
       scale.className = "scale";
+      const group = document.createElement("fieldset");
+      const question = document.createElement("legend");
+      question.textContent = "How natural does clip " + (index + 1) + " sound?";
+      group.appendChild(question);
+      scale.appendChild(group);
       for (let value = 1; value <= 5; value += 1) {
         const label = document.createElement("label");
         const input = document.createElement("input");
@@ -183,7 +271,11 @@
         });
         label.appendChild(input);
         label.appendChild(document.createTextNode(" " + scoreLabel(value)));
-        scale.appendChild(label);
+        group.appendChild(label);
+        if (scores[item.item_id] === value) {
+          input.checked = true;
+          label.className = "picked";
+        }
       }
       card.appendChild(scale);
       return card;
@@ -208,10 +300,12 @@
       setupError.hidden = true;
       nativeReply = nativePick.value === "yes";
       headphonesReply = headphonesPick.value === "yes";
-      const shuffled = PtlRater.shuffledItems(KIT.kit_id, raterId, KIT.items);
+      const saved = PtlRater.loadProgress(storage, SAVED_AS, raterId);
+      scores = (saved && saved.scores) || {};
+      order = PtlRater.shuffledItems(KIT.kit_id, raterId, KIT.items);
       clipsRoot.replaceChildren();
-      shuffled.forEach(function (item, index) {
-        clipsRoot.appendChild(renderClip(item, index, shuffled.length));
+      order.forEach(function (item, index) {
+        clipsRoot.appendChild(renderClip(item, index, order.length));
       });
       document.getElementById("setup").hidden = true;
       document.getElementById("rating").hidden = false;
@@ -230,23 +324,60 @@
       }
       downloadError.textContent = "";
       downloadError.hidden = true;
+      const fileName = PtlRater.ratingsFileName(raterId);
       const blob = new Blob([JSON.stringify(payload, null, 2) + "\n"], {
         type: "application/json",
       });
       const url = URL.createObjectURL(blob);
       const link = document.createElement("a");
       link.href = url;
-      link.download = "ratings_" + raterId.replace(/[^A-Za-z0-9_-]/g, "_") + ".json";
+      link.download = fileName;
       document.body.appendChild(link);
       link.click();
       link.remove();
       setTimeout(function () {
         URL.revokeObjectURL(url);
       }, 1000);
+      downloadDone.textContent =
+        "Saved " + fileName + " in your downloads. Send that file to the person who asked you.";
+      downloadDone.hidden = false;
+    }
+
+    function goToNextUnscored() {
+      const index = order.findIndex(function (item) {
+        return scores[item.item_id] === undefined;
+      });
+      if (index < 0) return;
+      const card = clipsRoot.children[index];
+      card.scrollIntoView({ block: "center" });
+      card.querySelector("input").focus({ preventScroll: true });
+    }
+
+    function restoreSetup() {
+      const field = document.getElementById("rater-id");
+      const last = PtlRater.loadLastRater(storage, SAVED_AS);
+      const saved = last && PtlRater.loadProgress(storage, SAVED_AS, last);
+      if (!saved) {
+        field.value = PtlRater.randomRaterId(Math.random);
+        return;
+      }
+      field.value = saved.rater_id;
+      ["native", "headphones"].forEach(function (name) {
+        const value = saved[name] ? "yes" : "no";
+        document.querySelector('input[name="' + name + '"][value="' + value + '"]').checked = true;
+      });
     }
 
     document.getElementById("start").addEventListener("click", startRating);
     downloadButton.addEventListener("click", downloadRatings);
+    nextButton.addEventListener("click", goToNextUnscored);
+    // One clip at a time, so two never talk over each other.
+    document.addEventListener("play", function (event) {
+      document.querySelectorAll("audio").forEach(function (player) {
+        if (player !== event.target) player.pause();
+      });
+    }, true);
+    restoreSetup();
   </script>
 </body>
 </html>

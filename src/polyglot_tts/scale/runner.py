@@ -10,12 +10,18 @@ from pathlib import Path
 
 from polyglot_tts.cloud import results as cloud_results
 from polyglot_tts.cloud import scale as cloud_scale
-from polyglot_tts.config import load_language_config, load_model_config, load_train_config
+from polyglot_tts.config import (
+    ModelConfig,
+    load_language_config,
+    load_model_config,
+    load_train_config,
+)
 from polyglot_tts.data import build as data_build
 from polyglot_tts.data import cv as data_cv
 from polyglot_tts.eval import cli as eval_cli
 from polyglot_tts.eval.scaling import ScalingPoint
 from polyglot_tts.model import loader as model_loader
+from polyglot_tts.model.repetition import normalize_repetition_stop
 from polyglot_tts.scale.session import language_lock
 from polyglot_tts.train import dataset as train_dataset
 from polyglot_tts.train import precompute as train_precompute
@@ -26,6 +32,7 @@ DEFAULT_ARTIFACTS_ROOT = Path("artifacts")
 DEFAULT_RESULTS_ROOT = Path("results")
 DEFAULT_CONFIGS_ROOT = Path("configs")
 DEFAULT_TOKENIZER_DIR = Path("assets") / "tokenizer"
+CUDA_ASR = "faster-whisper-cuda"
 
 
 @dataclass(frozen=True)
@@ -108,6 +115,19 @@ def _watch_first_100(metrics_path: Path, stop: threading.Event, printed: list[bo
         stop.wait(0.25)
 
 
+def select_model_config(configs_root: Path, device: str | None) -> tuple[str, ModelConfig, Path]:
+    """The device to use, with the model config whose device policy allows it."""
+    path = configs_root / "model.yaml"
+    config = load_model_config(path)
+    if device == "cuda" and "cuda" not in config.devices:
+        cuda_path = configs_root / "scale" / "model_cuda.json"
+        if not cuda_path.is_file():
+            cloud_scale.write_cloud_model_config(cuda_path, base_model_config=path)
+        path = cuda_path
+        config = load_model_config(cuda_path)
+    return model_loader.select_device(config, device), config, path
+
+
 def run_local_scale(
     lang: str,
     hours: float,
@@ -124,6 +144,7 @@ def run_local_scale(
     utmos_device: str = "cpu",
     lock_dir: Path | None = None,
     session_id: str = "local",
+    repetition_stop: int | str | None = None,
 ) -> LocalScaleResult:
     """Build nested data, train and evaluate one scaling budget locally."""
     if lock_dir is not None:
@@ -141,6 +162,7 @@ def run_local_scale(
                 device=device,
                 seed=seed,
                 utmos_device=utmos_device,
+                repetition_stop=repetition_stop,
             )
     return _run_local_scale_unlocked(
         lang,
@@ -155,6 +177,7 @@ def run_local_scale(
         device=device,
         seed=seed,
         utmos_device=utmos_device,
+        repetition_stop=repetition_stop,
     )
 
 
@@ -172,22 +195,14 @@ def _run_local_scale_unlocked(
     device: str | None = None,
     seed: int = 1337,
     utmos_device: str = "cpu",
+    repetition_stop: int | str | None = None,
 ) -> LocalScaleResult:
     if not math.isfinite(float(hours)) or float(hours) <= 0.0:
         raise ValueError(f"hours must be finite and positive, got {hours}")
     requested = float(hours)
     language_config = load_language_config(configs_root / "languages" / f"{lang}.yaml")
-    model_config_path = configs_root / "model.yaml"
-    model_config = load_model_config(model_config_path)
-    if device == "cuda" and "cuda" not in model_config.devices:
-        cuda_config_path = configs_root / "scale" / "model_cuda.json"
-        if not cuda_config_path.is_file():
-            cloud_scale.write_cloud_model_config(
-                cuda_config_path, base_model_config=model_config_path
-            )
-        model_config_path = cuda_config_path
-        model_config = load_model_config(cuda_config_path)
-    selected_device = model_loader.select_device(model_config, device)
+    rule = normalize_repetition_stop(repetition_stop) if repetition_stop is not None else None
+    selected_device, model_config, model_config_path = select_model_config(configs_root, device)
     baseline_train_config = load_train_config(configs_root / "train" / f"{lang}.yaml")
     eval_items = (
         eval_items_dir / f"{lang}.jsonl"
@@ -302,7 +317,9 @@ def _run_local_scale_unlocked(
         "adapter": str(adapter_dir),
     }
     if selected_device == "cuda":
-        eval_kwargs["asr"] = "faster-whisper-cuda"
+        eval_kwargs["asr"] = CUDA_ASR
+    if rule is not None:
+        eval_kwargs["repetition_stop"] = rule
     eval_code = eval_cli.evaluate_language(**eval_kwargs)  # type: ignore[arg-type]
     if eval_code != 0:
         raise RuntimeError(f"{lang}: evaluation failed with exit code {eval_code}")

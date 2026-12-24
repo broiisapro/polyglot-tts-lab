@@ -115,6 +115,18 @@ def test_a_changed_adapter_or_rule_is_scored_again(calls: list[dict[str, Any]]) 
     assert Path("results/scaling-rule-3/pa-3h.2.json").is_file()
 
 
+def test_a_point_from_before_the_retry_settings_is_scored_again(
+    calls: list[dict[str, Any]],
+) -> None:
+    _rescore()
+    path = Path("results/scaling/pa-1h.json")
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["eval_summary"]["asr"]["retry"] = None
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    calls.clear()
+    assert "scored=1 skipped=2" in _rescore()
+
+
 def test_a_training_session_keeps_its_lock_and_two_rescores_do_not_collide(
     calls: list[dict[str, Any]],
 ) -> None:

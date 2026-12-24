@@ -23,7 +23,7 @@ git clone https://github.com/broiisapro/polyglot-tts-lab.git && cd polyglot-tts-
 uv sync --frozen --extra mlx                       # -> exit 0
 ```
 
-These need no model weights:
+These need no model weights. The first command after installing can take up to a minute before it prints anything; later ones are quicker.
 
 ```bash
 uv run ptl doctor                                  # -> machine, device and cached weights; last line "DOCTOR OK"
@@ -147,6 +147,7 @@ uv run ptl serve --engine fake --port 8000 &
 uv run pytest integrations/livekit -q
 uv run --project integrations/pipecat python integrations/pipecat/examples/foundational.py --text-only-check
 uv run --project integrations/pipecat pytest integrations/pipecat -q
+kill %1
 ```
 
 ### Loading adapters from the Hugging Face Hub

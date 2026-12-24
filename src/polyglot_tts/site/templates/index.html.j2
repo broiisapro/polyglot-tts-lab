@@ -15,6 +15,12 @@
     <h1>Polyglot TTS Lab</h1>
     {% if empty %}
     <p class="tagline">No results yet.</p>
+    {% elif empty_audio %}
+    <p class="tagline">
+      This lab compares an unmodified speech model with the same model after a small
+      LoRA adapter has been trained for a new language. There are no sound clips on
+      this page yet.
+    </p>
     {% else %}
     <p class="tagline">
       The same FLEURS test sentence in {{ n_languages }} languages, synthesised by the
@@ -55,9 +61,11 @@
     <section class="notice" id="empty-audio">
       <h2>Audio samples not rendered yet</h2>
       <p>
-        The evaluation results are available, but the rendered sample clips have not
-        been committed yet. Run <code>ptl site render-audio</code> and rebuild this page
-        to add the base vs fine-tuned grid.
+        The side-by-side clips will appear here. Until then, the measured scores are
+        in the report linked above.
+      </p>
+      <p class="provenance">
+        For maintainers: <code>ptl site render-audio</code>, then rebuild this page.
       </p>
     </section>
   {% endif %}

@@ -258,3 +258,25 @@ def test_loader_accepts_hours_the_file_name_rounds(tmp_path: Path) -> None:
     results = copy_fixture_results(tmp_path)
     add_scaling(results, "pa", 6.121715, 0.3, filename=f"pa-{6.121715:g}h.json")
     assert load_scaling_points(results)["pa"][0][1].train_hours == 6.121715
+
+
+def test_report_accepts_a_language_with_two_points_and_says_why(tmp_path: Path) -> None:
+    results = copy_fixture_results(tmp_path)
+    for lang in ("pa", "uk"):
+        for hours in (1.0, 3.0):
+            add_scaling(results, lang, hours, 0.3)
+    add_scaling(results, "pa", 6.0, 0.2)
+    report = render_report(results, scaling=True)
+    notes = report.split("### Shorter curves", 1)[1].split("Scaling-point ASR", 1)[0]
+    assert "- uk stops at 3 h" in notes and "Common Voice archive" in notes
+    assert "- pa" not in notes
+
+
+def test_report_refuses_one_recogniser_with_different_settings(tmp_path: Path) -> None:
+    results = copy_fixture_results(tmp_path)
+    paths = [add_scaling(results, "pa", hours, 0.3) for hours in (1.0, 3.0)]
+    payload = json.loads(paths[1].read_text(encoding="utf-8"))
+    payload["eval_summary"]["asr"]["revision"] = "another"
+    paths[1].write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="mixes models or settings of recorded"):
+        render_report(results, scaling=True)

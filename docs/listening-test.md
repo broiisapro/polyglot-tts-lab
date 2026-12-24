@@ -69,6 +69,9 @@ or chat attachment. The page does not send it for you.
 
 Taking part is voluntary, and you can stop at any point.
 
+Please don't look at the project's code or files while you take part. You are
+meant to judge the clips without knowing which version is which.
+
 ## For the organiser
 
 ### Before asking anyone

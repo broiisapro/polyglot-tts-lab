@@ -17,6 +17,23 @@ from polyglot_tts.model.repetition import RepetitionStopRule, RepetitionStopValu
 
 MAX_NEW_TOKENS = 1000
 GREEDY_TEMPERATURE = 1e-4
+# The vocoder knows ids 0 to 6560. The speech model can also draw 6561 (start),
+# 6562 (end) and, rarely, ids up to 8193 that mean nothing.
+SPEECH_IDS = 6561
+START_SPEECH_ID = 6561
+STOP_SPEECH_ID = 6562
+
+
+def drop_start_and_end(tokens: torch.Tensor) -> torch.Tensor:
+    """The tokens up to the first end id, without start ids.
+
+    Upstream's `drop_invalid_tokens` throws away everything before a start id
+    and fails on two start or two end ids.
+    """
+    ends = (tokens == STOP_SPEECH_ID).nonzero()
+    if len(ends):
+        tokens = tokens[: int(ends[0])]
+    return tokens[tokens != START_SPEECH_ID]
 
 
 def text_tokens_for_inference(
@@ -51,8 +68,6 @@ def generate_speech_tokens(
     repetition_stop: RepetitionStopValue | RepetitionStopRule | None = None,
 ) -> torch.Tensor:
     """Sample speech tokens for one request and drop the start/stop tokens."""
-    from chatterbox.models.s3tokenizer import drop_invalid_tokens
-
     with torch.random.fork_rng():
         torch.manual_seed(seed)
         kwargs: dict[str, Any] = {
@@ -85,13 +100,16 @@ def generate_speech_tokens(
                 # `t3.compiled`; its alignment state accumulates across calls and
                 # the hooks are gone after this request, so build it fresh next time.
                 t3.compiled = False
-        tokens = predicted[0].detach().cpu()
-        result: torch.Tensor = drop_invalid_tokens(tokens)
-        return result
+        return drop_start_and_end(predicted[0].detach().cpu())
 
 
 def vocode_speech_tokens(s3gen: Any, tokens: torch.Tensor, ref_dict: dict[str, Any]) -> Any:
-    """Vocode speech tokens with S3Gen and return a 1-D float32 numpy array."""
+    """Vocode speech tokens with S3Gen and return a 1-D float32 numpy array.
+
+    An id outside the vocoder's table would stop an NVIDIA GPU for the whole
+    process, so such ids are left out of the sound here.
+    """
+    tokens = tokens[tokens < SPEECH_IDS]
     with torch.inference_mode():
         wav, _ = s3gen.inference(speech_tokens=tokens.to(s3gen.device), ref_dict=ref_dict)
     return wav.squeeze(0).detach().cpu().float().numpy()

@@ -131,7 +131,8 @@ class EvalSummary(BaseModel):
     seed_policy: str
     # Files without it are older than the setting and were made with two.
     repetition_stop: int | str = 2
-    # What ran the speech transformer ("mlx" or "torch"); None in older files.
+    # What ran the speech transformer: "mlx", "torch", or "mixed" if the clips differ.
+    # None in older files, and when a clip has no note of it.
     decoder: str | None = None
     systems: dict[str, SystemMetrics]
     adapter: AdapterInfo

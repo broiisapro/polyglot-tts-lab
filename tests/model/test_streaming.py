@@ -18,9 +18,7 @@ from typing import Literal
 import numpy as np
 import pytest
 
-from polyglot_tts.config import load_language_configs, load_model_config
-from polyglot_tts.model import tokenizer_ext
-from polyglot_tts.model.loader import TOKENIZER_FILE, download_model_files
+from polyglot_tts.config import load_model_config
 from polyglot_tts.model.synth import ChatterboxSynth
 from polyglot_tts.types import SynthRequest
 
@@ -34,23 +32,12 @@ CHUNK_TOKENS = 50
 
 
 @pytest.fixture(scope="module")
-def synth(tmp_path_factory: pytest.TempPathFactory) -> ChatterboxSynth:
-    tokenizer_dir = tmp_path_factory.mktemp("tokenizer")
+def synth() -> ChatterboxSynth:
+    # The adapters only load with the tokenizer they were trained with.
     model_config = load_model_config(REPO_ROOT / "configs/model.yaml")
-    base_path = download_model_files(model_config) / TOKENIZER_FILE
-    texts: dict[str, list[str]] = {}
-    for path in sorted(FIXTURE_DIR.glob("*.jsonl")):
-        for line in path.read_text(encoding="utf-8").splitlines():
-            row = json.loads(line)
-            texts.setdefault(row["lang"], []).append(row["text"])
-    base = tokenizer_ext.ExtendedTokenizer(base_path)
-    plan = tokenizer_ext.plan_extension(
-        base.vocab, texts, load_language_configs(REPO_ROOT / "configs/languages")
-    )
-    tokenizer_ext.write_extension(base_path, plan, tokenizer_dir)
     return ChatterboxSynth.from_config(
         model_config=model_config,
-        tokenizer_dir=tokenizer_dir,
+        tokenizer_dir=REPO_ROOT / "assets" / "tokenizer",
         adapter_dir=REPO_ROOT / "artifacts" / "adapters",
         device="cpu",
     )

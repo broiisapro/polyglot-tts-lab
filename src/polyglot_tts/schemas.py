@@ -130,6 +130,8 @@ class EvalSummary(BaseModel):
     voice_id: str
     seed_policy: str
     repetition_stop: int | str = 2
+    # What ran the speech transformer ("mlx" or "torch"); None in older files.
+    decoder: str | None = None
     systems: dict[str, SystemMetrics]
     adapter: AdapterInfo
     base_model: BaseModelInfo

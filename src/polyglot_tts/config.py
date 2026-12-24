@@ -26,6 +26,9 @@ DEFAULT_ECAPA_REVISION = "0f99f2d0ebe89ac095bcc5903c4dd8f72b367286"
 DEFAULT_UTMOS_HUB_TAG = "tarepan/SpeechMOS:v1.2.0"
 
 
+DecoderChoice = Literal["auto", "mlx", "torch"]
+
+
 class ModelConfig(BaseModel):
     """`configs/model.yaml`: the pinned base model and device policy."""
 
@@ -38,6 +41,9 @@ class ModelConfig(BaseModel):
     devices: list[Literal["mps", "cpu", "cuda"]] = ["mps", "cpu"]
     dtype: Literal["fp32", "bf16"] = "fp32"
     repetition_stop: int | str = 2
+    # What runs the speech transformer. "auto" is MLX on an Apple GPU when it is
+    # installed, otherwise PyTorch. Both give the same tokens.
+    decoder: DecoderChoice = "auto"
 
     @field_validator("repetition_stop")
     @classmethod

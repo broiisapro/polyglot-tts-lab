@@ -10,8 +10,9 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any, Literal
 
-import yaml
-from pydantic import BaseModel, ConfigDict, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from polyglot_tts.reading import read_yaml, validated
 
 LANGUAGES = ("pa", "ta", "bn", "ur", "fa", "uk", "vi", "ro")
 
@@ -132,10 +133,10 @@ class TrainConfig(BaseModel):
     lang: str | None = None
     extends: str | None = None
     lora: LoraSettings = LoraSettings()
-    lr: float = 1.0e-4
-    new_rows_lr: float = 1.0e-3
-    batch_size: int = 8
-    grad_accum: int = 1
+    lr: float = Field(default=1.0e-4, gt=0)
+    new_rows_lr: float = Field(default=1.0e-3, gt=0)
+    batch_size: int = Field(default=8, ge=1)
+    grad_accum: int = Field(default=1, ge=1)
     max_tokens_per_batch: int | None = 4500
     pad_multiple_text: int = 32
     pad_multiple_speech: int = 64
@@ -209,8 +210,7 @@ class SiteConfig(BaseModel):
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
-    with path.open("r", encoding="utf-8") as handle:
-        data = yaml.safe_load(handle)
+    data = read_yaml(path)
     if data is None:
         return {}
     if not isinstance(data, dict):
@@ -229,11 +229,11 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
 
 
 def load_model_config(path: str | Path) -> ModelConfig:
-    return ModelConfig.model_validate(_read_yaml(Path(path)))
+    return validated(ModelConfig, _read_yaml(Path(path)), path)
 
 
 def load_language_config(path: str | Path) -> LanguageConfig:
-    return LanguageConfig.model_validate(_read_yaml(Path(path)))
+    return validated(LanguageConfig, _read_yaml(Path(path)), path)
 
 
 def load_language_configs(directory: str | Path) -> dict[str, LanguageConfig]:
@@ -257,15 +257,18 @@ def load_train_config(path: str | Path) -> TrainConfig:
     data = _read_yaml(path)
     extends = data.get("extends")
     if extends is not None:
-        base = _read_yaml(path.parent / str(extends))
+        base_path = path.parent / str(extends)
+        # Checked alone first, so that a mistake is blamed on the file it's in.
+        base = _read_yaml(base_path)
+        validated(TrainConfig, base, base_path)
         data = _deep_merge(base, data)
         data["extends"] = extends
-    return TrainConfig.model_validate(data)
+    return validated(TrainConfig, data, path)
 
 
 def load_eval_config(path: str | Path) -> EvalConfig:
-    return EvalConfig.model_validate(_read_yaml(Path(path)))
+    return validated(EvalConfig, _read_yaml(Path(path)), path)
 
 
 def load_site_config(path: str | Path) -> SiteConfig:
-    return SiteConfig.model_validate(_read_yaml(Path(path)))
+    return validated(SiteConfig, _read_yaml(Path(path)), path)

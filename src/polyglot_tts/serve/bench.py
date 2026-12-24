@@ -10,7 +10,6 @@ do not watermark (the fake) report 0.0 rather than a meaningless reading.
 from __future__ import annotations
 
 import asyncio
-import json
 import subprocess
 import time
 from collections.abc import Sequence
@@ -21,8 +20,10 @@ from pathlib import Path
 import httpx
 import numpy as np
 import websockets
+from pydantic import ValidationError
 
 from polyglot_tts.model.repetition import normalize_repetition_stop
+from polyglot_tts.reading import describe, read_json_lines
 from polyglot_tts.schemas import BenchLevel, BenchReport, Percentiles
 from polyglot_tts.serve import client, sysinfo
 from polyglot_tts.serve.client import SynthSystem
@@ -115,15 +116,11 @@ def load_texts(path: str | Path | None = None) -> list[BenchText]:
     """Read benchmark sentences; every row needs a non-empty ``lang`` and ``text``."""
     resolved = Path(path) if path is not None else default_texts_path()
     texts: list[BenchText] = []
-    for line in resolved.read_text(encoding="utf-8").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        row = json.loads(line)
+    for place, row in read_json_lines(resolved):
         lang = row.get("lang")
         text = row.get("text")
         if not isinstance(lang, str) or not isinstance(text, str) or not text:
-            raise ValueError(f"{resolved}: every line needs a non-empty 'lang' and 'text'")
+            raise ValueError(f"{place}: every line needs a non-empty 'lang' and 'text'")
         texts.append(BenchText(lang=lang, text=text))
     if not texts:
         raise ValueError(f"{resolved} contains no benchmark sentences")
@@ -394,7 +391,10 @@ async def run_bench(
 
 def load_report(path: str | Path) -> BenchReport:
     """Load a bench report JSON, for example a ``--compare`` baseline."""
-    return BenchReport.model_validate_json(Path(path).read_text(encoding="utf-8"))
+    try:
+        return BenchReport.model_validate_json(Path(path).read_bytes())
+    except ValidationError as error:
+        raise ValueError(f"{path}: {describe(error)}") from error
 
 
 def _ratio(current: float, baseline: float) -> float:
@@ -513,6 +513,17 @@ def format_comparison(comparison: Comparison) -> str:
         f"{comparison.ttfa_p95_baseline_ms:.1f} ms {ttfa_verdict}"
     )
     return "\n".join(lines)
+
+
+def check_writable(out: str | Path) -> None:
+    """Raise `OSError` if a report can't be written to `out`; leaves no file behind."""
+    path = Path(out)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    existed = path.exists()
+    with path.open("a", encoding="utf-8"):
+        pass
+    if not existed:
+        path.unlink()
 
 
 def write_report(report: BenchReport, out: str | Path) -> None:

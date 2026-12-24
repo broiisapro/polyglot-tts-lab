@@ -13,12 +13,12 @@ from pathlib import Path
 from typing import Any, Literal
 
 import numpy as np
-import yaml
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, field_validator
 
 from polyglot_tts.audio import save_wav
 from polyglot_tts.config import LANGUAGES
 from polyglot_tts.model.voices import get_voice
+from polyglot_tts.reading import read_yaml, validated
 from polyglot_tts.types import Audio, SynthRequest, SynthResult
 
 type DialogueSystem = Literal["base", "ft"]
@@ -111,12 +111,12 @@ class DialogueManifest(BaseModel):
 def load_dialogue_script(path: str | Path) -> DialogueScript:
     """Read and validate a dialogue YAML script."""
     script_path = Path(path)
-    data: Any = yaml.safe_load(script_path.read_text(encoding="utf-8"))
+    data = read_yaml(script_path)
     if data is None:
         raise ValueError(f"{script_path} is empty")
     if not isinstance(data, dict):
         raise ValueError(f"{script_path} must contain a YAML mapping")
-    return DialogueScript.model_validate(data)
+    return validated(DialogueScript, data, script_path)
 
 
 def render_dialogue(

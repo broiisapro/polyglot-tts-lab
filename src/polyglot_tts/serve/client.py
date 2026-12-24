@@ -15,6 +15,7 @@ import uuid
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal, cast
+from urllib.parse import urlsplit
 
 import httpx
 import numpy as np
@@ -60,6 +61,14 @@ class StreamedPcm:
 
 def endpoints(url: str) -> tuple[str, str]:
     """Return ``(websocket URL, HTTP base URL)`` for a server base URL."""
+    try:
+        parts = urlsplit(url)
+        usable = parts.scheme in ("ws", "wss", "http", "https") and bool(parts.hostname)
+        _ = parts.port  # raises for a port that isn't a number up to 65535
+    except ValueError as error:
+        raise ValueError(f"{url!r} isn't a server address: {error}") from error
+    if not usable:
+        raise ValueError(f"{url!r} isn't a server address; it looks like ws://127.0.0.1:8000")
     base = url.rstrip("/")
     if base.endswith("/v1/stream"):
         websocket_url = base

@@ -1,7 +1,6 @@
 """`ptl model` commands."""
 
 import glob
-import json
 from pathlib import Path
 from typing import Any
 
@@ -11,6 +10,7 @@ from polyglot_tts.config import LANGUAGES, load_language_configs, load_model_con
 from polyglot_tts.model import tokenizer_ext
 from polyglot_tts.model.dialogue import DEFAULT_GAP_MS
 from polyglot_tts.model.loader import TOKENIZER_FILE, download_model_files
+from polyglot_tts.reading import read_json_lines
 
 app = typer.Typer(help="Tokenizer extension, warm start, adapters and synthesis.")
 
@@ -48,19 +48,14 @@ def _read_manifests(patterns: list[str]) -> dict[str, list[str]]:
     if not files:
         raise typer.BadParameter(f"no manifest files matched {patterns}")
     for path in files:
-        with path.open("r", encoding="utf-8") as handle:
-            for line in handle:
-                line = line.strip()
-                if not line:
-                    continue
-                row = json.loads(line)
-                lang = row.get("lang")
-                text = row.get("text")
-                if lang not in LANGUAGES:
-                    raise typer.BadParameter(f"{path}: unsupported lang {lang!r}")
-                if not isinstance(text, str):
-                    raise typer.BadParameter(f"{path}: row without text")
-                texts.setdefault(lang, []).append(text)
+        for place, row in read_json_lines(path):
+            lang = row.get("lang")
+            text = row.get("text")
+            if lang not in LANGUAGES:
+                raise ValueError(f"{place}: unsupported lang {lang!r}")
+            if not isinstance(text, str):
+                raise ValueError(f"{place}: row without text")
+            texts.setdefault(lang, []).append(text)
     return texts
 
 
@@ -104,12 +99,18 @@ def extend_tokenizer(
 ) -> None:
     """Extend the tokenizer with new graphemes and one token per language."""
     patterns = list(manifests) if manifests else list(DEFAULT_MANIFEST_GLOBS)
-    texts = _read_manifests(patterns)
+    try:
+        texts = _read_manifests(patterns)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(f"--manifests: {exc}") from exc
     config = load_model_config(_find_model_config())
     language_configs = load_language_configs(_find_repo_file(LANGUAGE_CONFIGS_RELATIVE_PATH))
     if tokenizer is None:
         tokenizer = download_model_files(config) / TOKENIZER_FILE
-    base = tokenizer_ext.ExtendedTokenizer(tokenizer)
+    try:
+        base = tokenizer_ext.ExtendedTokenizer(tokenizer)
+    except ValueError as exc:
+        raise typer.BadParameter(f"--tokenizer: {exc}") from exc
     plan = tokenizer_ext.plan_extension(base.vocab, texts, language_configs)
     _print_summary(plan, sorted(texts))
     warnings = [
@@ -240,16 +241,11 @@ def dialogue(
     if engine not in ("chatterbox", "fake"):
         raise typer.BadParameter(f"unknown engine {engine!r}; choose chatterbox or fake")
     try:
-        if engine == "fake":
-            synthesizer: Any = FakeSynthesizer()
-        else:
-            from polyglot_tts.model.synth import ChatterboxSynth
-
-            synthesizer = ChatterboxSynth.from_config()
         manifest = render_dialogue(
             script,
             out,
-            synthesizer=synthesizer,
+            # Without one, the real model is loaded once the script has been checked.
+            synthesizer=FakeSynthesizer() if engine == "fake" else None,
             gap_ms=gap_ms,
         )
     except UnknownVoiceError as exc:

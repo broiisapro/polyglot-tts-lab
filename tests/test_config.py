@@ -138,7 +138,7 @@ def test_train_config_extends_base(tmp_path: Path) -> None:
 def test_train_config_rejects_unknown_keys(tmp_path: Path) -> None:
     path = tmp_path / "pa.yaml"
     _write_yaml(path, {"lang": "pa", "learning_rate": 1e-3})
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValueError, match="pa.yaml: learning_rate: Extra inputs"):
         load_train_config(path)
 
 

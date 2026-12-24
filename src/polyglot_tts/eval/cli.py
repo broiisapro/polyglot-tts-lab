@@ -25,6 +25,7 @@ from polyglot_tts.config import (
 )
 from polyglot_tts.errors import PolyglotTTSError
 from polyglot_tts.eval.asr import AsrBackend, asr_info, build_asr_backend
+from polyglot_tts.eval.breakdown import break_down, load_language, render_breakdown
 from polyglot_tts.eval.codeswitch import (
     DEFAULT_CODESWITCH_DIR,
     load_codeswitch_set,
@@ -84,6 +85,7 @@ DEFAULT_MODEL_CONFIG = Path("configs/model.yaml")
 DEFAULT_LANGUAGES_DIR = Path("configs/languages")
 DEFAULT_ITEMS_TEMPLATE = "data/eval/fleurs100/{lang}.jsonl"
 DEFAULT_FULL_ITEMS_TEMPLATE = "data/eval/fleurs_full/{lang}.jsonl"
+DEFAULT_ITEMS_DIR = Path("data/eval/fleurs100")
 VALID_EVAL_SETS = ("fleurs", "full")
 DEFAULT_RESULTS_DIR = Path("results")
 DEFAULT_ADAPTERS_DIR = Path("artifacts/adapters")
@@ -743,7 +745,7 @@ def dialogue_command(
 
 
 def parse_langs(raw: str) -> list[str]:
-    """Parse a comma-separated language list for the watermark study."""
+    """Parse a comma-separated language list."""
     langs = [part.strip() for part in raw.split(",") if part.strip()]
     if not langs:
         raise ValueError("--langs must list at least one language")
@@ -852,6 +854,50 @@ def watermark_study_command(
             model_config=config,
         )
     )
+
+
+def run_errors(*, langs: str | None, results: Path, items_dir: Path, out: Path | None) -> int:
+    """Break the saved errors down; returns the process exit code."""
+    try:
+        chosen = (
+            [lang for lang in LANGUAGES if (results / f"{lang}.utts.jsonl").is_file()]
+            if langs is None
+            else parse_langs(langs)
+        )
+    except ValueError as error:
+        return _fail(str(error), USAGE_EXIT)
+    if not chosen:
+        return _fail(f"no <lang>.utts.jsonl in {results}", RUNTIME_EXIT)
+    try:
+        page = render_breakdown(
+            [break_down(load_language(lang, results, items_dir)) for lang in chosen]
+        )
+        if out is None:
+            typer.echo(page, nl=False)
+        else:
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_text(page, encoding="utf-8")
+            typer.echo(f"wrote {out}")
+    except (KeyError, OSError, ValueError) as error:
+        return _fail(str(error), RUNTIME_EXIT)
+    return 0
+
+
+@app.command(name="errors")
+def errors_command(
+    langs: str | None = typer.Option(
+        None, "--langs", help="Comma-separated language codes (default: all with results)."
+    ),
+    results: Path = typer.Option(
+        DEFAULT_RESULTS_DIR / "eval", "--results", help="Folder with <lang>.json and .utts.jsonl."
+    ),
+    items_dir: Path = typer.Option(
+        DEFAULT_ITEMS_DIR, "--items-dir", help="Folder with the test sentences, <lang>.jsonl."
+    ),
+    out: Path | None = typer.Option(None, "--out", help="Markdown file (default: print it)."),
+) -> None:
+    """Show what the remaining errors consist of, from saved results only."""
+    raise typer.Exit(code=run_errors(langs=langs, results=results, items_dir=items_dir, out=out))
 
 
 def _filled_scaling_page(results: Path) -> tuple[Path, str, str] | None:

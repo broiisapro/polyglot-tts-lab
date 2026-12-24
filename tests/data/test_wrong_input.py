@@ -168,4 +168,4 @@ def test_a_broken_line_is_named_with_its_file(
 def test_common_voice_preparation_refuses_a_fleurs_language(project: Path) -> None:
     result = run("prep-cv", "--lang", "pa", "--archive", str(project))
     assert result.exit_code == 2
-    assert "ptl data build --lang pa" in " ".join(result.output.split())
+    refused(result, "ptl data build --lang pa")

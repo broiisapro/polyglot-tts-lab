@@ -190,7 +190,7 @@ def prep_cv(
     """Filter and prepare a Common Voice archive for one language (FR-1.2)."""
     config = _language_config(lang)
     if config.train_source != "cv":
-        raise typer.BadParameter(f"{lang} trains from FLEURS; run `ptl data build --lang {lang}`")
+        raise ValueError(f"{lang} trains from FLEURS; run `ptl data build --lang {lang}`")
     result = prepare_cv(
         config,
         archive,

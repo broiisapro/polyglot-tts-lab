@@ -6,10 +6,11 @@ on:
   push:
     branches: [main]
 
-# A new push cancels the older run of the same pull request. Runs on main each
-# get a group of their own, so none is cancelled or replaced while it waits.
+# A new push cancels the older run of the same pull request. Runs on main share
+# one group: a running one finishes, and only the newest of those waiting behind
+# it is kept, so a batch of merges doesn't queue a full run for each of them.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:

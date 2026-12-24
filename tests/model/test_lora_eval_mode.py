@@ -111,3 +111,12 @@ def test_ft_synthesis_leaves_no_module_in_training_mode_and_is_repeatable(tmp_pa
     assert not any(module.training for module in synth.t3.modules())
     assert np.array_equal(first.audio.samples, second.audio.samples)
     assert first.n_speech_tokens == second.n_speech_tokens
+
+
+def test_the_first_streamed_request_already_speaks_without_dropout(tmp_path: Path) -> None:
+    """Streaming loads the adapter itself; nothing else turns its dropout off."""
+    synth = _make_synth(tmp_path)
+    next(iter(synth.stream(SynthRequest(text="ਸਤ ਸ੍ਰੀ", language="pa", system="ft", seed=42))))
+    dropouts = [m for m in synth.t3.modules() if isinstance(m, torch.nn.Dropout) and m.p > 0]
+    assert dropouts, "the adapter must bring its dropout for this test to mean anything"
+    assert not any(module.training for module in synth.t3.modules())

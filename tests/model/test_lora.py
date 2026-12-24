@@ -1,4 +1,4 @@
-"""LoRA injection, adapter switching and the PRD adapter format."""
+"""LoRA injection, adapter switching and the saved adapter format."""
 
 from __future__ import annotations
 

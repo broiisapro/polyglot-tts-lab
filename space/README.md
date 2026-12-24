@@ -24,6 +24,10 @@ ZeroGPU Gradio Spaces.
   (`voices/registry.yaml`, currently `default`). There is **no audio input
   component of any kind** — no upload, no microphone, no voice cloning.
 - **Eight languages:** `pa`, `ta`, `bn`, `ur`, `fa`, `uk`, `vi`, `ro`.
+- **Ready to play:** the text box starts with one example sentence per language,
+  so a visitor can press Speak without typing. The sentences are FLEURS
+  (google/fleurs, CC-BY-4.0) validation sentences, as in `bench/texts.jsonl`.
+  Text the visitor typed is kept when the language changes.
 - **300-character limit:** enforced server-side in the synthesis callback
   (the text box also carries the matching `max_length` hint).
 - **Adapters loaded from the Hub:** the app resolves all eight adapters and the

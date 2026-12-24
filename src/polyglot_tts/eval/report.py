@@ -17,6 +17,7 @@ from polyglot_tts.config import LANGUAGES, EvalConfig, load_eval_config
 from polyglot_tts.eval.codeswitch import CodeSwitchResult
 from polyglot_tts.eval.dialogue import DialogueResult
 from polyglot_tts.eval.scaling import ScalingPoint, load_scaling_points
+from polyglot_tts.eval.speaker import MIN_SCORER_S
 from polyglot_tts.eval.watermark import WatermarkResult
 from polyglot_tts.schemas import BenchReport, EvalSummary, MosResult, SystemMetrics
 
@@ -601,6 +602,93 @@ def _format_hours(hours: float) -> str:
     return str(int(hours)) if float(hours).is_integer() else f"{hours:g}"
 
 
+@dataclass(frozen=True)
+class _CurvePoint:
+    """One row of the hours table, from a scaling file or the main evaluation."""
+
+    hours: float
+    cer: float
+    steps: int
+    provider: str
+    gpu: str
+    cost_usd: float
+    source: str
+    is_main: bool
+    asr_backend: str
+    repetition_stop: int | str
+
+
+def _curve_point(path: Path, point: ScalingPoint, *, is_main: bool) -> _CurvePoint:
+    return _CurvePoint(
+        hours=float(point.train_hours),
+        cer=point.eval_summary.systems["ft"].cer,
+        steps=point.steps,
+        provider=point.provider,
+        gpu=point.gpu,
+        cost_usd=point.cost_usd,
+        source=f"scaling/{path.name}",
+        is_main=is_main,
+        asr_backend=point.eval_summary.asr.backend,
+        repetition_stop=point.eval_summary.repetition_stop,
+    )
+
+
+def _language_curve(
+    lang: str, main: EvalSummary | None, entries: list[tuple[Path, ScalingPoint]]
+) -> list[_CurvePoint]:
+    """One language's points by hours; a 3 h scaling file replaces the main evaluation."""
+    main_hours: float | None = None
+    if main is not None and "ft" in main.systems:
+        main_hours = float(main.adapter.train_hours)
+    points = [
+        _curve_point(
+            path,
+            point,
+            is_main=main_hours is not None and abs(point.train_hours - main_hours) <= 1e-9,
+        )
+        for path, point in entries
+    ]
+    if main is not None and main_hours is not None and not any(p.is_main for p in points):
+        points.append(
+            _CurvePoint(
+                hours=main_hours,
+                cer=_primary_cer(main.systems["ft"]),
+                steps=main.adapter.steps,
+                provider="local",
+                gpu="n/a",
+                cost_usd=0.0,
+                source=f"eval/{lang}.json",
+                is_main=True,
+                asr_backend=main.asr.backend,
+                repetition_stop=main.repetition_stop,
+            )
+        )
+    backends = sorted({point.asr_backend for point in points})
+    if len(backends) > 1:
+        raise ValueError(
+            f"{lang}: scaling curve mixes ASR backends {', '.join(backends)}; "
+            "evaluate all curve points with one backend"
+        )
+    return sorted(points, key=lambda point: point.hours)
+
+
+def _single_repetition_stop(curves: dict[str, list[_CurvePoint]]) -> int | str:
+    """The stop rule every point of the table was made with; refuses a mix."""
+    sources: dict[str, list[str]] = {}
+    rules: dict[str, int | str] = {}
+    for points in curves.values():
+        for point in points:
+            rules[str(point.repetition_stop)] = point.repetition_stop
+            sources.setdefault(str(point.repetition_stop), []).append(point.source)
+    if len(sources) > 1:
+        found = "; ".join(f"rule {rule}: {', '.join(sources[rule])}" for rule in sorted(sources))
+        raise ValueError(
+            f"scaling curve mixes repetition-stop rules ({found}); "
+            "score every point with one rule using `ptl scale rescore`"
+        )
+    return next(iter(rules.values()))
+
+
 def _scaling_section(
     summaries: dict[str, EvalSummary],
     scaling_points: dict[str, list[tuple[Path, ScalingPoint]]],
@@ -611,79 +699,22 @@ def _scaling_section(
         "| Language | Hours | FT CER | Steps | Provider | GPU | Cost (USD) | Source |",
         "|---|---|---|---|---|---|---|---|",
     ]
+    curves = {
+        lang: _language_curve(lang, summaries.get(lang), scaling_points[lang])
+        for lang in ordered_languages(list(scaling_points))
+    }
+    repetition_stop = _single_repetition_stop(curves)
     curve_lines: list[str] = []
-    for lang in ordered_languages(list(scaling_points)):
-        points: list[tuple[float, float, int, str, str, float, str, bool, str]] = []
-        main = summaries.get(lang)
-        main_hours: float | None = None
-        if main is not None and "ft" in main.systems:
-            main_hours = float(main.adapter.train_hours)
-        main_scaling: tuple[Path, ScalingPoint] | None = None
-        if main_hours is not None:
-            for path, point in scaling_points[lang]:
-                if abs(point.train_hours - main_hours) <= 1e-9:
-                    main_scaling = (path, point)
-                    break
-        if main_scaling is not None:
-            path, point = main_scaling
-            points.append(
-                (
-                    float(point.train_hours),
-                    point.eval_summary.systems["ft"].cer,
-                    point.steps,
-                    point.provider,
-                    point.gpu,
-                    point.cost_usd,
-                    f"scaling/{path.name}",
-                    True,
-                    point.eval_summary.asr.backend,
-                )
-            )
-        elif main is not None and "ft" in main.systems and main_hours is not None:
-            points.append(
-                (
-                    main_hours,
-                    _primary_cer(main.systems["ft"]),
-                    main.adapter.steps,
-                    "local",
-                    "n/a",
-                    0.0,
-                    f"eval/{lang}.json",
-                    True,
-                    main.asr.backend,
-                )
-            )
-        for path, point in scaling_points[lang]:
-            if main_hours is not None and abs(point.train_hours - main_hours) <= 1e-9:
-                continue
-            points.append(
-                (
-                    float(point.train_hours),
-                    point.eval_summary.systems["ft"].cer,
-                    point.steps,
-                    point.provider,
-                    point.gpu,
-                    point.cost_usd,
-                    f"scaling/{path.name}",
-                    False,
-                    point.eval_summary.asr.backend,
-                )
-            )
-        backends = sorted({row[8] for row in points})
-        if len(backends) > 1:
-            raise ValueError(
-                f"{lang}: scaling curve mixes ASR backends {', '.join(backends)}; "
-                "evaluate all curve points with one backend"
-            )
-        points.sort(key=lambda row: row[0])
+    for lang, points in curves.items():
         curve_parts: list[str] = []
-        for hours, cer, steps, provider, gpu, cost, source, is_main, _backend in points:
-            suffix = " (main run)" if is_main else ""
+        for point in points:
+            suffix = " (main run)" if point.is_main else ""
             table_lines.append(
-                f"| {lang} | {_format_hours(hours)} | {_fmt(cer)} | {steps} | {provider} | "
-                f"{gpu} | {cost:.2f} | [{source}]({source}){suffix} |"
+                f"| {lang} | {_format_hours(point.hours)} | {_fmt(point.cer)} | {point.steps} | "
+                f"{point.provider} | {point.gpu} | {point.cost_usd:.2f} | "
+                f"[{point.source}]({point.source}){suffix} |"
             )
-            curve_parts.append(f"{_format_hours(hours)} h {_fmt(cer)}{suffix}")
+            curve_parts.append(f"{_format_hours(point.hours)} h {_fmt(point.cer)}{suffix}")
         if curve_parts:
             curve_lines.append(f"- {lang}: " + " \u2192 ".join(curve_parts))
     lines = [
@@ -708,13 +739,14 @@ def _scaling_section(
             for _path, point in entries
         }
     )
-    if backends:
-        lines.extend(
-            [
-                "",
-                "Scaling-point ASR: " + "; ".join(backends) + " (language forced per language).",
-            ]
-        )
+    lines.extend(
+        [
+            "",
+            "Scaling-point ASR: " + "; ".join(backends) + " (language forced per language).",
+            "",
+            f"Repetition stop rule of every point: `{repetition_stop}`.",
+        ]
+    )
     return lines
 
 
@@ -755,7 +787,7 @@ def _short_output_section(results_dir: Path, summaries: dict[str, EvalSummary]) 
     lines = [
         "## Short outputs",
         "",
-        "Counts of unpadded outputs shorter than 0.100 s per system.",
+        f"Counts of unpadded outputs shorter than {MIN_SCORER_S:.1f} s per system.",
         "",
         "| Language | GT | Base | FT |",
         "|---|---|---|---|",

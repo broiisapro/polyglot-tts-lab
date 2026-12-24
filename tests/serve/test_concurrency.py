@@ -1,4 +1,4 @@
-"""The PRD section 12 concurrency test: streams never interleave."""
+"""Concurrent streams never interleave."""
 
 from __future__ import annotations
 

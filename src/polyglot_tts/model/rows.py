@@ -34,7 +34,7 @@ class TextRows:
 
 
 def save_text_rows(path: str | Path, rows: TextRows) -> None:
-    """Write the PRD `text_rows.safetensors` format atomically."""
+    """Write the adapter's `text_rows.safetensors` atomically."""
     target = Path(path)
     tmp = target.with_name(target.name + ".tmp")
     try:
@@ -53,7 +53,7 @@ def save_text_rows(path: str | Path, rows: TextRows) -> None:
 
 
 def load_text_rows(path: str | Path) -> TextRows:
-    """Read the PRD `text_rows.safetensors` format."""
+    """Read the adapter's `text_rows.safetensors`."""
     data = load_file(str(path))
     return TextRows(
         emb_ids=data["emb_ids"].to(torch.int64),

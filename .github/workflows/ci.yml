@@ -2,36 +2,77 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
   push:
     branches: [main]
 
+# A new push cancels the older run of the same pull request. Runs on main each
+# get a group of their own, so none is cancelled or replaced while it waits.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
+env:
+  # Left out on Linux: Core ML, the Apple GPU, and exact audio recorded on
+  # Apple silicon, whose floating-point results x86 does not reproduce.
+  APPLE_TESTS: >-
+    tests/model/test_export.py
+    tests/model/test_s3gen_export.py
+    tests/model/test_ttfa_audit.py
+    tests/model/test_vocoder_device_rng.py
+    tests/serve/test_vocoder_serving.py
+    tests/serve/test_vocoder_windows.py
+  # A test file that mentions MLX or checks for the Apple GPU skips that part on
+  # Linux, so the macOS job finds those files by this pattern and runs them too.
+  APPLE_GUARD: 'importorskip\(.mlx|backends\.mps|mlx_backbone|mlx_vocoder'
+
 jobs:
   lint:
-    runs-on: macos-latest
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: astral-sh/setup-uv@v10.3.0
+      - uses: ./.github/actions/linux-env
         with:
-          enable-cache: true
-          cache-dependency-glob: "uv.lock"
-      - name: Sync dependencies
-        run: uv sync --frozen --extra mlx
+          extras: --extra mlx
       - name: Ruff check
         run: uv run ruff check .
       - name: Ruff format check
         run: uv run ruff format --check .
       - name: Mypy
-        run: uv run mypy
+        run: uv run mypy --platform darwin
 
-  test:
+  test-linux:
+    if: github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      HF_HUB_OFFLINE: "1"
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: ./.github/actions/linux-env
+        with:
+          extras: --extra export
+      - name: Unit tests
+        run: |
+          ignore=()
+          for path in $APPLE_TESTS; do ignore+=("--ignore=$path"); done
+          uv run pytest -m "not model and not slow" -q -rs --durations=15 "${ignore[@]}"
+      - name: Space tests
+        run: uv run pytest space/tests -q
+      - name: No tracked MOS keys
+        run: |
+          if git ls-files | grep -E '(^|/)key\.json$' | grep -v '^tests/fixtures/'; then
+            echo "tracked key.json outside tests/fixtures" >&2
+            exit 1
+          fi
+
+  test-mac:
+    if: github.event.pull_request.draft != true
     runs-on: macos-latest
     timeout-minutes: 30
     env:
@@ -45,35 +86,44 @@ jobs:
           cache-dependency-glob: "uv.lock"
       - name: Sync dependencies
         run: uv sync --frozen --extra mlx --extra export
-      - name: Unit tests
-        run: uv run pytest -m "not model and not slow" -q
-      - name: Space tests
-        run: uv run pytest space/tests -q
-      - name: No tracked MOS keys
-        run: |
-          if git ls-files | grep -E '(^|/)key\.json$' | grep -v '^tests/fixtures/'; then
-            echo "tracked key.json outside tests/fixtures" >&2
-            exit 1
-          fi
-      - name: Core ML export tests
+      - name: Apple-only tests
         run: |
           uv run python -c 'import coremltools'
-          uv run pytest tests/model/test_export.py tests/model/test_s3gen_export.py tests/serve/test_vocoder_serving.py tests/serve/test_vocoder_windows.py -q -rs
+          # shellcheck disable=SC2086 # the list is split into one argument per file
+          uv run pytest $APPLE_TESTS -q -rs
+      # Training takes the Apple GPU path for checkpoints and memory when there is one.
+      - name: Training and Apple GPU tests
+        run: |
+          # test_scaffold.py quotes the pattern itself.
+          guarded=$(git grep -lE "$APPLE_GUARD" -- 'tests/*test_*.py' ':!tests/test_scaffold.py')
+          echo "$guarded"
+          # shellcheck disable=SC2086 # one argument per file
+          uv run pytest tests/train $guarded -m "not model and not slow" -q -rs
+
+  # The one result that has to pass, whichever machines the tests ran on.
+  test:
+    needs: [test-linux, test-mac]
+    if: always() && github.event.pull_request.draft != true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every test job passed
+        env:
+          LINUX: ${{ needs.test-linux.result }}
+          MAC: ${{ needs.test-mac.result }}
+        run: |
+          echo "Linux: $LINUX, Apple silicon: $MAC"
+          [ "$LINUX" = success ] && [ "$MAC" = success ]
 
   integrations:
+    if: github.event.pull_request.draft != true
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7.0.1
-      - uses: astral-sh/setup-uv@v10.3.0
+      - uses: ./.github/actions/linux-env
         with:
-          enable-cache: true
-          cache-dependency-glob: |
-            uv.lock
-            integrations/pipecat/uv.lock
-            integrations/livekit/uv.lock
-      - name: Sync dependencies with the integrations extra
-        run: uv sync --frozen --extra integrations
+          extras: --extra integrations
       - name: Mypy LiveKit plugin
         run: uv run mypy --ignore-missing-imports --allow-any-generics integrations/livekit/src
       - name: LiveKit integration tests

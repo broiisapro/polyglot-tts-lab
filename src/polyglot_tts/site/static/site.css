@@ -60,7 +60,56 @@ code {
 }
 
 .links a {
+  display: inline-block;
   margin-right: 1rem;
+  padding: 0.15rem 0;
+}
+
+.how-to-read {
+  max-width: 62rem;
+  margin-top: 0.75rem;
+}
+
+.how-to-read summary {
+  cursor: pointer;
+  padding: 0.25rem 0;
+}
+
+.visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.scroll {
+  max-width: 100%;
+  overflow-x: auto;
+}
+
+/* Indic and Arabic scripts need more room than Latin to stay readable. */
+.grid .text:lang(pa),
+.grid .text:lang(ta),
+.grid .text:lang(bn) {
+  font-size: 1.08rem;
+  line-height: 1.75;
+}
+
+.grid .text:lang(fa) {
+  font-size: 1.15rem;
+  line-height: 1.85;
+}
+
+.grid .text:lang(ur) {
+  font-family: "Noto Nastaliq Urdu", "Jameel Noori Nastaleeq", "Urdu Typesetting", serif;
+  font-size: 1.1rem;
+  line-height: 2.4;
+}
+
+.clip-label {
+  display: none;
 }
 
 .notice,
@@ -194,13 +243,47 @@ th {
 }
 
 @media (max-width: 700px) {
-  .grid .clip audio {
-    width: 11rem;
-  }
-
   th,
   td {
     padding: 0.35rem 0.4rem;
+  }
+
+  /* One sentence per card: text, then each labelled player at full width. */
+  .grid,
+  .grid caption,
+  .grid tbody,
+  .grid tr,
+  .grid td {
+    display: block;
+    width: auto;
+  }
+
+  .grid thead {
+    display: none;
+  }
+
+  .grid tr {
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    margin-bottom: 0.75rem;
+    padding: 0.3rem 0.5rem 0.6rem;
+  }
+
+  .grid td {
+    border: 0;
+    padding: 0.25rem 0.1rem;
+  }
+
+  .grid .clip audio {
+    display: block;
+    width: 100%;
+  }
+
+  .clip-label {
+    display: block;
+    color: var(--muted);
+    font-size: 0.82rem;
+    font-weight: 600;
   }
 }
 
@@ -236,6 +319,7 @@ th {
 
 .scaling-chart {
   width: 100%;
+  min-width: 34rem;
   max-width: 720px;
   height: auto;
   display: block;
@@ -261,4 +345,25 @@ th {
 .scaling-curve {
   margin: 0.5rem 0 1rem;
   padding-left: 1.25rem;
+}
+
+/* The light-theme series colours are too dim on a dark background. */
+@media (prefers-color-scheme: dark) {
+  .scaling-chart .series-0 { --tone: #6fc7b6; }
+  .scaling-chart .series-1 { --tone: #e0a75e; }
+  .scaling-chart .series-2 { --tone: #b49ae0; }
+  .scaling-chart .series-3 { --tone: #7fb0ee; }
+  .scaling-chart .series-4 { --tone: #ee8a9a; }
+  .scaling-chart .series-5 { --tone: #a5c96a; }
+  .scaling-chart .series-6 { --tone: #cfa176; }
+  .scaling-chart .series-7 { --tone: #6cc4d6; }
+
+  .scaling-chart polyline,
+  .scaling-chart line[class^="series-"] {
+    stroke: var(--tone);
+  }
+
+  .scaling-chart circle {
+    fill: var(--tone);
+  }
 }

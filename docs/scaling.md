@@ -30,7 +30,8 @@ validated by `ScalingPoint` (`polyglot_tts.eval.scaling`):
 | `eval_summary` | `EvalSummary` | full evaluation summary of this budget's fine-tuned model (same schema as `results/eval/<lang>.json`) |
 
 File-name validation is strict: the stem must be `<language>-<hours>h`, the
-language and `train_hours` must equal the fields inside the file, the embedded
+language and `train_hours` must equal the fields inside the file (the name
+carries the hours to six significant digits), the embedded
 `eval_summary.lang` must match, and the summary must contain an `ft` system.
 Unknown extra fields are rejected. Duplicate points for the same language and
 hours are rejected.
@@ -65,6 +66,10 @@ automatically whenever `results/scaling/*.json` files exist) adds a
 - `report --scaling` refuses a language whose selected curve points use more
   than one ASR backend (for example an M5 `mlx` 3 h point mixed with Colab
   `faster-whisper-cuda` scaling points), naming the mixed backends;
+- `report --scaling` also refuses a table whose points were made with different
+  repetition-stop rules, whichever language they belong to, and names the files
+  of each rule. Files from before the rule was recorded count as rule `2`. The
+  section ends with the rule every point used;
 - a `Scaling-point ASR:` line naming each embedded evaluation summary's ASR
   backend/model/revision, so local or CUDA backends are visible in the
   report (for example `faster-whisper-cuda` from Colab).
@@ -172,12 +177,43 @@ it after the run. The trainer's first 100 `step_s` values are summarised as
 `measured_s_per_step_100=<s> s/step` as soon as they exist (and at the end as a
 fallback) so GPU choices can be compared.
 
+`--repetition-stop <rule>` sets the stop rule used for the evaluation (`2`, `3`,
+`aligned80`, `3@aligned80`); without it the model config decides. A rule that
+isn't valid is refused before training starts.
+
 On a CUDA device (`--device cuda`, for example Google Colab) the runner selects
 `configs/scale/model_cuda.json` (devices `["cuda", "cpu"]`), writes the scale
 config with `device: cuda` and `dtype: bf16`, and evaluates with the
 `faster-whisper-cuda` ASR backend so each embedded `EvalSummary.asr.backend`
 records the CUDA evaluator and the report's scaling ASR line notes it. Local
 M5 runs keep `fp32` and the local model policy.
+
+## Scoring finished points again
+
+Points can only be compared when they were made with one repetition-stop rule.
+`ptl scale rescore` scores a language's finished adapters again, without
+training:
+
+```bash
+uv run ptl scale rescore --lang pa --repetition-stop 3 --main-adapters <folder>
+```
+
+- It takes every adapter `artifacts/adapters/scale/<lang>-<hours>h/` whose
+  training run has written a point file. The trainer saves its best adapter
+  while it is still running, so an adapter without a point file is reported as
+  `UNFINISHED` and left alone.
+- `--main-adapters` names a folder with the unpacked main adapters and adds the
+  3 h point.
+- The new point replaces `results/scaling/<lang>-<hours>h.json` in one step. The
+  old file is kept in `results/scaling-rule-<old rule>/`; steps, provider, GPU
+  and cost are carried over from it.
+- A point that already has this rule, recogniser and adapter is skipped. Clips
+  are kept per rule in `artifacts/eval_audio/repetition-<rule>/` and are written
+  in one step, so a run that was cut off continues with the next clip.
+- `--lock-dir` and `--session-id` work as for `ptl scale run`, but the locks are
+  in `<lock-dir>/rescore/`: scoring never blocks a session that is training.
+
+`ptl scale record-point` also keeps the file it replaces when the rule differs.
 
 ## Google Colab runner and data export
 
@@ -203,8 +239,14 @@ against one Google Drive:
   the directory is written once atomically from the source when absent and
   never overwritten, and any hash mismatch refuses to continue. Sessions never
   run `ptl model extend-tokenizer`;
+- keeps the clone's own `data/`, `results/` and `assets/` folders on the Colab
+  machine and links Drive's in their place, so any number of new sessions can
+  use one Drive;
+- requires `REPETITION_STOP` in the first cell for every mode that scores, and
+  stops before doing anything when it isn't set;
 - fetches FLEURS eval subsets (and builds FLEURS train manifests for requested
-  non-`uk` languages) from the Hub; optionally unpacks the `uk` bundle from
+  non-`uk` languages) from the Hub, skipping data that is already complete (see
+  below); optionally unpacks the `uk` bundle from
   Drive for confirm mode;
 - `MODE = "confirm"` (optional; uk was confirmed on the M5) trains one
   language with the main config on `--device cuda` and evaluates `gt,base,ft`
@@ -216,6 +258,10 @@ against one Google Drive:
   The shared lock refuses a language another session is already running, and
   the session prints the `measured_s_per_step_100` timing after the first 100
   training steps;
+- `MODE = "rescore"` runs `ptl scale rescore` for all eight languages with the
+  main adapters from `main-adapters.zip`. After a disconnect run all cells
+  again. When a language fails or another session is on it, the cell goes on
+  with the others and names it at the end; running the cell again finishes it;
 - `MODE = "main3h"` extracts `MyDrive/polyglot-tts-lab/main-adapters.zip`
   (the 8 main adapters plus tokenizer packed after the M5 run), evaluates each
   adapter with `gt,base,ft` on the same `faster-whisper-cuda` backend and
@@ -228,6 +274,16 @@ against one Google Drive:
   `downloads/polyglot-tts-lab-results-<SESSION_ID>.zip` containing that
   session's result JSON, logs, `metrics.jsonl` (and optionally its adapters).
   Temporary zip files are session-specific, so parallel sessions never collide.
+
+### Data that is already prepared
+
+`ptl data fetch-fleurs --skip-complete` and `ptl data build --skip-complete` do
+nothing when the data is complete: its manifests are the ones this version of
+the code writes, and every clip they name is there in full. A successful run
+leaves a small stamp (`prepared.json`) with the settings and the manifests'
+checksum. Data from before the stamps is recognised by the checksums in
+`src/polyglot_tts/data/prepared.py`. After a change to what the builders write,
+raise `RECIPE_VERSION` there; a test fails when that is forgotten.
 
 Create the `uk` data bundle on the Mac with:
 

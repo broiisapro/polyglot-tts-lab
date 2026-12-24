@@ -93,21 +93,14 @@ def test_local_scale_runner_uses_cuda_model_config_and_cuda_asr_backend(
     monkeypatch.setattr(trainer, "Trainer", FakeTrainer)
     monkeypatch.setattr(eval_cli, "evaluate_language", fake_evaluate)
 
-    result = CliRunner().invoke(
-        root_app,
-        [
-            "scale",
-            "run",
-            "--lang",
-            "pa",
-            "--hours",
-            "1",
-            "--local",
-            "--device",
-            "cuda",
-        ],
-    )
+    command = ["scale", "run", "--lang", "pa", "--hours", "1", "--local", "--device", "cuda"]
+    refused = CliRunner().invoke(root_app, [*command, "--repetition-stop", "1"])
+    assert refused.exit_code == 1 and "repetition_stop" in refused.output
+    assert seen == {}, "a wrong rule must be refused before training"
+
+    result = CliRunner().invoke(root_app, [*command, "--repetition-stop", "3"])
     assert result.exit_code == 0, result.output
+    assert seen["eval"]["repetition_stop"] == 3
     assert seen["eval"]["asr"] == "faster-whisper-cuda"
     assert (
         Path(seen["eval"]["model_config"]).resolve()

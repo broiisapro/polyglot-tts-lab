@@ -25,8 +25,9 @@ import logging
 import time
 from collections import OrderedDict
 from collections.abc import Iterator, Sequence
+from contextlib import AbstractContextManager
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import torch
@@ -34,13 +35,14 @@ import torch
 from polyglot_tts.audio import load_audio, resample
 from polyglot_tts.config import (
     LANGUAGES,
+    DecoderChoice,
     LanguageConfig,
     ModelConfig,
     load_language_configs,
     load_model_config,
 )
 from polyglot_tts.errors import TextTooLongError, UnknownVoiceError, UnsupportedLanguageError
-from polyglot_tts.model import attention, generate, lora, rows, tokenizer_ext, warmstart
+from polyglot_tts.model import decode, generate, lora, rows, tokenizer_ext, warmstart
 from polyglot_tts.model import voices as voice_registry
 from polyglot_tts.model.loader import ChatterboxV3, load_chatterbox
 from polyglot_tts.model.repetition import (
@@ -320,6 +322,7 @@ class ChatterboxSynth:
         watermarker: Any | None = None,
         row_table: rows.TextRowTable | None = None,
         repetition_stop: RepetitionStopValue | None = None,
+        decoder: DecoderChoice | None = None,
     ) -> None:
         bundle = (
             load_chatterbox(source, device=device) if isinstance(source, ModelConfig) else source
@@ -403,12 +406,31 @@ class ChatterboxSynth:
         self._token_cache: OrderedDict[tuple[str, str, str], torch.Tensor] = OrderedDict()
         self._adapter_rows: dict[str, rows.TextRows] = {}
         self._lora_controller: lora.LoraController | None = None
+        if decoder is None:
+            decoder = source.decoder if isinstance(source, ModelConfig) else "auto"
+        self._mlx_weights: Any = None
+        self.decoder = self._choose_decoder(decoder)
         if watermarker is not None:
             self._watermarker = watermarker
         else:
             import perth
 
             self._watermarker = perth.PerthImplicitWatermarker()
+
+    def _choose_decoder(self, choice: DecoderChoice) -> Literal["mlx", "torch"]:
+        """Pick what runs the speech transformer and copy its weights if needed."""
+        if choice == "torch" or (choice == "auto" and self.device != "mps"):
+            return "torch"
+        from polyglot_tts.model.mlx_backbone import MlxUnavailableError, MlxWeights
+
+        try:
+            self._mlx_weights = MlxWeights(self.t3)
+        except MlxUnavailableError as exc:
+            if choice == "mlx":
+                raise
+            logger.warning("decoding speech with PyTorch, which is slower: %s", exc)
+            return "torch"
+        return "mlx"
 
     @classmethod
     def from_config(
@@ -421,6 +443,7 @@ class ChatterboxSynth:
         device: str | None = None,
         model_config: ModelConfig | None = None,
         repetition_stop: RepetitionStopValue | None = None,
+        decoder: DecoderChoice | None = None,
     ) -> ChatterboxSynth:
         """Load the pinned base model and build the synthesizer."""
         config = model_config
@@ -438,6 +461,7 @@ class ChatterboxSynth:
             adapter_dir=adapter_dir,
             voices_path=voices_path,
             repetition_stop=repetition_stop,
+            decoder=decoder,
         )
 
     def languages(self) -> list[str]:
@@ -725,12 +749,6 @@ class ChatterboxSynth:
         )
         return embeds, int(len_cond)
 
-    def _prepare(self, req: SynthRequest) -> tuple[torch.Tensor, Any, dict[str, Any]]:
-        voice = self._validate(req)
-        self._select_system(req)
-        cond, gen_ref = self._conditionals(req.voice_id, voice=voice)
-        return self._text_tokens(req), self._fresh_cond(cond), gen_ref
-
     def _prepare_stream(
         self, req: SynthRequest
     ) -> tuple[torch.Tensor, torch.Tensor, dict[str, Any]]:
@@ -762,20 +780,16 @@ class ChatterboxSynth:
     def synthesize(self, req: SynthRequest) -> SynthResult:
         """Offline synthesis: one decode, one vocode, one watermark pass."""
         started = time.perf_counter()
-        text_tokens, cond, gen_ref = self._prepare(req)
-        tokens = generate.generate_speech_tokens(
-            self.t3,
+        text_tokens, cond_emb, gen_ref = self._prepare_stream(req)
+        tokens = self._generate(
             text_tokens,
-            cond,
+            cond_emb,
             seed=req.seed,
             temperature=req.temperature,
             cfg_weight=req.cfg_weight,
-            repetition_stop=self._repetition_rule,
+            adapter=self._active_language,
         )
         wav = generate.vocode_speech_tokens(self.s3gen, tokens, gen_ref)
-        # Upstream T3.inference caches a backend module as a child of t3; keep
-        # the whole inference tree in eval mode after adapter injection.
-        self.t3.eval()
         samples = self._watermark(np.asarray(wav, dtype=np.float32))
         return SynthResult(
             audio=Audio(samples=samples, sample_rate=SAMPLE_RATE),
@@ -790,7 +804,7 @@ class ChatterboxSynth:
         started = time.perf_counter()
         voice = self._voice(voice_id)
         self._deactivate()
-        cond, gen_ref = self._conditionals(voice_id, voice=voice)
+        cond_emb, gen_ref = self._stream_conditioning(voice_id, voice=voice)
         text_tokens = generate.text_tokens_for_inference(
             self._base_raw,
             normalize_source_text(text, ANCHOR_LANGUAGE),
@@ -799,17 +813,10 @@ class ChatterboxSynth:
             self.t3.hp.stop_text_token,
             nfkd_normalize=True,
         )
-        tokens = generate.generate_speech_tokens(
-            self.t3,
-            text_tokens,
-            self._fresh_cond(cond),
-            seed=seed,
-            repetition_stop=self._repetition_rule,
+        tokens = self._generate(
+            text_tokens, cond_emb, seed=seed, temperature=0.8, cfg_weight=0.5, adapter=None
         )
         wav = generate.vocode_speech_tokens(self.s3gen, tokens, gen_ref)
-        # Upstream T3.inference caches a backend module as a child of t3; keep
-        # the whole inference tree in eval mode after adapter injection.
-        self.t3.eval()
         samples = self._watermark(np.asarray(wav, dtype=np.float32))
         return SynthResult(
             audio=Audio(samples=samples, sample_rate=SAMPLE_RATE),
@@ -846,114 +853,83 @@ class ChatterboxSynth:
 
     def _decode_tokens(
         self, text_tokens: torch.Tensor, cond_emb: torch.Tensor, req: SynthRequest
-    ) -> Iterator[torch.Tensor]:
-        """The incremental T3 decoding loop, adapted from upstream `T3.inference`.
+    ) -> Iterator[int]:
+        """Decode one request's speech tokens, one at a time.
 
-        The upstream method only returns the full token sequence; streaming
-        needs one token at a time, so the loop is reproduced here with the same
-        CFG, repetition, temperature, min-p/top-p and alignment-analyzer steps.
-        The analyzer's hooks and attention config are restored however the
+        The backbone's hooks and attention config are restored however the
         generator exits: completion, `close()`, or an exception.
         """
-        with attention.restore_attention_state(self.t3.tfmr):
-            yield from self._decode_tokens_with_alignment(text_tokens, cond_emb, req)
-
-    def _decode_tokens_with_alignment(
-        self, text_tokens: torch.Tensor, cond_emb: torch.Tensor, req: SynthRequest
-    ) -> Iterator[torch.Tensor]:
-        from chatterbox.models.t3.inference.t3_hf_backend import T3HuggingfaceBackend
-        from transformers.generation.logits_process import (
-            MinPLogitsWarper,
-            RepetitionPenaltyLogitsProcessor,
-            TopPLogitsWarper,
+        yield from self._decode(
+            text_tokens,
+            cond_emb,
+            self._sampler(req.seed, req.temperature, req.cfg_weight),
+            cfg_weight=req.cfg_weight,
+            adapter=self._active_language,
         )
 
-        from polyglot_tts.model.alignment import GuardedAlignmentStreamAnalyzer
+    def _sampler(self, seed: int, temperature: float, cfg_weight: float) -> decode.SpeechSampler:
+        return decode.SpeechSampler(
+            seed=seed,
+            temperature=temperature,
+            cfg_weight=cfg_weight,
+            start_token=int(self.t3.hp.start_speech_token),
+            device=str(self.t3.device),
+        )
 
+    def _decode(
+        self,
+        text_tokens: torch.Tensor,
+        cond_emb: torch.Tensor,
+        sampler: decode.SpeechSampler,
+        *,
+        cfg_weight: float,
+        adapter: str | None,
+    ) -> Iterator[int]:
         t3 = self.t3
-        text_tokens = text_tokens.to(t3.device)
-        initial = t3.hp.start_speech_token * torch.ones_like(text_tokens[:, :1])
-        embeds, len_cond = self._prefill_embeds(cond_emb, text_tokens, initial, req.cfg_weight)
-        analyzer = None
-        if t3.hp.is_multilingual:
-            analyzer = GuardedAlignmentStreamAnalyzer(
-                t3.tfmr,
-                None,
-                text_tokens_slice=(len_cond, len_cond + text_tokens.size(-1)),
-                alignment_layer_idx=9,
-                eos_idx=t3.hp.stop_speech_token,
-                repetition_stop=self._repetition_rule,
-            )
-        patched = T3HuggingfaceBackend(
-            config=t3.cfg,
-            llama=t3.tfmr,
-            speech_enc=t3.speech_emb,
-            speech_head=t3.speech_head,
-            alignment_stream_analyzer=analyzer,
+        with torch.no_grad():
+            text_tokens = text_tokens.to(t3.device)
+            initial = t3.hp.start_speech_token * torch.ones_like(text_tokens[:, :1])
+            embeds, len_cond = self._prefill_embeds(cond_emb, text_tokens, initial, cfg_weight)
+            start = t3.speech_emb(initial[:1]) + t3.speech_pos_emb.get_fixed_embedding(0)
+            embeds = torch.cat([embeds, torch.cat([start, start])], dim=1)
+        sampler.analyzer = decode.new_analyzer(
+            t3, len_cond, int(text_tokens.size(-1)), self._repetition_rule
         )
-        device = embeds.device
-        bos_token = torch.tensor([[t3.hp.start_speech_token]], dtype=torch.long, device=device)
-        bos_embed = t3.speech_emb(bos_token) + t3.speech_pos_emb.get_fixed_embedding(0)
-        bos_embed = torch.cat([bos_embed, bos_embed])
-        inputs_embeds = torch.cat([embeds, bos_embed], dim=1)
-        generated_ids = bos_token.clone()
-        repetition_penalty = RepetitionPenaltyLogitsProcessor(penalty=1.2)
-        min_p_warper = MinPLogitsWarper(min_p=0.05)
-        top_p_warper = TopPLogitsWarper(top_p=0.95)
-        try:
-            generator = torch.Generator(device=device.type)
-        except (RuntimeError, NotImplementedError):
-            generator = torch.Generator()
-        generator.manual_seed(req.seed)
-
-        with torch.inference_mode():
-            output = patched(
-                inputs_embeds=inputs_embeds,
-                past_key_values=None,
-                use_cache=True,
-                output_attentions=True,
-                output_hidden_states=True,
-                return_dict=True,
+        with self._backbone(adapter) as backbone:
+            yield from decode.decode_tokens(
+                backbone,
+                sampler,
+                embeds,
+                stop_token=int(t3.hp.stop_speech_token),
+                max_new_tokens=generate.MAX_NEW_TOKENS,
             )
-            past = output.past_key_values
-            cfg = torch.as_tensor(req.cfg_weight, device=device, dtype=output.logits.dtype)
-        last_sampled = int(t3.hp.start_speech_token)
-        for _ in range(generate.MAX_NEW_TOKENS):
-            with torch.inference_mode():
-                logits_step = output.logits[:, -1, :]
-                cond_logits = logits_step[0:1, :]
-                uncond_logits = logits_step[1:2, :]
-                logits = cond_logits + cfg * (cond_logits - uncond_logits)
-                if analyzer is not None:
-                    if logits.dim() == 1:
-                        logits = logits.unsqueeze(0)
-                    logits = analyzer.step(logits, next_token=last_sampled)
-                ids_for_proc = cast(torch.LongTensor, generated_ids[:1, ...])
-                logits = repetition_penalty(ids_for_proc, logits)
-                if req.temperature != 1.0:
-                    logits = logits / req.temperature
-                logits = min_p_warper(ids_for_proc, logits)
-                logits = top_p_warper(ids_for_proc, logits)
-                probs = torch.softmax(logits, dim=-1)
-                next_token = torch.multinomial(probs, num_samples=1, generator=generator)
-                generated_ids = torch.cat([generated_ids, next_token], dim=1)
-                token_scalar = next_token.view(-1)[0]
-                token_id = int(token_scalar)
-                token_dtype = token_scalar.dtype
-            if token_id == t3.hp.stop_speech_token:
-                return
-            yield torch.tensor(token_id, dtype=token_dtype)
-            last_sampled = token_id
-            with torch.inference_mode():
-                next_embed = t3.speech_emb(next_token) + t3.speech_pos_emb.get_fixed_embedding(
-                    generated_ids.size(1) - 1
-                )
-                next_embed = torch.cat([next_embed, next_embed])
-                output = patched(
-                    inputs_embeds=next_embed,
-                    past_key_values=past,
-                    output_attentions=True,
-                    output_hidden_states=True,
-                    return_dict=True,
-                )
-                past = output.past_key_values
+
+    def _backbone(self, adapter: str | None) -> AbstractContextManager[decode.Backbone]:
+        """A fresh transformer pass for one request, on the fastest engine here."""
+        if self.decoder == "mlx":
+            from polyglot_tts.model.mlx_backbone import MlxBackbone
+
+            return contextlib.nullcontext(MlxBackbone(self._mlx_weights, adapter))
+        return decode.TorchBackbone(self.t3)
+
+    def _generate(
+        self,
+        text_tokens: torch.Tensor,
+        cond_emb: torch.Tensor,
+        *,
+        seed: int,
+        temperature: float,
+        cfg_weight: float,
+        adapter: str | None,
+    ) -> torch.Tensor:
+        """All speech tokens of one offline request."""
+        sampler = self._sampler(seed, temperature, cfg_weight)
+        tokens = list(
+            self._decode(text_tokens, cond_emb, sampler, cfg_weight=cfg_weight, adapter=adapter)
+        )
+        # The offline vocoder draws its noise from the GPU's global generator,
+        # continuing where the token draws stopped.
+        state = sampler.gpu_rng_state()
+        if state is not None:
+            torch.mps.set_rng_state(state)
+        return torch.tensor(tokens, dtype=torch.int64)

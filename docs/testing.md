@@ -94,6 +94,28 @@ tokenizer, adapter switching, decoder and batching on a tiny random model
 (`tests/e2e/tiny_server.py`). Its vocoder writes each speech token into the
 samples, so one wrong token changes the bytes. Real weights aren't used.
 
+## Commands with wrong input
+
+`tests/e2e/test_bad_input.py` runs the `ptl` commands with the mistakes people
+make: a missing file, a folder instead of a file, a wrong language code, a broken
+or empty file, a place without write permission, a port in use, an unknown
+adapter. Each has to stop with a non-zero exit code and a message that names the
+mistake, without a traceback, without loading the speech model and without
+leaving a file behind. The tests run the real commands in a folder like the
+repository's; looking up another computer or loading weights fails the test.
+
+On 24 December 2026 about 370 cases were tried. The 133 in the file behave
+as described. These don't yet, and get a test when they are fixed:
+
+- **A check that checked nothing.** `ptl data leakage-check` prints `LEAKAGE 0`
+  when there is no data to compare, and `ptl data build` only warns when the file
+  named with `--eval-jsonl` doesn't exist. Read the paths twice.
+- **Noticed too late.** `ptl eval` and `ptl bench` only find out that `--out`
+  can't be written when the work is done, and `ptl train`, `ptl serve` and
+  `ptl dialogue` check some of their input after loading the model.
+- **Tracebacks** for broken YAML and for typos in a training or language config,
+  and for `ptl data` without an internet connection.
+
 ## Do the tests notice a broken line?
 
 A test that can't fail says nothing. On 24 December 2026, 25 important lines were

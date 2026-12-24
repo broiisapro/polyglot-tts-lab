@@ -52,7 +52,7 @@ Evaluation, serving and the site depend only on the `Synthesizer` / `StreamingSy
 - Alternatives: (a) generate all tokens then vocode once (first sound waits for the whole clip); (b) re-vocode the whole prefix every chunk (quadratic cost); (c) vocode chunks with left context and a 20 ms crossfade (chosen).
 - First chunk after 25 speech tokens (1.0 s of audio), then every 50 tokens. Perth watermark applied per chunk; float32 internally, int16 little-endian on the wire. `cancel` stops the request and frees the worker after at most one more chunk of work.
 - The vocoder runs in PyTorch by default; `ptl model export` and `--vocoder coreml|onnx` switch it to an exported one.
-- Where a clip ends: the upstream alignment analyser stops speech when a sound repeats twice. `--repetition-stop` changes that rule for `ptl serve` and `ptl eval`, and each evaluation summary records the rule it used.
+- Where a clip ends: speech stops when a sound repeats three times in a row; the upstream alignment analyser stops at two, which cut sentences short. `--repetition-stop` changes that rule for `ptl serve` and `ptl eval` (2 is the upstream rule), and each evaluation summary records the rule it used.
 
 ### 2.6 Evaluation — generate then score, two phases
 - Alternatives: (a) interleave synthesis and scoring per utterance (needs Chatterbox ≈ 4 GB and Whisper-large-v3 ≈ 3 GB resident together, plus WavLM/ECAPA/UTMOS); (b) phase 1 synthesise all base/ft audio to `artifacts/eval_audio/<lang>/<system>/<utt_id>.wav`, unload, phase 2 score (chosen). Resumable and keeps peak memory low.

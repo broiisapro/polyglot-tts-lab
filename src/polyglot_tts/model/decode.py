@@ -147,7 +147,10 @@ class GpuDraws:
         noise = cast(torch.Tensor, self._noise)[self._next]
         self._state = self._states[self._next]
         self._next += 1
-        return (probs / noise).argmax(dim=-1, keepdim=True)
+        # Noise can be exactly 0. For a ruled-out token that makes 0 / 0, which
+        # the GPU's argmax passes over and the CPU's would pick.
+        scores = torch.where(probs > 0, probs / noise, 0.0)
+        return scores.argmax(dim=-1, keepdim=True)
 
     def _refill(self, size: int) -> None:
         rows = []

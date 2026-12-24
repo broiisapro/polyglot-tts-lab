@@ -71,3 +71,31 @@ def test_cpu_draws_repeat_the_gpu_and_leave_its_generator_in_the_same_place() ->
     assert torch.equal(draws.state(), torch.Generator(device="mps").manual_seed(1337).get_state())
     assert [int(draws(p)) for p in probs] == expected
     assert torch.equal(draws.state(), generator.get_state())
+
+
+def test_a_ruled_out_token_is_never_drawn_when_its_noise_is_zero() -> None:
+    draws = GpuDraws.__new__(GpuDraws)
+    draws._next = 0
+    draws._states = [torch.zeros(1), torch.zeros(1)]
+    # 0 / 0 is not a number, and the CPU's argmax would pick it.
+    draws._noise = torch.tensor([[[1.0, 0.5, 0.0]], [[1.0, 0.0, 0.0]]])
+    assert int(draws(torch.tensor([[0.6, 0.4, 0.0]]))) == 1
+    # A possible token with zero noise wins, as it does on the GPU.
+    assert int(draws(torch.tensor([[0.6, 0.4, 0.0]]))) == 1
+
+
+@pytest.mark.skipif(not torch.backends.mps.is_available(), reason="needs an Apple GPU")
+@pytest.mark.parametrize(("seed", "step"), [(1346, 73), (1342, 177)])
+def test_draws_match_the_gpu_where_the_noise_is_zero(seed: int, step: int) -> None:
+    probs = torch.zeros(1, 8194)
+    probs[0, [10, 500, 4000]] = torch.tensor([0.5, 0.3, 0.2])
+    on_gpu = probs.to("mps")
+    before = torch.mps.get_rng_state()
+    try:
+        torch.mps.manual_seed(seed)
+        expected = [torch.multinomial(on_gpu, 1) for _ in range(step + 2)]
+    finally:
+        torch.mps.set_rng_state(before)
+    draws = GpuDraws(seed)
+    actual = [int(draws(probs)) for _ in range(step + 2)]
+    assert actual == torch.cat(expected).flatten().tolist()

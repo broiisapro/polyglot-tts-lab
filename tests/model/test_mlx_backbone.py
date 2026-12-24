@@ -144,14 +144,17 @@ def test_weights_loaded_on_one_thread_work_on_another() -> None:
 
 def test_freed_buffers_do_not_pile_up_from_sentence_to_sentence() -> None:
     mx = mlx_backbone.load_mlx()
-    megabyte = 1024**2
+    sizes = [(100 + 7 * index) * 1024**2 for index in range(10)]
+    # MLX looks at the limit before it keeps a buffer, so one can come on top.
+    bound = mlx_backbone.BUFFER_CACHE_BYTES + max(sizes)
+    assert sum(sizes) > bound
     mx.clear_cache()
-    for index in range(8):
+    for size in sizes:
         # Other sizes each time, like sentences of other lengths.
-        block = mx.zeros(((100 + 7 * index) * megabyte // 4,))
+        block = mx.zeros((size // 4,))
         mx.eval(block)
         del block
-        assert mx.get_cache_memory() <= mlx_backbone.BUFFER_CACHE_BYTES
+    assert mx.get_cache_memory() <= bound
     mx.clear_cache()
 
 

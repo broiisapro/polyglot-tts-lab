@@ -12,7 +12,6 @@ comparison between them is made on the same sentences. A group of fewer than
 
 from __future__ import annotations
 
-import json
 import re
 from collections import Counter
 from collections.abc import Callable, Sequence
@@ -23,6 +22,7 @@ import jiwer
 import numpy as np
 from numpy.typing import NDArray
 
+from polyglot_tts.data.manifest import AnyObject, read_json, read_jsonl
 from polyglot_tts.eval.comparable import recogniser
 from polyglot_tts.eval.metrics import CER_TRANSFORM
 from polyglot_tts.model.repetition import normalize_repetition_stop
@@ -188,19 +188,9 @@ def _count_edits(reference: str, heard: str) -> tuple[int, int, int]:
 
 def load_language(lang: str, results_dir: Path, items_dir: Path) -> LanguageResults:
     """Read one language and check that the rows belong to the sentences."""
-    summary = EvalSummary.model_validate_json(
-        (results_dir / f"{lang}.json").read_text(encoding="utf-8")
-    )
-    items = [
-        EvalItem.model_validate_json(line)
-        for line in (items_dir / f"{lang}.jsonl").read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
-    rows = [
-        json.loads(line)
-        for line in (results_dir / f"{lang}.utts.jsonl").read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
+    summary = read_json(results_dir / f"{lang}.json", EvalSummary)
+    items = read_jsonl(items_dir / f"{lang}.jsonl", EvalItem)
+    rows = [row.fields for row in read_jsonl(results_dir / f"{lang}.utts.jsonl", AnyObject)]
     recordings = {row["utt_id"]: row["duration_s"] for row in rows if row["system"] == "gt"}
     if not recordings:
         raise ValueError(f"{lang}: the results have no real recordings (system gt) to compare with")

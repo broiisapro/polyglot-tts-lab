@@ -13,10 +13,11 @@ from __future__ import annotations
 
 import json
 import random
-import sys
 from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
+
+from pydantic import BaseModel
 
 from polyglot_tts.config import LanguageConfig
 from polyglot_tts.data.fleurs import (
@@ -32,6 +33,7 @@ from polyglot_tts.data.fleurs import (
 from polyglot_tts.data.manifest import (
     FLEURS_SPEAKER_SALT,
     manifest_row,
+    read_jsonl,
     salted_id,
     write_manifest_rows,
     write_manifest_wav,
@@ -63,15 +65,13 @@ class FleursBuildResult:
     rejected: dict[str, int]
 
 
+class _TestSentence(BaseModel):
+    text_norm: str
+
+
 def read_eval_text_norms(path: str | Path) -> set[str]:
     """The `text_norm` of every item of one FLEURS evaluation subset."""
-    norms: set[str] = set()
-    with Path(path).open("r", encoding="utf-8") as handle:
-        for line in handle:
-            line = line.strip()
-            if line:
-                norms.add(str(json.loads(line)["text_norm"]))
-    return norms
+    return {row.text_norm for row in read_jsonl(path, _TestSentence)}
 
 
 def build_fleurs_manifests(
@@ -87,20 +87,22 @@ def build_fleurs_manifests(
     revision: str = FLEURS_REVISION,
     cache_dir: str | Path | None = None,
 ) -> FleursBuildResult:
-    """Build the FLEURS-train train/val manifests for one language."""
+    """Build the FLEURS-train train/val manifests for one language.
+
+    Without test sentences to leave out it refuses, before downloading anything:
+    FLEURS repeats sentences across its splits, so they would be trained on.
+    """
     code = lang_config.code
     eval_path = (
         Path(eval_jsonl)
         if eval_jsonl is not None
         else Path("data/eval/fleurs100") / f"{code}.jsonl"
     )
-    if eval_path.is_file():
-        eval_norms = read_eval_text_norms(eval_path)
-    else:
-        eval_norms = set()
-        print(
-            f"warning: {eval_path} does not exist; no evaluation sentences excluded",
-            file=sys.stderr,
+    eval_norms = read_eval_text_norms(eval_path) if eval_path.is_file() else set()
+    if not eval_norms:
+        raise ValueError(
+            f"no test sentences at {eval_path} to leave out of the training data; "
+            f"run `ptl data fetch-fleurs --lang {code}` first"
         )
 
     downloaded: Path | None = None

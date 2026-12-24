@@ -132,6 +132,7 @@ Server error messages become LiveKit `APIError`s with a `retryable` flag:
 | `unknown_voice` | no | The voice id is not on the server |
 | `unsupported_language` | no | The language is not one of the eight |
 | `text_too_long` | no | A request exceeded 400 characters (long input is split beforehand) |
+| `nothing_to_say` | no | No letter or digit to speak (such text is not sent) |
 | `busy` | yes | Another request is active on the connection |
 | `internal` | yes | Other server-side failures |
 | `cancelled` | n/a | Clean cancellation acknowledgement, not an error |

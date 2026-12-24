@@ -461,6 +461,14 @@ recogniser with its settings, the other scorers and the voice's anchor clip are
 unchanged; a clip whose scoring failed is scored again. The file is removed when
 the results are written, and the summary is written last and in one step.
 
+### What is checked before speech is made
+
+`ptl eval` first checks what can be wrong without a model: the options, every line
+of the sentences, that each real recording opens (when `gt` is scored), the
+recorded transcripts, the adapter's `meta.json`, and that the result can be
+written to `--out`. A fault ends the run with one line that names the file or
+option. `ptl eval report` names a result file it can't read.
+
 ### Scoring failures, stale references and report details
 
 An ASR exception is caught per utterance like a scorer failure: the row keeps an

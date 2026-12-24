@@ -7,7 +7,7 @@ from pathlib import Path
 from polyglot_tts.config import load_language_config
 from polyglot_tts.data.build import build_fleurs_manifests
 from polyglot_tts.text.normalize import normalize_for_eval
-from tests.data.fleurs_fixtures import write_fleurs_parquet
+from tests.data.fleurs_fixtures import other_test_set, write_fleurs_parquet
 from tests.fixtures.synth import sine
 
 PA_CONFIG_PATH = Path("configs/languages/pa.yaml")
@@ -30,7 +30,7 @@ def test_val_keeps_whole_sentence_groups_disjoint_from_train(tmp_path: Path) -> 
     result = build_fleurs_manifests(
         config,
         out_dir=tmp_path / "out",
-        eval_jsonl=tmp_path / "missing.jsonl",
+        eval_jsonl=other_test_set(tmp_path),
         train_parquet=parquet,
     )
     val_ids = {row.utt_id for row in result.val_rows}

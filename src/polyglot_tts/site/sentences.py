@@ -11,12 +11,14 @@ can rebuild the grid from a fresh clone without any dataset.
 
 from __future__ import annotations
 
+import errno
 import json
-from collections.abc import Sequence
+import os
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from polyglot_tts.config import SiteConfig
 from polyglot_tts.schemas import EvalItem
@@ -125,38 +127,69 @@ def select_sentences(
     return chosen[:wanted]
 
 
+def describe(error: Exception) -> str:
+    """One line saying what is wrong with a file's contents."""
+    if isinstance(error, ValidationError):
+        first = error.errors()[0]
+        field = ".".join(str(part) for part in first["loc"])
+        return f"{field}: {first['msg']}" if field else str(first["msg"])
+    if isinstance(error, KeyError):
+        return f"no {error} field"
+    return str(error)
+
+
+def read_lines[Row](path: str | Path, parse: Callable[[str], Row]) -> list[Row]:
+    """Parse every non-blank line, naming the file and line of a bad one."""
+    rows: list[Row] = []
+    for number, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), start=1):
+        if not line.strip():
+            continue
+        try:
+            rows.append(parse(line))
+        except (AttributeError, KeyError, TypeError, ValueError) as error:
+            raise ValueError(f"{path}, line {number}: {describe(error)}") from error
+    return rows
+
+
+def check_writable(folder: str | Path) -> None:
+    """Fail now, not after the speech is made, when `folder` cannot be written."""
+    nearest = Path(folder).absolute()
+    while not nearest.exists():
+        nearest = nearest.parent
+    if not nearest.is_dir():
+        code = errno.ENOTDIR
+    elif not os.access(nearest, os.W_OK | os.X_OK):
+        code = errno.EACCES
+    else:
+        return
+    raise OSError(code, os.strerror(code), str(folder))
+
+
 def load_eval_subset(path: str | Path) -> list[EvalItem]:
     """Read one language's eval JSONL, one `EvalItem` per line."""
-    items: list[EvalItem] = []
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            items.append(EvalItem.model_validate_json(line))
-    return items
+    return read_lines(path, EvalItem.model_validate_json)
 
 
 def load_bench_sentences(path: str | Path, lang: str) -> list[EvalItem]:
     """Wrap `bench/texts.jsonl` rows as eval items (no gt audio path)."""
-    items: list[EvalItem] = []
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
-        if not line.strip():
-            continue
+
+    def parse(line: str) -> EvalItem | None:
         row = json.loads(line)
         if row.get("lang") != lang:
-            continue
+            return None
         text = str(row["text"])
         fleurs_id = int(row["fleurs_id"])
-        items.append(
-            EvalItem(
-                utt_id=f"bench_{lang}_{fleurs_id}",
-                lang=lang,
-                fleurs_id=fleurs_id,
-                text=text,
-                text_norm=normalize_for_eval(text, lang),
-                gt_audio_path="",
-                english=None,
-            )
+        return EvalItem(
+            utt_id=f"bench_{lang}_{fleurs_id}",
+            lang=lang,
+            fleurs_id=fleurs_id,
+            text=text,
+            text_norm=normalize_for_eval(text, lang),
+            gt_audio_path="",
+            english=None,
         )
-    return items
+
+    return [item for item in read_lines(path, parse) if item is not None]
 
 
 def load_language_sentences(
@@ -214,4 +247,7 @@ def write_sentences(path: str | Path, manifest: SiteSentences) -> None:
 
 def load_sentences(path: str | Path) -> SiteSentences:
     """Read a sentence manifest written by `ptl site render-audio`."""
-    return SiteSentences.model_validate_json(Path(path).read_text(encoding="utf-8"))
+    try:
+        return SiteSentences.model_validate_json(Path(path).read_text(encoding="utf-8"))
+    except ValueError as error:
+        raise ValueError(f"{path}: {describe(error)}") from error

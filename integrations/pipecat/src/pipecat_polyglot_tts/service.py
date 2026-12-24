@@ -34,7 +34,7 @@ DEFAULT_SEED = 1337
 SAMPLE_RATE = 24000
 MAX_TEXT_CHARS = 400
 NON_RETRYABLE_CODES: frozenset[str] = frozenset(
-    {"unknown_voice", "unsupported_language", "text_too_long"}
+    {"unknown_voice", "unsupported_language", "text_too_long", "nothing_to_say"}
 )
 
 STREAM_PATH = "/v1/stream"

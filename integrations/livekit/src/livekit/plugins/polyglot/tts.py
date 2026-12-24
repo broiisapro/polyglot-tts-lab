@@ -39,7 +39,9 @@ NUM_CHANNELS = 1
 MAX_TEXT_CHARS = 400
 STREAM_PATH = "/v1/stream"
 
-NON_RETRYABLE_CODES = frozenset({"unknown_voice", "unsupported_language", "text_too_long"})
+NON_RETRYABLE_CODES = frozenset(
+    {"unknown_voice", "unsupported_language", "text_too_long", "nothing_to_say"}
+)
 
 # 10 ms, for a reply with nothing to say: the framework treats a reply that
 # produced no audio at all as a failure.

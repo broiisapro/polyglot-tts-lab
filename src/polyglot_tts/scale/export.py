@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import json
 import shutil
 import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
 from polyglot_tts.config import LANGUAGES
+from polyglot_tts.data.manifest import AnyObject, read_jsonl
 
 DEFAULT_DATA_ROOT = Path("data")
 FIXED_ZIP_TIME = (1980, 1, 1, 0, 0, 0)
@@ -71,11 +71,8 @@ def export_processed_data(
     audio_paths: list[str] = []
     for manifest in manifest_paths:
         members[_zip_member(manifest, project_root=project_root, label="manifest")] = manifest
-        for line in manifest.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            row = json.loads(line)
-            audio = row.get("audio_path") if isinstance(row, dict) else None
+        for row in read_jsonl(manifest, AnyObject):
+            audio = row.fields.get("audio_path")
             if isinstance(audio, str) and audio.strip():
                 audio_paths.append(audio.strip())
     for sidecar in sorted(language_dir.rglob("available_hours.json")):

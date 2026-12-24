@@ -30,7 +30,9 @@ from polyglot_tts.site.sentences import (
     SiteLanguageSentences,
     SiteSentence,
     SiteSentences,
+    check_writable,
     load_language_sentences,
+    read_lines,
     wanted_count,
     write_sentences,
 )
@@ -41,6 +43,7 @@ DEFAULT_RESULTS_DIR = Path("results")
 DEFAULT_VOICE = "default"
 SYNTH_SYSTEMS: tuple[Literal["base", "ft"], ...] = ("base", "ft")
 MP3_KBPS = 64
+ENGINES = ("chatterbox", "fake")
 
 
 @dataclass(frozen=True)
@@ -53,12 +56,16 @@ class RenderReport:
     out: Path
 
 
+def check_engine(engine: str) -> None:
+    if engine not in ENGINES:
+        raise ValueError(f"unknown engine {engine!r}; expected chatterbox or fake")
+
+
 def build_synthesizer(engine: str) -> Synthesizer:
     """The fake engine is local; the chatterbox engine imports lazily."""
+    check_engine(engine)
     if engine == "fake":
         return FakeSynthesizer()
-    if engine != "chatterbox":
-        raise ValueError(f"unknown engine {engine!r}; expected chatterbox or fake")
     module = importlib.import_module("polyglot_tts.model.synth")
     synth_class: Any = module.ChatterboxSynth
     return synth_class.from_config()  # type: ignore[no-any-return]
@@ -69,12 +76,7 @@ def evaluated_ids(results: str | Path, lang: str) -> set[str] | None:
     path = Path(results) / "eval" / f"{lang}.utts.jsonl"
     if not path.is_file():
         return None
-    ids: set[str] = set()
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            row = json.loads(line)
-            ids.add(str(row["utt_id"]))
-    return ids
+    return set(read_lines(path, lambda line: str(json.loads(line)["utt_id"])))
 
 
 def _render_one(
@@ -111,26 +113,34 @@ def render_audio(
     site_config_path: str | Path = DEFAULT_SITE_CONFIG,
     progress: Callable[[str], None] | None = None,
 ) -> RenderReport:
-    """Synthesise every grid clip and write the sentence manifest."""
+    """Synthesise every grid clip and write the sentence manifest.
+
+    Every language's sentences are read and the output folder is checked before
+    any speech is made, so a fault does not leave some languages' clips behind.
+    """
+    check_engine(engine)
     config_path = Path(site_config_path)
     if not config_path.is_file():
         raise FileNotFoundError(f"no site config at {config_path}")
     site_config = load_site_config(config_path)
-    synthesizer = build_synthesizer(engine)
-    out = Path(out)
-    manifest: list[SiteLanguageSentences] = []
-    clips = 0
-    per_language = 0
-    for lang in LANGUAGES:
-        wanted = wanted_count(site_config, lang, items)
-        sentences = load_language_sentences(
+    selected = [
+        load_language_sentences(
             lang,
             listed=site_config.sentence_ids.get(lang, ()),
-            wanted=wanted,
+            wanted=wanted_count(site_config, lang, items),
             eval_dir=eval_dir,
             bench_path=bench_path,
             allowed_ids=evaluated_ids(results, lang),
         )
+        for lang in LANGUAGES
+    ]
+    out = Path(out)
+    check_writable(out)
+    synthesizer = build_synthesizer(engine)
+    manifest: list[SiteLanguageSentences] = []
+    clips = 0
+    per_language = 0
+    for lang, sentences in zip(LANGUAGES, selected, strict=True):
         rendered = _render_one(synthesizer, sentences, out)
         clips += rendered
         per_language = len(sentences.items)

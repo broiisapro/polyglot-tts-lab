@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, cast
 
+import soundfile as sf
 import typer
 
 from polyglot_tts.config import (
@@ -76,7 +78,7 @@ from polyglot_tts.eval.watermark import (
 from polyglot_tts.fakes import FakeSynthesizer
 from polyglot_tts.model.adapters import resolve_adapter_source
 from polyglot_tts.model.repetition import normalize_repetition_stop
-from polyglot_tts.schemas import AdapterInfo, BaseModelInfo, EvalSummary
+from polyglot_tts.schemas import AdapterInfo, BaseModelInfo, EvalItem, EvalSummary
 from polyglot_tts.types import Audio, Synthesizer, System
 
 app = typer.Typer(help="Score systems on FLEURS and write result files.")
@@ -107,6 +109,8 @@ def parse_systems(raw: str) -> list[System]:
             continue
         if name not in ALL_SYSTEMS:
             raise ValueError(f"unknown system {name!r}; expected gt, base or ft")
+        if name in systems:
+            raise ValueError(f"--systems names {name} twice")
         systems.append(name)
     if not systems:
         raise ValueError("--systems must list at least one of gt, base, ft")
@@ -259,8 +263,32 @@ def build_synthesizer_factory(
 
 
 def _fail(message: str, code: int) -> int:
-    typer.echo(f"error: {message}", err=True)
+    typer.echo(f"error: {' '.join(message.split())}", err=True)
     return code
+
+
+def check_writable(out: Path) -> None:
+    """Raise when a result can't be written there, so that it shows before the work."""
+    if out.is_dir():
+        raise IsADirectoryError(f"--out {out} is a folder; name a file")
+    folder = out.parent
+    while not folder.exists():
+        folder = folder.parent
+    if not folder.is_dir():
+        raise NotADirectoryError(f"--out {out} can't be written: {folder} is not a folder")
+    if not os.access(folder, os.W_OK | os.X_OK) or (out.exists() and not os.access(out, os.W_OK)):
+        raise PermissionError(f"--out {out} can't be written: no permission in {folder}")
+
+
+def check_recordings(items: Sequence[EvalItem]) -> None:
+    """Raise when a real recording is missing or can't be read."""
+    for item in items:
+        try:
+            sf.info(item.gt_audio_path)
+        except (OSError, RuntimeError, TypeError) as error:
+            raise ValueError(
+                f"the real recording of {item.utt_id} is missing or broken: {item.gt_audio_path}"
+            ) from error
 
 
 def format_eval_line(
@@ -350,12 +378,26 @@ def evaluate_language(
             f"no eval items at {items_file}; run `{fetch_hint}` first",
             USAGE_EXIT,
         )
-    eval_items = load_eval_items(items_file)
+    try:
+        eval_items = load_eval_items(items_file)
+    except (OSError, ValueError) as error:
+        return _fail(str(error), USAGE_EXIT)
     if not eval_items:
         return _fail(f"{items_file} has no eval items", USAGE_EXIT)
     mismatched = sorted({item.lang for item in eval_items if item.lang != lang})
     if mismatched:
         return _fail(f"{items_file} contains items for {', '.join(mismatched)}", USAGE_EXIT)
+    out_subdir = "eval_full" if eval_set == "full" else "eval"
+    out_path = out if out is not None else results_dir / out_subdir / f"{lang}.json"
+    try:
+        check_writable(out_path)
+        if "gt" in requested:
+            check_recordings(eval_items)
+        backend = build_asr_backend(
+            str(asr or eval_config.asr.backend), eval_config.asr, recorded_path=recorded_asr
+        )
+    except (OSError, ValueError) as error:
+        return _fail(str(error), USAGE_EXIT)
 
     adapter_root = DEFAULT_ADAPTERS_DIR
     adapter_path: Path | None = None
@@ -368,6 +410,16 @@ def evaluate_language(
         except (OSError, ValueError) as error:
             return _fail(str(error), RUNTIME_EXIT)
     try:
+        adapter_info = build_adapter_info(
+            language,
+            engine,
+            adapter_root,
+            needs_metadata="ft" in requested,
+            adapter_path=adapter_path,
+        )
+    except (OSError, ValueError) as error:
+        return _fail(str(error), RUNTIME_EXIT)
+    try:
         factory = build_synthesizer_factory(
             engine,
             model_config_path=model_config,
@@ -378,9 +430,6 @@ def evaluate_language(
     except (AttributeError, ImportError) as error:
         return _fail(f"the chatterbox engine is unavailable: {error}", RUNTIME_EXIT)
 
-    backend = build_asr_backend(
-        str(asr or eval_config.asr.backend), eval_config.asr, recorded_path=recorded_asr
-    )
     scorers = build_scorer_set(backend, engine, eval_config)
     anchor = None
     if engine != "fake":
@@ -390,17 +439,6 @@ def evaluate_language(
             )
         except (ImportError, OSError, PolyglotTTSError, ValueError) as error:
             return _fail(f"could not resolve the anchor clip: {error}", RUNTIME_EXIT)
-
-    try:
-        adapter_info = build_adapter_info(
-            language,
-            engine,
-            adapter_root,
-            needs_metadata="ft" in requested,
-            adapter_path=adapter_path,
-        )
-    except (OSError, ValueError) as error:
-        return _fail(str(error), RUNTIME_EXIT)
 
     eval_audio_root = words_audio_root(
         repetition_audio_root(audio_root, resolved_repetition), as_words
@@ -425,8 +463,6 @@ def evaluate_language(
         repetition_stop=resolved_repetition,
         spell_out_numbers=as_words,
     )
-    out_subdir = "eval_full" if eval_set == "full" else "eval"
-    out_path = out if out is not None else results_dir / out_subdir / f"{lang}.json"
     score_cache = ScoreCache(
         out_path.with_suffix(".partial.jsonl"), score_settings(context, eval_config, anchor)
     )
@@ -517,6 +553,14 @@ def evaluate_codeswitch(
             "pass --allow-unreviewed to evaluate an unreviewed set",
             1,
         )
+    result_out = out if out is not None else results_dir / "codeswitch" / f"{lang}.json"
+    try:
+        check_writable(result_out)
+        backend = build_asr_backend(
+            str(asr or eval_config.asr.backend), eval_config.asr, recorded_path=recorded_asr
+        )
+    except (OSError, ValueError) as error:
+        return _fail(str(error), USAGE_EXIT)
     adapter_root = DEFAULT_ADAPTERS_DIR
     adapter_path: Path | None = None
     if adapter is not None:
@@ -537,9 +581,6 @@ def evaluate_codeswitch(
         )
     except (AttributeError, ImportError) as error:
         return _fail(f"the chatterbox engine is unavailable: {error}", RUNTIME_EXIT)
-    backend = build_asr_backend(
-        str(asr or eval_config.asr.backend), eval_config.asr, recorded_path=recorded_asr
-    )
     try:
         adapter_info = build_adapter_info(
             language,
@@ -550,7 +591,6 @@ def evaluate_codeswitch(
         )
     except (OSError, ValueError) as error:
         return _fail(str(error), RUNTIME_EXIT)
-    result_out = out if out is not None else results_dir / "codeswitch" / f"{lang}.json"
     eval_audio_root = words_audio_root(
         repetition_audio_root(audio_root, resolved_repetition), as_words
     )
@@ -723,6 +763,7 @@ def run_dialogue_check(
     if engine not in ("chatterbox", "fake"):
         return _fail(f"unknown engine {engine!r}; expected chatterbox or fake", USAGE_EXIT)
     try:
+        check_writable(out)
         factory = build_synthesizer_factory(engine, model_config_path=model_config)
         scorer = build_dialogue_similarity(config)
         result = run_dialogue_evaluation(
@@ -805,8 +846,9 @@ def run_watermark_study(
     if n < 1:
         return _fail(f"--n must be at least 1, got {n}", USAGE_EXIT)
     try:
+        check_writable(out)
         built = build_watermarkers(watermarkers)
-    except ValueError as error:
+    except (OSError, ValueError) as error:
         return _fail(str(error), USAGE_EXIT)
     try:
         factory = build_synthesizer_factory(engine, model_config_path=model_config)
@@ -896,6 +938,8 @@ def run_errors(*, langs: str | None, results: Path, items_dir: Path, out: Path |
     if not chosen:
         return _fail(f"no <lang>.utts.jsonl in {results}", RUNTIME_EXIT)
     try:
+        if out is not None:
+            check_writable(out)
         page = render_breakdown(
             [break_down(load_language(lang, results, items_dir)) for lang in chosen]
         )

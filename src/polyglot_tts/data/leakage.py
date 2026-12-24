@@ -15,10 +15,10 @@ from any working directory.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 
+from polyglot_tts.data.manifest import read_jsonl
 from polyglot_tts.schemas import EvalItem, ManifestRow
 from polyglot_tts.text.normalize import normalize_for_eval
 
@@ -43,18 +43,10 @@ class LeakSource:
     utt_ids: tuple[str, ...]
 
 
-def _read_jsonl(path: Path) -> list[dict[str, object]]:
-    rows: list[dict[str, object]] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            rows.append(json.loads(line))
-    return rows
-
-
 def load_manifest_source(path: str | Path) -> LeakSource:
     """Read a train or val manifest as a leak source."""
     path = Path(path)
-    rows = [ManifestRow.model_validate(row) for row in _read_jsonl(path)]
+    rows = read_jsonl(path, ManifestRow)
     parent_name = path.parent.name
     fallback_lang = (
         path.parent.parent.name
@@ -75,7 +67,7 @@ def load_manifest_source(path: str | Path) -> LeakSource:
 def load_eval_source(path: str | Path) -> LeakSource:
     """Read a FLEURS evaluation subset as a leak source."""
     path = Path(path)
-    rows = [EvalItem.model_validate(row) for row in _read_jsonl(path)]
+    rows = read_jsonl(path, EvalItem)
     lang = rows[0].lang if rows else path.stem
     return LeakSource(
         lang=lang,
@@ -122,6 +114,37 @@ def load_fixture_sources(repo_root: str | Path = REPO_ROOT) -> list[LeakSource]:
                 loader = load_eval_source if split == EVAL_SPLIT else load_manifest_source
                 sources.append(loader(path))
     return sources
+
+
+def _count(number: int, what: str) -> str:
+    return f"{number} {what}" if number == 1 else f"{number} {what}s"
+
+
+def coverage(sources: list[LeakSource]) -> str:
+    """How much a check over these sources compares."""
+    counts = []
+    for what, chosen in (
+        ("training and validation clip", [s for s in sources if s.split != EVAL_SPLIT]),
+        ("test sentence", [s for s in sources if s.split == EVAL_SPLIT]),
+    ):
+        clips = sum(len(source.utt_ids) for source in chosen)
+        counts.append(f"{_count(clips, what)} in {_count(len(chosen), 'set')}")
+    return " with ".join(counts)
+
+
+def unchecked(sources: list[LeakSource]) -> str | None:
+    """Why these sources can't show that nothing leaks, or None when they can."""
+    trained = {source.lang for source in sources if source.split != EVAL_SPLIT and source.utt_ids}
+    tested = {source.lang for source in sources if source.split == EVAL_SPLIT and source.utt_ids}
+    if not trained:
+        return f"nothing to check: no training data in {DEFAULT_ROOT / MANIFEST_DIRNAME}"
+    missing = ", ".join(sorted(trained - tested))
+    if missing:
+        return (
+            f"no test sentences in {DEFAULT_ROOT / EVAL_DIRNAME} for {missing}: "
+            "its training data can't be checked"
+        )
+    return None
 
 
 def check_sources(sources: list[LeakSource]) -> list[str]:

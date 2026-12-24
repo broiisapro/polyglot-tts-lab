@@ -53,7 +53,7 @@ Server to client:
   when the stream finishes cleanly.
 - JSON `{"type": "error", "request_id": ..., "code": "<code>", "message": ...}`
   with `code` in `unknown_voice`, `unsupported_language`, `text_too_long`,
-  `busy`, `cancelled`, `internal`.
+  `nothing_to_say`, `busy`, `cancelled`, `internal`.
 
 ### Lifecycle details that shape the clients
 
@@ -81,9 +81,8 @@ Server to client:
 - **No alignment data.** The protocol carries no word or character timestamps.
 - **Invalid text edge case.** Text longer than 400 characters maps to
   `text_too_long`. Text with no letter or digit (empty, only punctuation, only
-  an emoji) is rejected by schema validation and arrives as `internal` with a
-  validation message, the same code as a server fault. Both integrations leave
-  such text out instead of sending it.
+  an emoji) is rejected with `nothing_to_say`. Both integrations leave such text
+  out instead of sending it.
 - **Watermark.** Every real-engine output is watermarked before it reaches the
   server; `end.watermarked` reports it. Clients do not watermark again.
 
@@ -240,6 +239,7 @@ previous response's end before the next is sent, so audio stays contiguous.
 | `unknown_voice` | `ErrorFrame` naming the voice, `TTSStoppedFrame` to close the context; no reconnect (configuration error) |
 | `unsupported_language` | `ErrorFrame` naming the language, `TTSStoppedFrame`; no reconnect |
 | `text_too_long` | `ErrorFrame` explaining the 400-character limit, `TTSStoppedFrame`; no reconnect (local text over 400 characters is split before sending) |
+| `nothing_to_say` | `ErrorFrame`, `TTSStoppedFrame`; no reconnect (not expected, such text is never sent) |
 | `busy` | `ErrorFrame`; can also mean the bounded server queue is full, even when requests are serialized per connection |
 | `cancelled` | Expected acknowledgement of a client cancel; no `ErrorFrame` |
 | `internal` | `ErrorFrame` with the server message |
@@ -395,8 +395,8 @@ output path; the plugin does not resample.
   The plugin must close its websocket in a `finally` block (and may send
   `{"type": "cancel", "request_id": ...}` for the active request before closing);
   the server cancels its job when the connection drops.
-- Error mapping: `unknown_voice`, `unsupported_language`, `text_too_long` are
-  configuration/input errors → `APIError(message, body=..., retryable=False)`
+- Error mapping: `unknown_voice`, `unsupported_language`, `text_too_long`,
+  `nothing_to_say` are configuration/input errors → `APIError(message, body=..., retryable=False)`
   (no retry; reported through `TTSError(recoverable=False)` and raised);
   `busy`, `internal`, connection failures and timeouts → retryable
   `APIError` / `APIConnectionError`; `cancelled` is a clean stop of the request,
@@ -433,6 +433,6 @@ fake-engine server on an ephemeral port, pins the contract above:
 - cancel semantics: `cancel` yields `error` code `cancelled`, stops further
   audio within at most one chunk, and the connection accepts the next request;
 - error codes: `unknown_voice`, `unsupported_language`, `text_too_long`,
-  `busy` (second concurrent request on one connection or full server queue),
+  `nothing_to_say`, `busy` (second concurrent request on one connection or full server queue),
   `cancelled`, and malformed JSON;
 - connection reuse: sequential requests on one connection work.

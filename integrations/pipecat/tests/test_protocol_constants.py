@@ -16,6 +16,6 @@ def test_plugin_constants_match_protocol() -> None:
     assert plugin_service.LANGUAGES == tuple(server_config.LANGUAGES)
     error_codes = set(get_args(server_protocol.ErrorCode.__value__))
     assert plugin_service.NON_RETRYABLE_CODES == frozenset(
-        {"unknown_voice", "unsupported_language", "text_too_long"}
+        {"unknown_voice", "unsupported_language", "text_too_long", "nothing_to_say"}
     )
     assert plugin_service.NON_RETRYABLE_CODES < error_codes

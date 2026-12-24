@@ -270,7 +270,6 @@ th {
   }
 
   .grid td {
-    display: block;
     border: 0;
     padding: 0.25rem 0.1rem;
   }
@@ -350,75 +349,21 @@ th {
 
 /* The light-theme series colours are too dim on a dark background. */
 @media (prefers-color-scheme: dark) {
-  .scaling-chart line.series-0,
-  .scaling-chart polyline.series-0 {
-    stroke: #6fc7b6;
+  .scaling-chart .series-0 { --tone: #6fc7b6; }
+  .scaling-chart .series-1 { --tone: #e0a75e; }
+  .scaling-chart .series-2 { --tone: #b49ae0; }
+  .scaling-chart .series-3 { --tone: #7fb0ee; }
+  .scaling-chart .series-4 { --tone: #ee8a9a; }
+  .scaling-chart .series-5 { --tone: #a5c96a; }
+  .scaling-chart .series-6 { --tone: #cfa176; }
+  .scaling-chart .series-7 { --tone: #6cc4d6; }
+
+  .scaling-chart polyline,
+  .scaling-chart line[class^="series-"] {
+    stroke: var(--tone);
   }
 
-  .scaling-chart circle.series-0 {
-    fill: #6fc7b6;
-  }
-
-  .scaling-chart line.series-1,
-  .scaling-chart polyline.series-1 {
-    stroke: #e0a75e;
-  }
-
-  .scaling-chart circle.series-1 {
-    fill: #e0a75e;
-  }
-
-  .scaling-chart line.series-2,
-  .scaling-chart polyline.series-2 {
-    stroke: #b49ae0;
-  }
-
-  .scaling-chart circle.series-2 {
-    fill: #b49ae0;
-  }
-
-  .scaling-chart line.series-3,
-  .scaling-chart polyline.series-3 {
-    stroke: #7fb0ee;
-  }
-
-  .scaling-chart circle.series-3 {
-    fill: #7fb0ee;
-  }
-
-  .scaling-chart line.series-4,
-  .scaling-chart polyline.series-4 {
-    stroke: #ee8a9a;
-  }
-
-  .scaling-chart circle.series-4 {
-    fill: #ee8a9a;
-  }
-
-  .scaling-chart line.series-5,
-  .scaling-chart polyline.series-5 {
-    stroke: #a5c96a;
-  }
-
-  .scaling-chart circle.series-5 {
-    fill: #a5c96a;
-  }
-
-  .scaling-chart line.series-6,
-  .scaling-chart polyline.series-6 {
-    stroke: #cfa176;
-  }
-
-  .scaling-chart circle.series-6 {
-    fill: #cfa176;
-  }
-
-  .scaling-chart line.series-7,
-  .scaling-chart polyline.series-7 {
-    stroke: #6cc4d6;
-  }
-
-  .scaling-chart circle.series-7 {
-    fill: #6cc4d6;
+  .scaling-chart circle {
+    fill: var(--tone);
   }
 }

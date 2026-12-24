@@ -206,9 +206,7 @@ def test_scores_are_not_carried_over_to_rebuilt_clips(page_dir: Path, tmp_path: 
     html = (rebuilt / "index.html").read_text(encoding="utf-8")
     build = re.search(r'const BUILD = "([0-9a-f]{12})";', html)
     assert build is not None
-    (rebuilt / "index.html").write_text(
-        html.replace(build.group(1), "0" * 12), encoding="utf-8"
-    )
+    (rebuilt / "index.html").write_text(html.replace(build.group(1), "0" * 12), encoding="utf-8")
     stored = run_page(
         page_dir,
         "const stored = {}; const page = load(stored); page.start('amna', 'yes', 'yes');\n"

@@ -21,7 +21,8 @@ app's "Open in browser" first, or saving your answers may not work.
 ### 2. Fill in the three boxes
 
 - **Rater id.** One is already filled in. Keep it, or type a nickname. You
-  don't need to use your real name.
+  don't need to use your real name. If someone else has used this page in the
+  same browser, type a different one.
 - **Are you a native speaker of this language?** Answer honestly. "No" is fine;
   your scores just aren't counted.
 - **Are you listening on headphones?**

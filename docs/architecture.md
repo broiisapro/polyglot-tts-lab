@@ -62,7 +62,7 @@ C, D and E depend only on `Synthesizer`/`StreamingSynthesizer`, so they are buil
 - Preset voices only (`voices/registry.yaml`); no endpoint, CLI flag or page accepts audio input (`test_no_audio_input_surface`). Perth watermark on all outputs; streamed detection rate reported; AudioSeal 0.2.1 (MIT) is compared against Perth in the watermark robustness study. Common Voice audio never re-hosted.
 
 ## 3. Resource plan on the Apple M5 (10-core GPU, 32 GB unified memory, shared with development and CI)
-- One heavy job at a time (training ≈ 1–3 h/lang, eval ≈ 20–25 min/lang, bench on an idle machine). Real-model tests (`-m model`) are capped at two concurrent processes. CI runs CPU unit tests only with `HF_HUB_OFFLINE=1`.
+- One heavy job at a time (training ≈ 1–3 h/lang, eval ≈ 20–25 min/lang, bench on an idle machine). Real-model tests (`-m model`) are capped at two concurrent processes. CI never loads real weights and runs with `HF_HUB_OFFLINE=1`: lint and the unit tests run on Linux with the CPU build of PyTorch, and an Apple-silicon runner covers the Core ML export and Apple GPU tests.
 - Disk: ≤ 5 GB data; ≈ 8 GB HF cache; raw downloads deleted after subsetting.
 
 ## 4. Frozen contracts

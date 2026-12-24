@@ -16,8 +16,9 @@ apostrophes, and collapsing whitespace.
 
 ### Reference-side impact of the expanded normaliser
 
-Existing committed result JSON files do not store ASR hypotheses, so system-CER
-changes require rescoring stored audio. On the 100 committed FLEURS references
+The per-utterance rows in `results/eval/<code>.utts.jsonl` hold the transcripts,
+so a change to the normaliser can be scored again without audio. On the 100
+committed FLEURS references
 per language, comparing the previous normaliser output with the expanded one:
 
 | Language | References changed | Characters removed (old minus new) | CER between old and new normalised reference |
@@ -31,21 +32,70 @@ per language, comparing the previous normaliser output with the expanded one:
 | vi | 0 | 0 | 0.000000 |
 | ro | 0 | 0 | 0.000000 |
 
-Most stored manifests also carry `text_norm` values computed with the previous
-normaliser; rebuilding manifests or recomputing `normalize_for_eval(text, lang)`
-before leakage checks and rescoring avoids stale comparisons.
+Manifests and test sets also store the normalised text as `text_norm`. The test
+sets match the present normaliser. In the training sets, 8 of the 2374 Ukrainian
+rows have the older form (a curly apostrophe). `ptl data leakage-check` normalises
+both sides again, so this doesn't affect it.
 
 ## ASR transcripts and silence hallucinations
 
 Whisper's language is always forced. Both Whisper backends use the standard
 temperature fallback `(0.0, 0.2, 0.4, 0.6, 0.8, 1.0)` with
-`compression_ratio_threshold=2.4`, `logprob_threshold=-1.0` and
-`no_speech_threshold=0.6` (previously MLX fixed `temperature=0.0`, disabling
-those fallbacks). Near-silent outputs are therefore skipped or retried instead
-of being hallucinated into roughly twenty characters. Per-utterance rows in
-`results/eval/<code>.utts.jsonl` store `hypothesis_raw` and `hypothesis_norm` so
-impossible CERs can be audited from the transcript without the summary carrying
-transcript text.
+`logprob_threshold=-1.0` and `no_speech_threshold=0.6`, so near-silent outputs
+are skipped or retried instead of being hallucinated into roughly twenty
+characters. Per-utterance rows in `results/eval/<code>.utts.jsonl` store
+`hypothesis_raw` and `hypothesis_norm` so impossible CERs can be audited from
+the transcript without the summary carrying transcript text.
+
+### When a transcript counts as a loop
+
+Whisper sometimes repeats one phrase until its token limit. The libraries look
+for that with zlib's compression ratio over UTF-8 bytes and try again above 2.4.
+A Tamil letter takes three bytes that share a prefix, so correct Tamil compresses
+better than correct English: 20 of the 100 Tamil test sentences are over 2.4
+themselves, and none in the other seven languages. Correct Tamil transcripts were
+thrown away and replaced by a sample drawn at a higher temperature.
+
+`polyglot_tts.eval.asr.is_repetitive` replaces that measure in both libraries,
+for every language and every system. A transcript is a loop when either
+
+- it compresses more than 1.8 times with every character counted as one byte, or
+- one phrase stands at least 3 times directly after itself, over at least 12
+  characters.
+
+Measured on the reference sentences (the other sentences are the prepared
+training and validation texts):
+
+| Language | Test sentences: highest compression / repeats | Taken for a loop | Other sentences | Taken for a loop |
+| --- | --- | --- | --- | --- |
+| pa | 1.44 / 1.86 | 0 of 100 | 1.66 / 2.33 | 0 of 791 |
+| ta | 1.62 / 1.86 | 0 of 100 | 2.43 / 1.94 | 1 of 788 |
+| bn | 1.40 / 2.17 | 0 of 100 | 1.94 / 2.60 | 1 of 821 |
+| ur | 1.64 / 1.80 | 0 of 100 | 1.88 / 2.40 | 1 of 817 |
+| fa | 1.45 / 1.69 | 0 of 100 | 1.73 / 1.95 | 0 of 739 |
+| uk | 1.57 / 1.86 | 0 of 100 | 1.30 / 1.92 | 0 of 2386 |
+| vi | 1.45 / 2.40 | 0 of 100 | 1.61 / 2.40 | 0 of 863 |
+| ro | 1.61 / 1.73 | 0 of 100 | 1.63 / 1.88 | 0 of 765 |
+
+The second condition is there for Punjabi and Bengali. Whisper's token limit
+allows only about a hundred of their characters, so a loop that begins halfway
+is too short for the compression to show it.
+
+The summary records all of this as `asr.retry`: the rule, both limits, the two
+thresholds, the temperatures and the seed. It is null in files from before, whose
+transcripts were judged per byte.
+
+### Retries give the same transcript every time
+
+Every clip starts from seed 1337. Two properties of the libraries needed work:
+
+- `mlx-whisper` compiles its sampling function, which freezes the random key. The
+  same draw was then used for every token and a seed had no effect. The backend
+  samples without that compilation.
+- CTranslate2, under `faster-whisper`, reads its seed only when a model is
+  loaded. The backend loads the model again before the next clip whenever a clip
+  needed a retry, so a run that carries on after an interruption gives the same
+  transcripts as one that wasn't interrupted.
 
 Each row also has the `seed` and `text_sha256` of the request that made the
 clip, so the results show that base and fine-tuned got the same seed and text.
@@ -57,7 +107,9 @@ was noted and in older result files.
 
 ### Set format
 
-Each language has a JSONL file at `data/eval/codeswitch/<code>.jsonl` with one
+There are sets for Punjabi, Tamil and Urdu, 40 sentences each. No native speaker
+has checked them yet, so every row still says `needs_review` and there are no
+results. A set is a JSONL file at `data/eval/codeswitch/<code>.jsonl` with one
 sentence per line:
 
 | Field | Meaning |
@@ -221,11 +273,11 @@ per-cell `input_source`, SNR math, MP3 and resampling round-trip lengths, the
 JSON schema and report table, and a small real-Perth CPU run on a 2 s 1000 Hz
 sine (watermarked score ≥ 0.5, clean score < 0.5).
 
-## Planted-bug audit of the Phase 2 evaluation pipeline
+## Planted-bug audit of the later evaluation additions
 
 Each bug below was planted temporarily in the working tree, the relevant test
 files were run to confirm a named test fails, and the mutation was reverted
-before committing. This repeats the Epic 01 planted-bug audit for the Phase 2
+before committing. This repeats the first planted-bug audit for the later
 evaluation additions (multi-seed evaluation, code-switching, watermark study
 and full-set leakage coverage).
 
@@ -270,9 +322,11 @@ to cover pass and fail cases without loading real speaker weights.
 
 With `ptl eval --seeds K`, the per-utterance seed for seed index `k` is the
 original single-seed value for `k = 0` and `sha256(f"{utt_id}:{k}")[:8] % 2**31`
-for `k > 0`; base and ft share text, voice and seed for each `k`. Phase-1 audio
-is cached per seed (seed 0 keeps the original `<utt_id>.wav` path, seed `k`
-uses `<utt_id>.seed<k>.wav`). The ASR fixture lookup key follows the same rule:
+for `k > 0`; base and ft share text, voice and seed for each `k`. Clips are
+kept per seed (`<utt_id>.wav` for seed 0, `<utt_id>.seed<k>.wav` for seed `k`),
+under `artifacts/eval_audio/`, in `repetition-<rule>/` for every stop rule but the
+default, and for fine-tuned clips in a folder named after the adapter's checksum.
+The ASR fixture lookup key follows the same rule:
 `{system}/{utt_id}` for `k = 0` and `{system}/{utt_id}.seed{k}` for `k > 0`, so
 recorded backends can supply a different transcript per seed.
 
@@ -292,6 +346,27 @@ When seed fields are present, the report cells show the mean ± standard
 deviation across seeds and the CER change column, per-language average, README
 block and quality gate all use that same per-seed mean (falling back to the
 pooled CER for single-seed summaries), so no derived number mixes both.
+
+`results/eval_seeds/<lang>.json` holds the seed check that was made on a cloud
+GPU. The report shows it in a table of its own, because the main table uses
+another recogniser, and refuses it when its languages were scored with different
+recognisers or stop rules.
+
+### Comparing the full test set with the 100 sentences
+
+The report says whether the error rate on the 100 sentences lies inside the
+interval of the full set. It only does so for two scorings of the same adapter
+with the same recogniser, stop rule and voice. The full sets are scored with
+`faster-whisper-cuda`, so the main result (`mlx`) usually doesn't qualify; the
+scaling study's 3 h point does. Without a match the table says what differs.
+
+### Carrying on after an interruption
+
+While a language is being scored, every clip's transcript and scores are added
+to `<out>.partial.jsonl`. A later run takes them over when the clip, the
+recogniser with its settings, the other scorers and the voice's anchor clip are
+unchanged; a clip whose scoring failed is scored again. The file is removed when
+the results are written, and the summary is written last and in one step.
 
 ### Scoring failures, stale references and report details
 

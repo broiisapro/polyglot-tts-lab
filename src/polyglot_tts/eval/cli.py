@@ -24,7 +24,7 @@ from polyglot_tts.config import (
     load_model_config,
 )
 from polyglot_tts.errors import PolyglotTTSError
-from polyglot_tts.eval.asr import AsrBackend, build_asr_backend
+from polyglot_tts.eval.asr import AsrBackend, asr_info, build_asr_backend
 from polyglot_tts.eval.codeswitch import (
     DEFAULT_CODESWITCH_DIR,
     load_codeswitch_set,
@@ -40,8 +40,11 @@ from polyglot_tts.eval.report import (
     check_readme,
     check_report,
     gate_report,
+    has_scaling_block,
     render_readme_block,
+    render_scaling_block,
     replace_readme_block,
+    replace_scaling_block,
     write_report,
 )
 from polyglot_tts.eval.runner import (
@@ -50,6 +53,7 @@ from polyglot_tts.eval.runner import (
     DEFAULT_VOICE,
     DEFAULT_VOICES_DIR,
     EvaluationContext,
+    ScoreCache,
     ScorerSet,
     UtteranceScore,
     adapter_audio_root,
@@ -70,8 +74,8 @@ from polyglot_tts.eval.watermark import (
 from polyglot_tts.fakes import FakeSynthesizer
 from polyglot_tts.model.adapters import resolve_adapter_source
 from polyglot_tts.model.repetition import normalize_repetition_stop
-from polyglot_tts.schemas import AdapterInfo, AsrInfo, BaseModelInfo, EvalSummary
-from polyglot_tts.types import Synthesizer, System
+from polyglot_tts.schemas import AdapterInfo, BaseModelInfo, EvalSummary
+from polyglot_tts.types import Audio, Synthesizer, System
 
 app = typer.Typer(help="Score systems on FLEURS and write result files.")
 
@@ -142,6 +146,22 @@ def build_scorer_set(asr_backend: AsrBackend, engine: str, eval_config: EvalConf
             eval_config.scorers.sim_ecapa, eval_config.scorers.sim_ecapa_revision
         ),
         utmos=UtmosScorer(),
+    )
+
+
+def score_settings(
+    context: EvaluationContext, eval_config: EvalConfig, anchor: Audio | None
+) -> str:
+    """Everything a clip's scores depend on besides the clip, as one string."""
+    return json.dumps(
+        {
+            "asr": context.asr.model_dump(mode="json"),
+            "scorers": eval_config.scorers.model_dump(mode="json"),
+            "anchor": (
+                hashlib.sha256(anchor.samples.tobytes()).hexdigest() if anchor is not None else None
+            ),
+        },
+        sort_keys=True,
     )
 
 
@@ -384,12 +404,7 @@ def evaluate_language(
     context = EvaluationContext(
         lang=lang,
         fleurs_config=language.fleurs_config,
-        asr=AsrInfo(
-            backend=backend.name,
-            model=backend.model,
-            revision=backend.revision,
-            language_forced=language.whisper_code,
-        ),
+        asr=asr_info(backend, language.whisper_code),
         adapter=adapter_info,
         base_model=BaseModelInfo(
             repo=model_settings.repo,
@@ -399,6 +414,11 @@ def evaluate_language(
         voice_id=voice,
         git_sha=git_sha(),
         repetition_stop=resolved_repetition,
+    )
+    out_subdir = "eval_full" if eval_set == "full" else "eval"
+    out_path = out if out is not None else results_dir / out_subdir / f"{lang}.json"
+    score_cache = ScoreCache(
+        out_path.with_suffix(".partial.jsonl"), score_settings(context, eval_config, anchor)
     )
     try:
         summary, rows = run_evaluation(
@@ -412,14 +432,14 @@ def evaluate_language(
             anchor=anchor,
             bootstrap=eval_config.bootstrap,
             seeds=seeds,
+            score_cache=score_cache,
         )
     except (KeyError, OSError, PolyglotTTSError, ValueError) as error:
         return _fail(str(error), RUNTIME_EXIT)
 
-    out_subdir = "eval_full" if eval_set == "full" else "eval"
-    out_path = out if out is not None else results_dir / out_subdir / f"{lang}.json"
     utts_path = out_path.with_suffix(".utts.jsonl")
     write_results(summary, rows, out_path, utts_path)
+    score_cache.discard()
 
     typer.echo(format_eval_line(summary, rows, scorers))
     typer.echo(f"wrote {out_path} and {utts_path}")
@@ -844,6 +864,15 @@ def watermark_study_command(
     )
 
 
+def _filled_scaling_page(results: Path) -> tuple[Path, str, str] | None:
+    """`docs/scaling.md` beside the results: its path, its text and the text it should have."""
+    path = results.parent / "docs" / "scaling.md"
+    text = path.read_text(encoding="utf-8") if path.is_file() else ""
+    if not has_scaling_block(text):
+        return None
+    return path, text, replace_scaling_block(text, render_scaling_block(results))
+
+
 def run_report(
     *,
     check: bool,
@@ -887,6 +916,16 @@ def run_report(
                         err=True,
                     )
                     stale = True
+            page = _filled_scaling_page(results)
+            if page is not None and page[1] == page[2]:
+                typer.echo("SCALING PAGE UP TO DATE")
+            elif page is not None:
+                typer.echo(
+                    f"SCALING PAGE STALE: {page[0]} differs from the committed results; "
+                    "run `ptl report --scaling`",
+                    err=True,
+                )
+                stale = True
             return 1 if stale else 0
         new_readme: str | None = None
         if readme is not None:
@@ -896,8 +935,12 @@ def run_report(
             new_readme = replace_readme_block(
                 readme.read_text(encoding="utf-8"), render_readme_block(results)
             )
+        page = _filled_scaling_page(results) if scaling else None
         path = write_report(results, scaling=scaling_opt)
         typer.echo(f"wrote {path}")
+        if page is not None:
+            page[0].write_text(page[2], encoding="utf-8")
+            typer.echo(f"updated {page[0]}")
         if readme is not None and new_readme is not None:
             readme.write_text(new_readme, encoding="utf-8")
             typer.echo(f"updated {readme}")
@@ -942,7 +985,10 @@ def report_command(
     scaling: bool = typer.Option(
         False,
         "--scaling",
-        help="Include the CER vs training hours scaling table and curve.",
+        help=(
+            "Include the CER vs training hours scaling table and curve, "
+            "and fill the results table in docs/scaling.md."
+        ),
     ),
 ) -> None:
     """Render results/REPORT.md for an explicit results directory."""

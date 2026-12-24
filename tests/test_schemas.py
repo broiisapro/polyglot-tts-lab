@@ -6,6 +6,8 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from polyglot_tts.schemas import (
+    AsrInfo,
+    AsrRetryInfo,
     BenchReport,
     EvalItem,
     EvalSummary,
@@ -184,3 +186,22 @@ def test_unknown_keys_are_rejected() -> None:
 def test_mos_score_must_be_between_one_and_five() -> None:
     with pytest.raises(ValidationError):
         MosRatings.model_validate({**MOS_RATINGS, "ratings": [{"item_id": "item_001", "score": 6}]})
+
+
+def test_summary_records_how_recognition_retries() -> None:
+    asr = {"backend": "mlx", "model": "m", "revision": "r", "language_forced": "pa"}
+    assert AsrInfo.model_validate(asr).retry is None, "older files have no such field"
+    retry = {
+        "rule": "text",
+        "max_char_compression": 2.4,
+        "max_phrase_repeats": 3.0,
+        "logprob_threshold": -1.0,
+        "no_speech_threshold": 0.6,
+        "temperatures": [0.0, 0.2],
+        "seed": 1337,
+    }
+    info = AsrInfo.model_validate({**asr, "retry": retry})
+    assert info.retry is not None and info.retry.temperatures == (0.0, 0.2)
+    assert AsrInfo.model_validate_json(info.model_dump_json()) == info
+    with pytest.raises(ValidationError):
+        AsrRetryInfo.model_validate({**retry, "unknown": 1})

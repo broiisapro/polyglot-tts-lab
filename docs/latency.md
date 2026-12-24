@@ -1,10 +1,151 @@
 # Latency engineering: design and constraints
 
-This document tracks the Phase 2 latency work: the Core ML / ONNX vocoder
-exports, micro-batching, and the streaming first-chunk audit. Numbers from
-real weights live in `results/bench/` and are cited here once measured.
+How fast the server speaks, where the time goes, and what was done about it.
+Measured numbers name the machine and its load; the raw results are in
+`results/bench/`.
 
-## Batched T3 decoding (FR-2.7)
+## Speech on an Apple GPU
+
+Measured on an Apple M5 with 32 GB, on one fine-tuned Punjabi sentence of 5.6
+seconds (139 speech tokens), streamed, warm, with real weights. Both versions ran
+back to back on 24 December 2026.
+
+| | Before | After | Target |
+|---|---:|---:|---:|
+| First sound | 7.6 s | 1.56 s | 0.8 s |
+| Whole sentence | 41.9 s | 7.9 s | 5.6 s |
+| Seconds of sound per second | 0.13 | 0.71 | 1.0 |
+| Memory after five sentences | 18 GB | 8.5 GB | |
+
+Other programs were using the Mac: the load average was 21 falling to 16
+before, and 13 falling to 11 after, so part of the gap is load. The earlier code
+measured on a quieter machine gave 3.4 s to first sound and 0.30 seconds of sound
+per second (`results/bench/apple-m5.json`). That file hasn't been measured again
+with the new code.
+
+### Where the time goes
+
+The same sentence with a timer around each stage, waiting for the GPU before and
+after. Total seconds:
+
+| Stage | Calls | Before | After |
+|---|---:|---:|---:|
+| Text and voice | 1 | 0.01 | 0.00 |
+| Prompt (prefill) | 1 | 0.40 | 0.12 |
+| Transformer steps | 139 | 16.3 | 4.26 |
+| Alignment check | 140 | 0.10 | in sampling |
+| Sampling | 140 | 0.96 | 0.14 |
+| Vocoder: tokens to mel spectrogram | 4 | 9.31 | 2.93 |
+| Vocoder: mel spectrogram to sound | 4 | 0.81 | 0.39 |
+| Watermark | 4 | 0.05 | 0.03 |
+
+Copies between GPU and CPU aren't a row of their own. Before, their cost was part
+of the alignment check and of sampling, which read values back several times per
+token. Now one step hands over the logits and three rows of attention together.
+In the first sound, the 25 tokens of the first chunk take about 0.8 s and its
+vocoder pass about 0.7 s.
+
+`python -m polyglot_tts.model.profile --text "…" --lang pa` prints this profile.
+
+### What was slow, and what changed
+
+PyTorch sends an Apple GPU one small operation at a time from Python. About two
+thirds of a transformer step was that sending, not the arithmetic.
+
+- **The transformer runs in MLX** (`model/mlx_backbone.py`), which submits a whole
+  step at once. Its matrix products are kept at full 32-bit precision
+  (`MLX_ENABLE_TF32=0`, set for the whole process); the M5's faster default moves
+  logits by about 1e-3.
+- **Sampling runs on the CPU** (`model/decode.py`), with random numbers fetched
+  from the GPU's generator 32 steps at a time, so a seed draws what it drew before.
+- **The vocoder's ten diffusion steps run in MLX** (`model/mlx_vocoder.py`),
+  submitted together.
+- **Memory stays level.** Before, the process grew from 5.6 GB to 14 GB in its
+  first sentence and to 18 GB by the fifth, which pushed a 32 GB Mac into swap.
+  Now it starts at 7.9 GB, because MLX holds its own copy of the transformer
+  (2.2 GB), and was at 8.5 GB after the same five. MLX may keep 512 MB of freed
+  buffers; without that limit it grew by about 1 GB per sentence.
+
+`decoder` in the model config chooses: `auto` (MLX on an Apple GPU if it's
+installed with the `mlx` extra, otherwise PyTorch), `mlx` or `torch`. `/healthz`
+reports the one in use. Batches (`--batching`) still decode in PyTorch.
+
+### Is it the same speech?
+
+- **Tokens:** 20 sentences in 8 languages, base and fine-tuned, fixed seeds: 39 of
+  40 clips have the same tokens as before. The other (Tamil, base) differs from
+  token 220 on. There the two best candidates were 7 millionths apart, about the
+  size of the rounding difference between MLX and PyTorch. With `decoder: torch`
+  that clip has its old tokens too.
+- **Sound:** for the same tokens, the MLX vocoder's output in 32 bits differs from
+  PyTorch's by 71 to 98 dB below the speech in 8 clips. That can't be heard, but
+  files aren't bit-identical. The next section is about 16 bits.
+
+### Half precision in the vocoder
+
+The vocoder's diffusion network now computes in 16 bits; the steps between its
+passes stay in 32. The table above was measured before that. On the first chunk of
+six sentences the vocoder's pass went from 0.68 to 0.42 s. In whole streams of two
+sentences, with the settings in random order and the better of two runs each, first
+sound went from 1.60 to 1.29 s (load average 11 to 19).
+
+For the same tokens and noise, the sound differs from 32 bits by 22 to 33 dB below
+the speech in ten clips, or 0.06 to 0.13 dB in a log-mel spectrum. Another seed
+changes that spectrum by 3.3 dB. If a value overflows 16 bits, that part is done
+again in PyTorch.
+
+A speech recogniser hears the same words. 20 fine-tuned clips each in Ukrainian and
+Tamil were made twice from the same tokens and noise. All 20 Ukrainian transcripts
+are identical (character error rate 10.82%). So are 18 of the 20 Tamil ones; the
+other two are slightly worse in 16 bits, which moves the rate from 14.59 to 14.74%.
+That rules out a clear loss, not a small one. Nobody has compared the two by ear yet.
+
+### What is left
+
+The target of 0.8 s counts the first sound of speech that then plays without a
+pause. The M5 is far from that: it makes about 0.7 seconds of sound per second, so
+for a sentence of 7 seconds a listener has to buffer about 4.7 s first. That goes
+away only when speech is made faster than it plays.
+
+First sound alone comes after 1.29 s, and a smaller first chunk is a trade-off: it
+starts sooner and then pauses. On real weights:
+
+| First chunk | First sound | Longest pause after it | First chunk against the whole clip |
+|---|---:|---:|---:|
+| 25 tokens (default) | 1.29 s | 1.9 s | 4.95 dB |
+| 12 tokens | 1.03 s | 2.7 s | 5.60 dB |
+| 10 tokens | 1.05 s | 2.4 s | 5.85 dB |
+| 10 tokens, then chunks of 25 | 0.88 s | 1.4 s | 5.85 dB |
+| 6 tokens | not timed | | 6.36 dB |
+
+The last column is the log-mel distance to the clip made in one piece; two such
+clips with different seeds are 4.2 to 4.9 dB apart. The join after the first chunk
+is about equally good from 8 to 25 tokens. The times of the last runs scatter by
+about 0.1 to 0.4 s.
+
+The default stays at 25 tokens. Playback runs dry after the first chunk whatever
+its size, and a shorter one moves the wait from before the first word to just after
+it. `first_chunk_tokens` sets it.
+
+Also tried, and not used:
+
+- **Fewer diffusion steps.** Six instead of ten save about 0.1 s. By this measure
+  that costs nothing at 25 tokens (5.2 against 5.4 dB) and a little at 10 (7.9
+  against 7.3); four steps are clearly worse (7.0 at 25 tokens). Six are worth a
+  listening test. (These come from another run than the table, so compare them
+  only with each other.)
+- **A 3-second voice sample** in place of 6: 0.2 s faster in 32 bits, 5.9 against
+  5.4 dB.
+- **Noise tied to the position in the clip**, so that neighbouring chunks would
+  match at the join: no difference. The two sides of a join still differ like
+  unrelated signals, most likely because the wave generator starts at a new phase
+  in each pass.
+
+Most of the remaining time is the transformer, about 30 ms per token. Running it in
+16 bits would change which tokens are drawn, so it needs an evaluation, not only a
+timing.
+
+## Batched T3 decoding
 
 `polyglot_tts.model.batch.BatchedDecoder` advances up to `MAX_BATCH_SIZE = 4`
 independent requests with one T3 forward per decoding step.
@@ -71,11 +212,12 @@ last request, or an exception during a forward.
 - Cache columns no active row uses are trimmed after drop/merge/admission, so
   the cache stays bounded by the active prefills plus `MAX_NEW_TOKENS`; a
   batch with no active rows closes and leaves no extra cache rows behind.
+- Batches decode in PyTorch, also where single requests use MLX.
 - Unit tests run on the tiny CPU model; real-weight MPS TTFA/RTF measurements
   belong to the GPU benchmark tasks and are recorded in `results/bench/`.
 - The ONNX export notes and streaming first-chunk profile are recorded below.
 
-## Micro-batching worker (FR-2.7)
+## Micro-batching worker
 
 `Engine(synthesizer, batching=N)` with `ptl serve --batching N` (1 to 4)
 groups queued streaming requests. The worker thread uses a thread-safe bounded
@@ -123,7 +265,7 @@ batching only combines requests already queued when the anchor is picked.
   `MAX_NEW_TOKENS` decode steps old, so a same-language stream cannot starve
   other languages.
 
-## Vocoder export (FR-2.6)
+## Vocoder export
 
 ### Export boundary and artifacts
 
@@ -165,7 +307,7 @@ the spectral check.
 `ptl model export --check` compares PyTorch and each exported model on
 identical deterministic inputs. The printed `spectral_distance_db` is
 `20 log10(|| |STFT(ref)| - |STFT(approx)| || / || |STFT(ref)| ||)`, and the pass
-threshold is `<= -40 dB` (FR-2.6). The CLI prints one line per model and
+threshold is `<= -40 dB`. The CLI prints one line per model and
 `CHECK OK` or `CHECK FAIL`, exiting 1 on failure. Export tests skip when
 `coremltools` is not installed.
 
@@ -231,7 +373,7 @@ runs on the Core ML provider); both fp32 (~-132 dB) and fp16 (~-64.5 dB) pass
 the -40 dB threshold on CPU fallback. The ONNX runtime path therefore treats
 Core ML EP as best-effort acceleration and CPU as the correctness fallback.
 
-## T3 decoder export feasibility (FR-2.6)
+## T3 decoder export feasibility
 
 Time-boxed investigation on the tiny randomly initialised T3 model (2-layer
 Llama backbone, hidden size 64, 8194 speech tokens) using `coremltools` 9.0
@@ -300,13 +442,9 @@ Without stateful cache support and a custom exportable sampler, per-token call
 and transfer overhead is likely to consume much of the gain, especially at the
 short chunk sizes used in streaming.
 
-**Recommendation:** do not implement T3 decoder export in this phase. Keep T3
-decoding on the MPS PyTorch path and the vocoder on the exported Core ML/ONNX
-path. Revisit only if a real-weight profile shows T3 decode dominates after
-vocoder export, and then prototype a Core ML stateful (`mlstate`) decoder with
-explicit cache state plus an exportable top-p/min-p sampler and a host-side
-alignment analyzer; gate it on a tiny-model spectral/token check and a
-real-weight TTFA/RTF comparison.
+**Outcome:** the decoder isn't exported to Core ML. On Apple GPUs it runs in MLX
+instead (see "Speech on an Apple GPU" above), which keeps the loop in Python but
+sends each step to the GPU as one piece, and needs no exportable sampler.
 
 ## Streaming first-chunk latency audit
 
@@ -425,6 +563,6 @@ validation generation for base and ft. `ptl eval --repetition-stop ...`
 overrides the model config for an evaluation run, keys non-default eval audio
 caches by rule, and records the resolved value in `results/eval/<lang>.json`
 (and code-switch results); `/healthz` and `results/bench/<chip>.json` record
-it for serving and benchmarks. The default remains `2` until lane G's
-evaluation-only comparison on uk and ta decides whether a stricter rule cuts
+it for serving and benchmarks. The default remains `2` until the
+comparison on Ukrainian and Tamil decides whether a stricter rule cuts
 truncation without increasing runaways.

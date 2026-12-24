@@ -8,10 +8,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tests.scale.notebook_harness import LANGUAGES, Colab, make_colab
+from tests.data.test_nested import write_uk_set
+from tests.scale.notebook_harness import LANGUAGES, REPO_ROOT, Colab, make_colab
 from tests.scale.scoring_fakes import fake_evaluation, write_adapter, write_old_point
+from typer.testing import CliRunner
 
+from polyglot_tts.cli import app as root_app
 from polyglot_tts.eval import cli as eval_cli
+from polyglot_tts.scale import cli as scale_cli
 
 
 @pytest.fixture
@@ -104,6 +108,37 @@ def test_scaling_mode_survives_four_sessions_and_prepares_data_once(colab: Colab
     assert not (colab.drive / "data/eval/codeswitch").exists()
 
 
+def test_ukrainian_scaling_uses_the_exported_bundle(
+    colab: Colab,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mac = tmp_path / "mac"
+    write_uk_set(mac)
+    (mac / "configs").symlink_to(REPO_ROOT / "configs")
+    with monkeypatch.context() as patch:
+        patch.chdir(mac)
+        for command in (
+            ["data", "nest", "--lang", "uk", "--train-hours", "1"],
+            ["scale", "export-data", "--lang", "uk", "--out", str(colab.drive / "uk-data.zip")],
+        ):
+            result = CliRunner().invoke(root_app, command)
+            assert result.exit_code == 0, result.output
+    colab.run(MODE="scaling", REPETITION_STOP=3, LANGUAGES=["uk"])
+    assert colab.trained == ["uk-1h"]
+    for name in ("train.jsonl", "h1/train.jsonl", "h1/val.jsonl"):
+        path = Path("data/processed/uk") / name
+        assert (colab.drive / path).read_bytes() == (mac / path).read_bytes()
+    for line in (colab.drive / "data/processed/uk/h1/train.jsonl").read_text().splitlines():
+        assert (colab.drive / json.loads(line)["audio_path"]).is_file()
+    assert "needs the Common Voice archive" in capsys.readouterr().out
+
+    colab.new_machine()
+    colab.run(MODE="scaling", REPETITION_STOP=3, LANGUAGES=["uk"])
+    assert "unpacked 0 files" in capsys.readouterr().out
+
+
 def test_running_the_cells_twice_on_one_machine_works(colab: Colab) -> None:
     for _ in range(2):
         colab.run(MODE="scaling", REPETITION_STOP=3, LANGUAGES=["pa"])
@@ -138,3 +173,65 @@ def test_a_scoring_mode_needs_a_rule_before_anything_starts(colab: Colab) -> Non
     with pytest.raises(ValueError, match="REPETITION_STOP"):
         colab.run(MODE="rescore")
     assert colab.commands == [] and not list(colab.content.iterdir())
+
+
+FOLDERS = {"full": "eval_full", "seeds": "eval_seeds"}
+
+
+@pytest.mark.parametrize("mode", ["full", "seeds"])
+def test_a_study_scores_all_main_adapters_after_an_estimate(
+    colab: Colab, capsys: pytest.CaptureFixture[str], mode: str
+) -> None:
+    colab.run(MODE=mode, REPETITION_STOP=3, SESSION_ID="f1")
+    assert [call["lang"] for call in colab.evaluations] == LANGUAGES
+    assert {call["seeds"] for call in colab.evaluations} == {3 if mode == "seeds" else 1}
+    assert {call["asr"] for call in colab.evaluations} == {"faster-whisper-cuda"}
+    folder = "fleurs_full" if mode == "full" else "fleurs100"
+    assert {Path(call["items"]).parent.name for call in colab.evaluations} == {folder}
+    assert colab.trained == []
+    output = capsys.readouterr().out
+    assert output.index(f"EXPECTED {mode}: about") < output.index(f"STUDY {mode} pa: scored")
+    names = _zip_names(colab.drive / "downloads/polyglot-tts-lab-results-f1.zip")
+    assert {f"results/{FOLDERS[mode]}/{lang}.json" for lang in LANGUAGES} <= names
+    assert ("data/eval/fleurs_full/pa.jsonl" in names) == (mode == "full")
+
+    # A new session has nothing left to do.
+    colab.evaluations.clear()
+    downloads = list(colab.downloads)
+    colab.new_machine()
+    colab.run(MODE=mode, REPETITION_STOP=3, SESSION_ID="f1")
+    assert colab.evaluations == [] and colab.downloads == downloads
+    assert f"EXPECTED {mode}: about 0.0 h" in capsys.readouterr().out
+
+
+def test_a_study_goes_on_when_one_language_fails_and_says_so(
+    colab: Colab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broken = fake_evaluation(colab.evaluations, fail=lambda call: call["lang"] == "bn")
+    monkeypatch.setattr(eval_cli, "evaluate_language", broken)
+    with pytest.raises(RuntimeError, match="not finished: bn"):
+        colab.run(MODE="full", REPETITION_STOP=3, SESSION_ID="f1")
+    names = _zip_names(colab.drive / "downloads/polyglot-tts-lab-results-f1.zip")
+    assert "results/eval_full/ro.json" in names and "results/eval_full/bn.json" not in names
+
+    monkeypatch.setattr(eval_cli, "evaluate_language", fake_evaluation(colab.evaluations))
+    colab.evaluations.clear()
+    colab.new_machine()
+    colab.run(MODE="full", REPETITION_STOP=3, SESSION_ID="f1")
+    assert [call["lang"] for call in colab.evaluations] == ["bn"]
+
+
+def test_scaling_goes_on_with_the_next_point_when_one_fails(
+    colab: Colab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    train = scale_cli.run_local_scale
+
+    def fail_once(lang: str, hours: float, **kwargs: Any) -> Any:
+        if (lang, hours) == ("pa", 1.0):
+            raise ValueError("speech id outside the vocoder's range")
+        return train(lang, hours, **kwargs)
+
+    monkeypatch.setattr(scale_cli, "run_local_scale", fail_once)
+    with pytest.raises(RuntimeError, match="not finished: pa 1h"):
+        colab.run(MODE="scaling", REPETITION_STOP=3, LANGUAGES=["pa", "ta"])
+    assert len(colab.trained) == 3 and "pa-1h" not in colab.trained

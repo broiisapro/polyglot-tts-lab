@@ -87,3 +87,13 @@ def test_tests_guarded_on_the_apple_gpu_also_run_on_apple_silicon() -> None:
         assert guard.search(line), line
     script = "\n".join(step.get("run", "") for step in workflow["jobs"]["test-mac"]["steps"])
     assert 'git grep -lE "$APPLE_GUARD"' in script
+
+
+def test_readme_stops_every_server_it_starts() -> None:
+    """A server left running keeps port 8000 taken for whatever is run next."""
+    readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
+    blocks = re.findall(r"^```bash\n(.*?)^```", readme, re.MULTILINE | re.DOTALL)
+    starting = [block for block in blocks if re.search(r"ptl serve[^\n#]* &", block)]
+    assert starting
+    for block in starting:
+        assert "\nkill %1" in block, block

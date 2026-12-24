@@ -24,7 +24,7 @@ import hashlib
 import json
 import os
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -293,6 +293,61 @@ def synthesize_systems(
     return written
 
 
+@dataclass(frozen=True)
+class _ClipScores:
+    """What the models said about one clip; everything else is worked out from it."""
+
+    hypothesis: str
+    sim_wavlm: float | None
+    sim_ecapa: float | None
+    utmos: float | None
+
+
+class ScoreCache:
+    """Scores of single clips, written down as they come.
+
+    A run that is cut off while scoring carries on with the clips that are
+    missing. `settings` names everything besides the clip that the scores
+    depend on; scores noted under other settings are ignored, and so are those
+    of a clip that has changed since.
+    """
+
+    def __init__(self, path: Path, settings: str) -> None:
+        self.path = path
+        self._settings = settings
+        self._scores: dict[str, _ClipScores] = {}
+        text = path.read_text(encoding="utf-8") if path.is_file() else ""
+        self._cut_off = bool(text) and not text.endswith("\n")
+        for line in text.split("\n"):
+            try:
+                note = json.loads(line)
+                key = str(note.pop("key"))
+                self._scores[key] = _ClipScores(**note)
+            except (AttributeError, KeyError, TypeError, ValueError):
+                continue  # a line that was cut off
+
+    def key(self, system: str, utt_id: str, seed_index: int, clip: Path) -> str:
+        digest = hashlib.sha256(clip.read_bytes())
+        digest.update(json.dumps([self._settings, system, utt_id, seed_index]).encode("utf-8"))
+        return digest.hexdigest()
+
+    def get(self, key: str) -> _ClipScores | None:
+        return self._scores.get(key)
+
+    def put(self, key: str, scores: _ClipScores) -> None:
+        self._scores[key] = scores
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self.path.open("a", encoding="utf-8") as handle:
+            if self._cut_off:
+                handle.write("\n")
+                self._cut_off = False
+            handle.write(json.dumps({"key": key, **asdict(scores)}, ensure_ascii=False) + "\n")
+
+    def discard(self) -> None:
+        """Remove the file once the results are written."""
+        self.path.unlink(missing_ok=True)
+
+
 def resolve_anchor(
     *,
     voice_id: str,
@@ -323,10 +378,10 @@ def resolve_anchor(
     return load_audio(ensure_anchor(voice_id))
 
 
-def _system_audio(item: EvalItem, system: System, audio_root: Path, seed_index: int = 0) -> Audio:
+def _system_clip(item: EvalItem, system: System, audio_root: Path, seed_index: int = 0) -> Path:
     if system == "gt":
-        return load_audio(item.gt_audio_path)
-    return load_audio(audio_path(audio_root, item.lang, system, item.utt_id, seed_index))
+        return Path(item.gt_audio_path)
+    return audio_path(audio_root, item.lang, system, item.utt_id, seed_index)
 
 
 def _mean(values: Sequence[float]) -> float | None:
@@ -356,6 +411,37 @@ class _PassResult:
     utmos: list[float]
 
 
+def _score_clip(
+    audio: Audio,
+    system: System,
+    asr_key: str,
+    scorers: ScorerSet,
+    whisper_code: str,
+    anchor_16k: Audio | None,
+    errors: list[str],
+) -> _ClipScores:
+    """Run every scorer on one clip; an empty clip gets no scores and no error."""
+    if len(audio.samples) == 0:
+        return _ClipScores("", None, None, None)
+    try:
+        hypothesis = scorers.asr.transcribe(audio, whisper_code, key=asr_key)
+    except Exception as error:  # noqa: BLE001 - one bad clip must not abort a language
+        errors.append(f"asr: {type(error).__name__}: {error}")
+        hypothesis = ""
+    if system == "gt":
+        return _ClipScores(hypothesis, None, None, None)
+    sim_wavlm = sim_ecapa = utmos = None
+    if scorers.sim_wavlm is not None and anchor_16k is not None:
+        wavlm = partial(scorers.sim_wavlm.similarity, audio, anchor_16k)
+        sim_wavlm = _attempt_score("sim_wavlm", wavlm, errors)
+    if scorers.sim_ecapa is not None and anchor_16k is not None:
+        ecapa = partial(scorers.sim_ecapa.similarity, audio, anchor_16k)
+        sim_ecapa = _attempt_score("sim_ecapa", ecapa, errors)
+    if scorers.utmos is not None:
+        utmos = _attempt_score("utmos", partial(scorers.utmos.score, audio), errors)
+    return _ClipScores(hypothesis, sim_wavlm, sim_ecapa, utmos)
+
+
 def _score_pass(
     items: Sequence[EvalItem],
     system: System,
@@ -368,6 +454,7 @@ def _score_pass(
     anchor_16k: Audio | None,
     failed_utts: set[str],
     ft_audio_root: Path | None = None,
+    score_cache: ScoreCache | None = None,
 ) -> _PassResult:
     """Score one system's audio for one seed index over every item."""
     references: list[str] = []
@@ -384,49 +471,35 @@ def _score_pass(
             raise ValueError(
                 f"{item.utt_id}: stored text_norm differs from normalize_for_eval(text, {lang!r})"
             )
-        audio = to_16k(_system_audio(item, system, pass_root, seed_index))
+        clip = _system_clip(item, system, pass_root, seed_index)
+        audio = to_16k(load_audio(clip))
         duration_s = audio.duration_s
-        empty = len(audio.samples) == 0
         errors: list[str] = []
-        if empty:
-            hypothesis = ""
-        else:
+        cache_key = (
+            score_cache.key(system, item.utt_id, seed_index, clip)
+            if score_cache is not None
+            else ""
+        )
+        scores = score_cache.get(cache_key) if score_cache is not None else None
+        if scores is None:
             asr_key = (
                 f"{system}/{item.utt_id}"
                 if seed_index == 0
                 else f"{system}/{item.utt_id}.seed{seed_index}"
             )
-            try:
-                hypothesis = scorers.asr.transcribe(audio, whisper_code, key=asr_key)
-            except Exception as error:  # noqa: BLE001 - one bad clip must not abort a language
-                errors.append(f"asr: {type(error).__name__}: {error}")
-                hypothesis = ""
-        normalised = normalize_for_eval(hypothesis, lang)
+            scores = _score_clip(audio, system, asr_key, scorers, whisper_code, anchor_16k, errors)
+            if score_cache is not None and not errors:
+                score_cache.put(cache_key, scores)
+        normalised = normalize_for_eval(scores.hypothesis, lang)
         references.append(reference)
         hypotheses.append(normalised)
-        row_sim_wavlm: float | None = None
-        row_sim_ecapa: float | None = None
-        row_utmos: float | None = None
-        if system != "gt" and not empty:
-            if scorers.sim_wavlm is not None and anchor_16k is not None:
-                wavlm = scorers.sim_wavlm
-                row_sim_wavlm = _attempt_score(
-                    "sim_wavlm", partial(wavlm.similarity, audio, anchor_16k), errors
-                )
-                if row_sim_wavlm is not None:
-                    sim_wavlm.append(row_sim_wavlm)
-            if scorers.sim_ecapa is not None and anchor_16k is not None:
-                ecapa = scorers.sim_ecapa
-                row_sim_ecapa = _attempt_score(
-                    "sim_ecapa", partial(ecapa.similarity, audio, anchor_16k), errors
-                )
-                if row_sim_ecapa is not None:
-                    sim_ecapa.append(row_sim_ecapa)
-            if scorers.utmos is not None:
-                naturalness = scorers.utmos
-                row_utmos = _attempt_score("utmos", partial(naturalness.score, audio), errors)
-                if row_utmos is not None:
-                    utmos.append(row_utmos)
+        for value, values in (
+            (scores.sim_wavlm, sim_wavlm),
+            (scores.sim_ecapa, sim_ecapa),
+            (scores.utmos, utmos),
+        ):
+            if value is not None:
+                values.append(value)
         request = requests.get(
             audio_path(pass_root, lang, system, item.utt_id, seed_index).name, {}
         )
@@ -440,14 +513,14 @@ def _score_pass(
                 system=system,
                 cer=utterance_cer(reference, normalised),
                 wer=utterance_wer(reference, normalised),
-                sim_wavlm=row_sim_wavlm,
-                sim_ecapa=row_sim_ecapa,
-                utmos=row_utmos,
+                sim_wavlm=scores.sim_wavlm,
+                sim_ecapa=scores.sim_ecapa,
+                utmos=scores.utmos,
                 duration_s=duration_s,
                 short_output=duration_s < MIN_SCORER_S,
                 scorer_error=row_scorer_error,
                 seed_index=seed_index,
-                hypothesis_raw=hypothesis,
+                hypothesis_raw=scores.hypothesis,
                 hypothesis_norm=normalised,
                 seed=request.get("seed"),
                 text_sha256=request.get("text_sha256"),
@@ -483,6 +556,7 @@ def score_systems(
     anchor: Audio | None = None,
     bootstrap: BootstrapSettings | None = None,
     seeds: int = 1,
+    score_cache: ScoreCache | None = None,
 ) -> tuple[dict[str, SystemMetrics], list[UtteranceScore]]:
     """Phase 2: score every requested system and return metrics plus rows.
 
@@ -515,6 +589,7 @@ def score_systems(
                 anchor_16k=anchor_16k,
                 failed_utts=failed_utts,
                 ft_audio_root=ft_audio_root,
+                score_cache=score_cache,
             )
             for k in range(passes)
         ]
@@ -593,6 +668,7 @@ def run_evaluation(
     anchor: Audio | None = None,
     bootstrap: BootstrapSettings | None = None,
     seeds: int = 1,
+    score_cache: ScoreCache | None = None,
 ) -> tuple[EvalSummary, list[UtteranceScore]]:
     """Run phase 1, release the synthesizer, then run phase 2."""
     if seeds < 1:
@@ -622,6 +698,7 @@ def run_evaluation(
         anchor=anchor,
         bootstrap=bootstrap,
         seeds=seeds,
+        score_cache=score_cache,
     )
     summary = EvalSummary(
         lang=context.lang,
@@ -648,10 +725,13 @@ def write_results(
     utts_out: Path,
 ) -> None:
     """Write the summary JSON and the per-utterance JSONL."""
-    out.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(summary.model_dump(mode="json"), ensure_ascii=False, indent=2)
-    out.write_text(payload + "\n", encoding="utf-8")
     utts_out.parent.mkdir(parents=True, exist_ok=True)
     with utts_out.open("w", encoding="utf-8") as handle:
         for row in rows:
             handle.write(json.dumps(row.to_json(), ensure_ascii=False) + "\n")
+    # Last, and in one step: a summary that is there means the language is done.
+    out.parent.mkdir(parents=True, exist_ok=True)
+    partial_out = out.with_name(f".{out.name}.partial")
+    partial_out.write_text(payload + "\n", encoding="utf-8")
+    os.replace(partial_out, out)

@@ -1,16 +1,15 @@
-"""Tests that the CLI tree is complete and every stub exits 2.
+"""Tests that the CLI tree is complete and no command is left as a stub.
 
-The registered commands are read from the Typer app itself, so implementing a
-command never requires editing this file. Every registered command must render
-its help without error; a command whose callback still delegates to
-``cli_common.not_implemented`` is invoked through Typer (with placeholders for
-its required options) and must exit 2 printing ``not implemented``.
+The registered commands are read from the Typer app itself, so adding a command
+never requires editing this file. Every registered command must render its help
+without error, and none may still delegate to ``cli_common.not_implemented``.
 """
 
 from __future__ import annotations
 
-import inspect
 import re
+import subprocess
+import sys
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -88,43 +87,6 @@ def _is_stub(callback: Callable[..., Any]) -> bool:
     return any(globalns.get(name) is not_implemented for name in code.co_names)
 
 
-def _is_required(default: Any) -> bool:
-    if default is inspect.Parameter.empty:
-        return True
-    return default is Ellipsis or getattr(default, "default", None) is Ellipsis
-
-
-def _placeholder(annotation: Any) -> str:
-    if annotation is int:
-        return "1"
-    if annotation is float:
-        return "1.0"
-    return "placeholder"
-
-
-def _stub_args(callback: Callable[..., Any]) -> list[str]:
-    """Placeholder values for the required parameters of a stub callback."""
-    args: list[str] = []
-    for name, parameter in inspect.signature(callback).parameters.items():
-        if not _is_required(parameter.default):
-            continue
-        if parameter.default is inspect.Parameter.empty:
-            args.append(_placeholder(parameter.annotation))
-            continue
-        declarations = getattr(parameter.default, "param_decls", None) or [
-            f"--{name.replace('_', '-')}"
-        ]
-        option = next((decl for decl in declarations if decl.startswith("--")), declarations[0])
-        if parameter.annotation is bool:
-            args.append(option)
-        else:
-            args.extend([option, _placeholder(parameter.annotation)])
-    return args
-
-
-STUBS = [command for command in REGISTERED if _is_stub(command.callback)]
-
-
 def test_root_help_lists_every_group_and_command() -> None:
     result = runner.invoke(app, ["--help"])
     assert result.exit_code == 0
@@ -150,11 +112,8 @@ def test_every_registered_command_help_runs(command: RegisteredCommand) -> None:
     assert result.exit_code == 0, result.output
 
 
-@pytest.mark.parametrize("command", STUBS, ids=[command.id for command in STUBS])
-def test_every_stub_exits_two_with_not_implemented(command: RegisteredCommand) -> None:
-    result = runner.invoke(app, [*command.path, *_stub_args(command.callback)])
-    assert result.exit_code == 2, result.output
-    assert "not implemented" in result.output
+def test_no_registered_command_is_still_a_stub() -> None:
+    assert [command.id for command in REGISTERED if _is_stub(command.callback)] == []
 
 
 def test_stub_detection_recognises_a_delegating_callback() -> None:
@@ -374,3 +333,14 @@ def test_dialogue_passes_options_through(monkeypatch: pytest.MonkeyPatch) -> Non
     assert help_result.exit_code == 0
     for option in ("--script", "--out", "--engine", "--gap-ms"):
         assert option in _plain(help_result.output)
+
+
+def test_the_command_line_starts_without_the_pkg_resources_warning() -> None:
+    """A library the speech engine imports warns on every start, which reads like a fault."""
+    result = subprocess.run(
+        [sys.executable, "-c", "from polyglot_tts.cli import app; app()", "--help"],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert "pkg_resources" not in result.stderr

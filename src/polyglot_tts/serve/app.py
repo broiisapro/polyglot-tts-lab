@@ -13,7 +13,7 @@ import contextlib
 import io
 import json
 import time
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Collection
 from contextlib import asynccontextmanager
 from typing import Any, Literal
 from urllib.parse import urlsplit
@@ -341,6 +341,21 @@ async def _handle_control(
     return None
 
 
+async def _stop(tasks: Collection[asyncio.Future[Any]]) -> None:
+    """Cancel these tasks and wait until they have ended.
+
+    Not with `asyncio.gather`: when the caller is cancelled in there, it raises a
+    new CancelledError that anyio can't recognise as its own.
+    """
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.wait(tasks)
+    for task in tasks:
+        if not task.cancelled():
+            task.exception()  # Looked at, so asyncio doesn't report it as lost.
+
+
 async def _serve_request(
     websocket: WebSocket,
     engine: Engine,
@@ -391,10 +406,7 @@ async def _serve_request(
             done, pending = await asyncio.wait(
                 {chunk_task, inbox_task}, return_when=asyncio.FIRST_COMPLETED
             )
-            for task in pending:
-                task.cancel()
-            if pending:
-                await asyncio.gather(*pending, return_exceptions=True)
+            await _stop(pending)
 
             if inbox_task in done:
                 control = await _handle_control(websocket, message.request_id, inbox_task.result())
@@ -470,9 +482,7 @@ async def _synthesize_while_connected(
         return result.result() if result.done() else None
     finally:
         job.cancel()
-        for task in (result, left):
-            task.cancel()
-        await asyncio.gather(result, left, return_exceptions=True)
+        await _stop({result, left})
 
 
 def create_app(
@@ -541,6 +551,7 @@ def create_app(
             "languages": engine.languages(),
             "voices": engine.voices(),
             "engine": engine_name,
+            "decoder": engine.decoder,
             "vocoder": vocoder,
             "batching": batching,
             "repetition_stop": engine.repetition_stop,

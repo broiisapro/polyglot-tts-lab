@@ -1,21 +1,71 @@
-# Scaling curve (Phase 3)
+# Scaling study
 
-Phase 3 trains each language at per-language scaling budgets and compares CER
-against the 3 h main run. The FR-3.1 curve has three distinct points per
-language: **1 h**, **3 h** (the main run from `results/eval/<lang>.json`) and
-the **maximum available training hours**, capped at **20 h** (Ukrainian uses
-Common Voice; the other seven languages use the FLEURS train split). A point
-may be trained locally on the M5 (`ptl scale run --local`) or on a cloud GPU
-(`ptl cloud run`, which still requires spend approval). This document describes
-the scaling result files, the local and cloud runners, and how they reach
-`results/REPORT.md`.
+How much does more training speech help? Each language is trained on **1 h**,
+**3 h** (the main run) and **all the speech there is**, and the character error
+rate (CER) of the three adapters is compared. Seven languages use the FLEURS
+train split, which holds 4.3 to 7.2 h of usable speech per language. Ukrainian
+uses Common Voice and has no largest set
+([why](#ukrainian-without-the-common-voice-archive)).
+
+## Results
+
+CER on the 100 test sentences, with the 95% interval in brackets; lower is
+better. "Base" is the model before fine-tuning. A cell says "pending" until its
+adapter has been scored with the stop rule and recogniser that all points share.
+
+<!-- scaling:start -->
+| Language | Base | 1 h | 3 h | Largest set |
+|---|---|---|---|---|
+| pa | pending | pending | pending | pending |
+| ta | pending | pending | pending | pending |
+| bn | pending | pending | pending | pending |
+| ur | pending | pending | pending | pending |
+| fa | pending | pending | pending | pending |
+| uk | pending | pending | pending | pending |
+| vi | pending | pending | pending | pending |
+| ro | pending | pending | pending | pending |
+<!-- scaling:end -->
+
+`ptl report --scaling` fills this table from `results/scaling/`. The steps and
+the source file of every point are in
+[results/REPORT.md](../results/REPORT.md) once there are points.
+
+### How to read it
+
+- **The interval covers the choice of sentences, nothing else.** Each point is
+  one adapter, trained with one seed, and speaks each sentence once. A small step
+  between two points can be chance.
+- **The 3 h adapters were trained differently.** They are the published ones,
+  trained on a Mac with 32-bit floats. The other points were trained on a Colab
+  GPU with 16-bit floats (bf16). In a short test on Punjabi, 16 bits gave a 2.28%
+  higher validation loss ([training](training.md#why-32-bit-floats)). A gain from
+  3 h to the largest set may therefore look smaller than it is, and a gain from
+  1 h to 3 h larger.
+- **More hours also mean more steps.** The step limit grows with the hours: 1000
+  for 1 h, 3000 for 3 h (2500 in the published runs), up to 7250 for the largest
+  set. The adapter with the lowest validation loss is kept; in the 3 h runs that
+  was between step 750 and step 1500.
+- **The largest set is a little smaller than its label.** The hours in the label
+  include the validation clips, which aren't trained on: 0.09 to 0.15 h per
+  language.
+- **FLEURS is also the source of the test sentences**, for every language but
+  Ukrainian. No test sentence is trained on, but the kind of speech is the same.
+
+| | pa | ta | bn | ur | fa | uk | vi | ro |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Largest set, label (h) | 4.29 | 5.01 | 6.53 | 4.76 | 6.34 | none | 7.21 | 7.08 |
+| Of which trained on (h) | 4.20 | 4.93 | 6.39 | 4.66 | 6.21 | none | 7.06 | 6.95 |
+
+The rest of this page describes the result files, the runners and the notebook.
+A point can be trained on the local machine or on Colab
+(`ptl scale run --local`), or on a rented cloud GPU (`ptl cloud run`, which needs
+an approved budget). The study doesn't use `ptl cloud run`.
 
 ## Scaling result files
 
 Each extra budget writes `results/scaling/<lang>-<hours>h.json`, for example
-`results/scaling/pa-1h.json` and `results/scaling/pa-6.12h.json` for a FLEURS
-language whose available hours cap below 20 h (or `<lang>-20h.json` when the
-cap is reached). The file is
+`results/scaling/pa-1h.json` and `results/scaling/pa-4.28932h.json` for all the
+speech there is. The file is
 validated by `ScalingPoint` (`polyglot_tts.eval.scaling`):
 
 | Field | Type | Meaning |
@@ -23,10 +73,10 @@ validated by `ScalingPoint` (`polyglot_tts.eval.scaling`):
 | `schema_version` | int | currently `1` |
 | `language` | str | target language code (`pa`, `ta`, `bn`, `ur`, `fa`, `uk`, `vi`, `ro`) |
 | `train_hours` | float > 0 | training data budget in hours; must match the filename |
-| `steps` | int ≥ 0 | training steps at this budget |
-| `provider` | str | compute provider (e.g. `modal`) |
-| `gpu` | str | GPU model (e.g. `A100 40GB`) |
-| `cost_usd` | float ≥ 0 | money spent on this run in USD |
+| `steps` | int ≥ 0 | the step training ended at; for the 3 h point, the step that was kept |
+| `provider` | str | `local` for `ptl scale run --local`, on Colab too; `modal` for `ptl cloud run` |
+| `gpu` | str | the device (`cuda`, `mps`) or, for `ptl cloud run`, the GPU model |
+| `cost_usd` | float ≥ 0 | cost of a `ptl cloud run`; `0` for all others, so Colab units are not counted |
 | `eval_summary` | `EvalSummary` | full evaluation summary of this budget's fine-tuned model (same schema as `results/eval/<lang>.json`) |
 
 File-name validation is strict: the stem must be `<language>-<hours>h`, the
@@ -36,11 +86,10 @@ carries the hours to six significant digits), the embedded
 Unknown extra fields are rejected. Duplicate points for the same language and
 hours are rejected.
 
-The 3 h point is **not** stored under `results/scaling/`: it is the main
-evaluation result in `results/eval/<lang>.json` (FR-1.15/FR-1.16). The report
-links to that file instead of duplicating it. If a scaling file happens to use
-the same hours as the main evaluation result, the main result wins and the
-duplicate point is skipped.
+The 3 h point is the main adapter, scored again on Colab with the recogniser of
+the other points: `results/scaling/<lang>-3h.json`. Without that file the report
+takes `results/eval/<lang>.json`, and refuses the curve if its recogniser or stop
+rule differs from the other points'.
 
 ## Report
 
@@ -49,23 +98,17 @@ automatically whenever `results/scaling/*.json` files exist) adds a
 `## CER vs training hours` section to `results/REPORT.md`:
 
 - a table with one row per language and training budget: language, hours,
-  fine-tuned CER, steps, provider, GPU, cost in USD, and a relative link to the
-  source JSON (`eval/<lang>.json` for the main 3 h point, `scaling/<file>` for
-  extra budgets);
+  fine-tuned CER, the training step whose adapter was kept, provider, GPU, cost
+  in USD, and a relative link to the source JSON;
 - a `### Curve` list per language, for example
-  `- pa: 1 h 0.450 → 3 h 0.160 (main run) → 6.12 h 0.120`. With
-  `results/eval/<lang>.json` present as the 3 h point, each language's section
-  has three distinct points: 1 h, 3 h and the available-hours maximum. Both the
-  default 3 h build and explicit `--train-hours 3` use the same nested `h3`
-  selection, so the main run is the curve's 3 h point and is labeled
-  `main run` in the table and curve without any "not nested" caveat. Local
-  points show `provider=local`, their selected device as GPU, and cost `0.00`.
-- if a scaling file `<lang>-3h.json` exists, it is used as the language's 3 h
-  point instead of `results/eval/<lang>.json`, so evaluating the main adapters
-  with the same Colab CUDA ASR backend gives three same-backend curve points;
+  `- pa: 1 h 0.450 → 3 h 0.360 (main run) → 4.28932 h 0.320` (made-up numbers).
+  Both the default 3 h build and explicit `--train-hours 3` use the same nested
+  `h3` selection, so the main run is the curve's 3 h point;
+- a `### Shorter curves` list with the reason when a language ends at the main
+  run, as Ukrainian does;
 - `report --scaling` refuses a language whose selected curve points use more
   than one ASR backend (for example an M5 `mlx` 3 h point mixed with Colab
-  `faster-whisper-cuda` scaling points), naming the mixed backends;
+  `faster-whisper-cuda` scaling points), or one backend with different settings;
 - `report --scaling` also refuses a table whose points were made with different
   repetition-stop rules, whichever language they belong to, and names the files
   of each rule. Files from before the rule was recorded count as rule `2`. The
@@ -77,8 +120,8 @@ automatically whenever `results/scaling/*.json` files exist) adds a
 Languages without scaling files do not appear in the section, and when no
 scaling files exist the section is omitted entirely. Rows are ordered by the
 project language order and then ascending training hours. `ptl report --check`
-covers the section: editing a scaling file without regenerating `REPORT.md`
-fails the check.
+covers the section and the results table at the top of this page: a scaling file
+that was edited without running `ptl report --scaling` again fails the check.
 
 ## Nested training subsets and available hours
 
@@ -105,7 +148,7 @@ builds that nested subset for a Common Voice language:
   `clips_needed` based on the mean cheap-filtered candidate duration; a clip in
   round `r` is eligible only while `r < cap`, and the cap grows monotonically
   with hours. The trained set is the duration prefix of the passing list ending
-  at the requested hours, so for `3 ≤ 10 ≤ 20` the train sets satisfy
+  at the requested hours, so the train sets satisfy
   `train(3 h) ⊂ train(10 h) ⊂ train(20 h)` deterministically (same seed and
   salt give byte-identical manifests), and the per-speaker cap holds in every
   subset.
@@ -120,8 +163,8 @@ selection at the configured `train_hours` (3 h) and writes the default
 `data/processed/<lang>/` files, which are therefore identical in content to the
 nested `h3` subset (only the WAV directory prefix differs).
 
-For FLEURS-source languages (`pa`, `ta`, `bn`, `ur`, `fa`, `vi`), FLEURS train
-holds only about 5–10 h, so larger budgets are capped at the available hours.
+For the FLEURS-source languages (all but `uk`), FLEURS train holds only 4.3 to
+7.2 h, so larger budgets are capped at the available hours.
 `ptl data build --train-hours` also keeps budgets nested: the whole val split
 is sampled once from the seeded candidate shuffle (2 % of candidates, minimum
 20, leaving at least one clip) before the hours cut, and train is the duration
@@ -137,9 +180,11 @@ subset. The `available_hours.json` sidecar stays in `data/processed/<lang>/`.
 the maximum available training hours per language:
 
 ```
-pa available_hours=6.1200 source=fleurs-train
-uk available_hours=2.0500 source=manifests
+pa available_hours=4.2893 source=fleurs-train
+uk available_hours=3.0617 source=manifests
 ```
+
+The validation clips are included.
 
 The sidecar is preferred; otherwise a FLEURS-source language can be scanned
 from a FLEURS train parquet, and every language falls back to the total hours
@@ -148,7 +193,7 @@ of its built manifests (`source=manifests`).
 ## Local runner
 
 `ptl scale run --lang <code> --hours <h> --local` trains one scaling budget on
-the local machine (M5/MPS or CPU) without spend approval:
+the local machine (M5/MPS, CPU, or CUDA on Colab) without spend approval:
 
 1. builds the nested budget manifests in
    `data/processed/<lang>/h<h>/` with the same nested-budget FLEURS or Common
@@ -158,7 +203,11 @@ the local machine (M5/MPS or CPU) without spend approval:
    device policy;
 3. precomputes into the per-budget cache `data/cache/<lang>/h<h>/`;
 4. trains the adapter into `artifacts/adapters/scale/<lang>-<h>h/` (never
-   overwriting a shipped `artifacts/adapters/<lang>/` adapter);
+   overwriting a shipped `artifacts/adapters/<lang>/` adapter). When that
+   adapter is already complete, it isn't trained again: it was trained on the
+   same manifests, it is its run's best checkpoint, and the run's
+   `metrics.jsonl` shows that it reached its last step or stopped early. So a
+   run that failed while scoring carries on with the scoring;
 5. evaluates base and fine-tuned systems and writes the summary under
    `artifacts/eval/scaling/`, then the `ScalingPoint` to
    `results/scaling/<lang>-<h>h.json` with `provider="local"`, the selected
@@ -207,7 +256,8 @@ uv run ptl scale rescore --lang pa --repetition-stop 3 --main-adapters <folder>
 - The new point replaces `results/scaling/<lang>-<hours>h.json` in one step. The
   old file is kept in `results/scaling-rule-<old rule>/`; steps, provider, GPU
   and cost are carried over from it.
-- A point that already has this rule, recogniser and adapter is skipped. Clips
+- A point that already has this rule, recogniser (with its retry settings) and
+  adapter is skipped. Clips
   are kept per rule in `artifacts/eval_audio/repetition-<rule>/` and are written
   in one step, so a run that was cut off continues with the next clip.
 - `--lock-dir` and `--session-id` work as for `ptl scale run`, but the locks are
@@ -223,8 +273,7 @@ recommended GPU for this workload (the probe accepts any CUDA runtime and
 prints the device name). It is safe for several sessions running in parallel
 against one Google Drive:
 
-- clones a pinned commit from the `PINNED_COMMIT` cell parameter (the pinned
-  commit includes early stopping and the training-layout fixes), installs with
+- clones the commit named in the `PINNED_COMMIT` cell parameter, installs with
   `uv sync --frozen` (the locked Linux torch wheel includes CUDA and its NVIDIA
   dependencies), checks `torch.cuda.is_available()` and names the device;
 - mounts Google Drive and keeps `data/`, `artifacts/` (runs, checkpoints,
@@ -246,8 +295,8 @@ against one Google Drive:
   stops before doing anything when it isn't set;
 - fetches FLEURS eval subsets (and builds FLEURS train manifests for requested
   non-`uk` languages) from the Hub, skipping data that is already complete (see
-  below); optionally unpacks the `uk` bundle from
-  Drive for confirm mode;
+  below); unpacks the files of the `uk` bundle that
+  aren't on Drive yet when `uk` is trained;
 - `MODE = "confirm"` (optional; uk was confirmed on the M5) trains one
   language with the main config on `--device cuda` and evaluates `gt,base,ft`
   with `--asr faster-whisper-cuda`, printing `short_outputs`, the `forcing EOS
@@ -258,10 +307,14 @@ against one Google Drive:
   The shared lock refuses a language another session is already running, and
   the session prints the `measured_s_per_step_100` timing after the first 100
   training steps;
+- `MODE = "full"` and `MODE = "seeds"` score the 8 main adapters on every test
+  sentence, or on 100 sentences with three seeds (see below);
+- when a point or a language fails, `scaling`, `rescore`, `full` and `seeds` go
+  on with the next one. The zip is still written, and the last cell names what
+  isn't finished and why. Running all cells again does only that;
 - `MODE = "rescore"` runs `ptl scale rescore` for all eight languages with the
   main adapters from `main-adapters.zip`. After a disconnect run all cells
-  again. When a language fails or another session is on it, the cell goes on
-  with the others and names it at the end; running the cell again finishes it;
+  again. A language that another session is scoring counts as not finished;
 - `MODE = "main3h"` extracts `MyDrive/polyglot-tts-lab/main-adapters.zip`
   (the 8 main adapters plus tokenizer packed after the M5 run), evaluates each
   adapter with `gt,base,ft` on the same `faster-whisper-cuda` backend and
@@ -274,6 +327,37 @@ against one Google Drive:
   `downloads/polyglot-tts-lab-results-<SESSION_ID>.zip` containing that
   session's result JSON, logs, `metrics.jsonl` (and optionally its adapters).
   Temporary zip files are session-specific, so parallel sessions never collide.
+
+### Full test sets and the seed check
+
+| | `MODE = "full"` | `MODE = "seeds"` |
+| --- | --- | --- |
+| Sentences | every FLEURS test recording | the 100 of the main evaluation |
+| Systems | `gt`, `base`, `ft` | `base`, `ft` with three seeds each |
+| Results | `results/eval_full/<lang>.json` | `results/eval_seeds/<lang>.json` |
+
+In the first cell set `MODE`, `REPETITION_STOP` and a `SESSION_ID`, and run all
+cells. Both need `main-adapters.zip` on Drive. `ptl scale study-plan` first
+prints, for every language, the clips and scores that are left, and then
+`EXPECTED full: about <h> h and <n> units`. The time per clip is the median gap
+between the clips that earlier sessions left on Drive; without enough of those
+it is a guess, and the line says so. The time to score a clip is always a guess.
+`UNITS_PER_HOUR` is the rate used for the units: 1.7 is what others measured
+for an L4 in 2026, not a price from Google. To stop after reading the estimate,
+interrupt the cell. Keep the same `SESSION_ID` after a disconnect: the lost
+session's lock on its language only opens for that name, or after a day.
+
+`ptl scale study` then scores one language after another. After a disconnect
+run all cells again:
+
+- a language whose summary has this rule, recogniser, adapter and number of
+  sentences is skipped;
+- in the middle of a language, clips that exist are not made again, and scores
+  are kept clip by clip in `<lang>.partial.jsonl` until the language is done.
+
+The zip also holds the sentences of the full sets. After unpacking it on the
+machine with the training manifests, `ptl data leakage-check` shows that no test
+sentence was trained on.
 
 ### Data that is already prepared
 
@@ -292,30 +376,45 @@ uv run ptl scale export-data --lang uk --out ~/Desktop/uk-data.zip
 ```
 
 `ptl scale export-data --lang uk --out <zip>` packs every
-`data/processed/uk/**/*.jsonl` manifest (default and every nested budget such
-as `h1/` and `h<max>/` that is present), sidecar files and every audio file
-those manifests reference, using repo-relative archive paths
-(`data/processed/uk/...`). On the current Mac `data/processed/uk` has only the
-default `train.jsonl`/`val.jsonl` (and WAVs), so a bundle exported now does
-**not** contain nested `h1`/`hmax` manifests. uk can be added to a scaling
-session once the nested budgets are generated from a Common Voice archive:
+`data/processed/uk/**/*.jsonl` manifest (the 3 h set and every budget folder
+such as `h1/`), sidecar files and every audio file those manifests reference,
+using repo-relative archive paths (`data/processed/uk/...`).
+
+### Ukrainian without the Common Voice archive
+
+Ukrainian trains from Common Voice, whose archive has to be downloaded by hand.
+Without it, a smaller set can be taken from the 3 h set that is already built:
 
 ```bash
-uv run ptl data prep-cv --lang uk --archive <cv-dir> --train-hours 1
-uv run ptl data prep-cv --lang uk --archive <cv-dir> --train-hours <max-hours>
+uv run ptl data nest --lang uk --train-hours 1
 uv run ptl scale export-data --lang uk --out ~/Desktop/uk-data.zip
 ```
 
+`ptl data nest` follows the rule of the other languages: a fixed seeded order,
+the same validation split, and clips in that order until the hours are reached.
+Every set is therefore part of the larger ones. A speaker keeps to
+`max_speaker_share` of the smaller set, clips that share a sentence with the
+validation split are left out, and a set that holds a test sentence is refused.
+The manifests name the audio of the 3 h set, so nothing is stored twice.
+
+The largest set does need the archive. Until it is there Ukrainian has two
+points, 1 h and the 3 h main run; the notebook says so, and the report lists the
+language under "Shorter curves" with the reason. With the archive:
+
+```bash
+uv run ptl data prep-cv --lang uk --archive <cv-dir> --train-hours <max-hours>
+```
+
 `ptl scale run --local` reuses those prebuilt `data/processed/uk/h<h>/` manifests
-when no archive is present on Colab, and the notebook reads the maximum `h*`
-budget when no `available_hours.json` sidecar exists. The seven FLEURS
+when no archive is present on Colab, and the notebook trains every budget
+in the bundle except 3 h, which is the main run. The seven FLEURS
 languages run their scaling points from Hub data.
 
 ## Cloud-GPU runner
 
-Phase 3 can also run budgets on a cloud GPU (Modal by default), with spend
-approval required. The runner
-lives in `src/polyglot_tts/cloud/` and is only ever active with an explicit
+Budgets can also run on a rented cloud GPU (Modal), with spend approval
+required. The study doesn't use it. The runner lives in
+`src/polyglot_tts/cloud/` and is only ever active with an explicit
 budget approval; local training defaults remain MPS/CPU.
 
 ### Measuring and planning

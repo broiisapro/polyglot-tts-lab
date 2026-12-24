@@ -14,6 +14,7 @@ from polyglot_tts.scale import points as points_mod
 from polyglot_tts.scale import rescore as rescore_mod
 from polyglot_tts.scale import runner
 from polyglot_tts.scale import session as session_mod
+from polyglot_tts.scale import studies as studies_mod
 from polyglot_tts.scale.runner import (
     DEFAULT_ARTIFACTS_ROOT,
     DEFAULT_CONFIGS_ROOT,
@@ -178,6 +179,73 @@ def rescore_command(
         f"SCALE RESCORE {lang} rule={result.repetition_stop} scored={len(result.scored)} "
         f"skipped={len(result.skipped)} unfinished={len(result.unfinished)}"
     )
+
+
+STUDY_HELP = "full: every FLEURS test sentence; seeds: 100 sentences with three seeds."
+MAIN_ADAPTERS_HELP = "Folder holding the main 3 h adapters."
+
+
+@app.command("study-plan")
+def study_plan_command(
+    study: str = typer.Option(..., "--study", help=STUDY_HELP),
+    languages: str = typer.Option(..., "--languages", help="Comma-separated language codes."),
+    repetition_stop: str = typer.Option(..., "--repetition-stop", help=REPETITION_STOP_HELP),
+    main_adapters: Path = typer.Option(..., "--main-adapters", help=MAIN_ADAPTERS_HELP),
+    units_per_hour: float = typer.Option(
+        ..., "--units-per-hour", help="Compute units one hour of this GPU costs."
+    ),
+) -> None:
+    """Print what a study still has to do, with the expected hours and units."""
+    if study not in studies_mod.STUDIES:
+        typer.echo(f"error: unknown study {study!r}", err=True)
+        raise typer.Exit(code=USAGE_EXIT)
+    try:
+        plan = studies_mod.plan_study(
+            study,
+            [lang.strip() for lang in languages.split(",") if lang.strip()],
+            repetition_stop,
+            main_adapters=main_adapters,
+            units_per_hour=units_per_hour,
+        )
+    except (OSError, ValueError) as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(code=RUNTIME_EXIT) from error
+    for line in plan.lines():
+        typer.echo(line)
+
+
+@app.command("study")
+def study_command(
+    study: str = typer.Option(..., "--study", help=STUDY_HELP),
+    lang: str = typer.Option(..., "--lang", help="Language code."),
+    repetition_stop: str = typer.Option(..., "--repetition-stop", help=REPETITION_STOP_HELP),
+    main_adapters: Path = typer.Option(..., "--main-adapters", help=MAIN_ADAPTERS_HELP),
+    device: str | None = typer.Option(None, "--device", help="Override the device policy."),
+    lock_dir: Path | None = typer.Option(
+        None, "--lock-dir", help="Shared directory for per-language session locks."
+    ),
+    session_id: str = typer.Option(
+        "local", "--session-id", help="Session id owning shared language locks."
+    ),
+) -> None:
+    """Score one main adapter on the full test set or with three seeds."""
+    if study not in studies_mod.STUDIES:
+        typer.echo(f"error: unknown study {study!r}", err=True)
+        raise typer.Exit(code=USAGE_EXIT)
+    try:
+        path, new = studies_mod.run_study_language(
+            study,
+            lang,
+            repetition_stop,
+            main_adapters=main_adapters,
+            device=device,
+            lock_dir=lock_dir,
+            session_id=session_id,
+        )
+    except (OSError, ValueError, RuntimeError) as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(code=RUNTIME_EXIT) from error
+    typer.echo(f"STUDY {study} {lang}: {'scored' if new else 'already scored'} -> {path}")
 
 
 @app.command("export-data")

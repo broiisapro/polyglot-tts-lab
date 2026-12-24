@@ -11,7 +11,7 @@ from polyglot_tts.data.build import build_fleurs_manifests
 from polyglot_tts.data.fleurs import read_english_glosses
 from polyglot_tts.schemas import EvalItem
 from polyglot_tts.text.normalize import normalize_for_eval
-from tests.data.fleurs_fixtures import write_fleurs_parquet
+from tests.data.fleurs_fixtures import other_test_set, write_fleurs_parquet
 from tests.fixtures.synth import sine
 
 PA_CONFIG_PATH = Path("configs/languages/pa.yaml")
@@ -104,7 +104,7 @@ def test_build_text_uses_raw_transcription(tmp_path: Path) -> None:
     result = build_fleurs_manifests(
         config,
         out_dir=out_dir,
-        eval_jsonl=tmp_path / "missing.jsonl",
+        eval_jsonl=other_test_set(tmp_path),
         train_parquet=parquet,
         train_hours=0.01,
     )

@@ -23,7 +23,7 @@ from polyglot_tts.data.fleurs import EVAL_MAX_DURATION_S, EVAL_MIN_DURATION_S
 from polyglot_tts.data.manifest import FLEURS_SPEAKER_SALT
 from polyglot_tts.schemas import ManifestRow
 from polyglot_tts.text.normalize import normalize_for_eval
-from tests.data.fleurs_fixtures import write_fleurs_parquet
+from tests.data.fleurs_fixtures import other_test_set, write_fleurs_parquet
 from tests.fixtures.synth import sine
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -170,7 +170,7 @@ def test_build_fleurs_honours_train_hours(tmp_path: Path) -> None:
     result = build_fleurs_manifests(
         _pa_config(train_hours=0.005),
         out_dir=tmp_path / "out",
-        eval_jsonl=tmp_path / "missing.jsonl",
+        eval_jsonl=other_test_set(tmp_path),
         train_parquet=parquet,
     )
     # Val is held out before the hours cut (20 clips of 30); the train budget
@@ -183,18 +183,16 @@ def test_build_fleurs_honours_train_hours(tmp_path: Path) -> None:
     )
 
 
-def test_build_warns_when_eval_subset_is_absent(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_build_refuses_when_eval_subset_is_absent(tmp_path: Path) -> None:
     parquet = _train_parquet(tmp_path, extra_rows=False)
-    result = build_fleurs_manifests(
-        _pa_config(),
-        out_dir=tmp_path / "out",
-        eval_jsonl=tmp_path / "absent.jsonl",
-        train_parquet=parquet,
-    )
-    assert "does not exist" in capsys.readouterr().err
-    assert len(result.train_rows) + len(result.val_rows) == 24
+    with pytest.raises(ValueError, match="no test sentences at .*absent.jsonl"):
+        build_fleurs_manifests(
+            _pa_config(),
+            out_dir=tmp_path / "out",
+            eval_jsonl=tmp_path / "absent.jsonl",
+            train_parquet=parquet,
+        )
+    assert not (tmp_path / "out").exists()
 
 
 def test_build_evicts_raw_parquet_unless_keep_raw(
@@ -203,12 +201,12 @@ def test_build_evicts_raw_parquet_unless_keep_raw(
     parquet = _train_parquet(tmp_path, extra_rows=False)
     monkeypatch.setattr(build_module, "download_fleurs_parquet", lambda *a, **k: parquet)
     build_fleurs_manifests(
-        _pa_config(), out_dir=tmp_path / "out", eval_jsonl=tmp_path / "e.jsonl", keep_raw=False
+        _pa_config(), out_dir=tmp_path / "out", eval_jsonl=other_test_set(tmp_path), keep_raw=False
     )
     assert not parquet.exists()
     parquet = _train_parquet(tmp_path, extra_rows=False)
     build_fleurs_manifests(
-        _pa_config(), out_dir=tmp_path / "out", eval_jsonl=tmp_path / "e.jsonl", keep_raw=True
+        _pa_config(), out_dir=tmp_path / "out", eval_jsonl=other_test_set(tmp_path), keep_raw=True
     )
     assert parquet.exists()
 

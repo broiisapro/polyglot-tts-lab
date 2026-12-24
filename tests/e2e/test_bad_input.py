@@ -15,9 +15,11 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from huggingface_hub.errors import LocalEntryNotFoundError
 from typer.testing import CliRunner
 
 from polyglot_tts.cli import app
+from polyglot_tts.data import fleurs
 from polyglot_tts.model import cli as model_cli
 from polyglot_tts.model import loader, synth
 from polyglot_tts.publish import publisher
@@ -44,6 +46,12 @@ CLOUD_SPEND = [*CLOUD_RUN, "--dry-run", "--confirm-spend"]
 SCALE_RUN = ["scale", "run", "--local", "--hours", "1", "--lang"]
 STUDY = ["--repetition-stop", "3", "--main-adapters", "nope"]
 POINT = ["scale", "record-point", "--eval-summary"]
+
+TRAIN = ["train", "--config"]
+MANIFEST = [*TRAIN, "configs/train/pa.yaml", "--manifests"]
+PRECOMPUTE = ["train", "precompute", "--lang"]
+TOKENIZER = ["model", "extend-tokenizer", "--out-dir", "new"]
+RESULTS = ["--results", "broken-results"]
 
 # What was typed, and words the message must have.
 CASES: list[tuple[list[str], str]] = [
@@ -204,6 +212,111 @@ CASES: list[tuple[list[str], str]] = [
     ([*POINT, "nope", "--lang", "pa", "--hours", "3"], "No such file or directory: 'nope'"),
     ([*POINT, "results/eval/pa.json", "--lang", "ta", "--hours", "3"], "is for 'pa'"),
     ([*POINT, "results/eval/pa.json", "--lang", "pa", "--hours", "nan"], "got nan"),
+    # Noticed too late, ended in a traceback or accepted until 24 December 2026
+    (["data", "build", "--lang", "pa", "--eval-jsonl", "nope.jsonl"], "nope.jsonl"),
+    (["data", "build", "--lang", "pa", "--eval-jsonl", "empty"], "empty"),
+    (["data", "prep-cv", "--lang", "pa", "--archive", "folder"], "pa trains from FLEURS"),
+    ([*EVAL, "--systems", "base,base"], "names base twice"),
+    ([*EVAL, "--items", "broken.json"], "broken.json"),
+    ([*EVAL, "--items", "list.json"], "list.json"),
+    ([*EVAL, "--items", "binary"], "binary"),
+    ([*EVAL, "--asr", "wisper"], "wisper"),
+    ([*CODESWITCH, "--systems", "base", "--allow-unreviewed", "--asr", "wisper"], "wisper"),
+    ([*EVAL, "--recorded-asr", "nope"], "nope"),
+    ([*EVAL, "--recorded-asr", "broken.json"], "broken.json"),
+    ([*EVAL, "--recorded-asr", "list.json"], "list.json"),
+    ([*EVAL, "--recorded-asr", "folder"], "folder"),
+    ([*EVAL, "--config", "broken.yaml"], "broken.yaml"),
+    ([*EVAL, "--config", "typo.yaml"], "typo.yaml"),
+    ([*EVAL, "--model-config", "broken.yaml"], "broken.yaml"),
+    ([*EVAL, "--out", "folder"], "folder"),
+    ([*EVAL, "--engine", "chatterbox", "--systems", "base", "--out", "locked/new.json"], "locked"),
+    ([*EVAL, "--voice", "bob"], "bob"),
+    (["eval", "--lang", "pa", "--systems", "ft", "--asr", "recorded"], "artifacts/adapters/pa"),
+    ([*WATERMARK, "pa", "--n", "1", "--out", "folder"], "folder"),
+    ([*WATERMARK, "pa", "--n", "1", "--out", "locked/new.json"], "locked"),
+    (["eval", "report", "--results", "nope"], "nope"),
+    (["eval", "report", *RESULTS], "pa.json"),
+    (["eval", "report", "--gate", *RESULTS], "pa.json"),
+    (["eval", "dialogue", "--engine", "fake", "--manifest", "broken.json"], "broken.json"),
+    ([*TRAIN, "nope.yaml"], "nope.yaml"),
+    ([*TRAIN, "folder"], "folder"),
+    ([*TRAIN, "broken.yaml"], "broken.yaml"),
+    ([*TRAIN, "list.yaml"], "list.yaml"),
+    ([*TRAIN, "typo.yaml"], "typo.yaml"),
+    ([*TRAIN, "no-base.yaml"], "nope.yaml"),
+    ([*TRAIN, "slow.yaml"], "lr: Input should be greater than 0"),
+    ([*MANIFEST, "broken.json"], "broken.json"),
+    ([*MANIFEST, "folder"], "folder"),
+    ([*MANIFEST, "empty"], "empty"),
+    ([*MANIFEST, "data/processed/pa/val.jsonl"], "no train rows"),
+    ([*TRAIN, "configs/train/ta.yaml", "--manifests", "data/processed/pa/*.jsonl"], "rows in pa"),
+    ([*TRAIN, "configs/train/pa.yaml", "--resume"], "nothing to resume"),
+    ([*TRAIN, "configs/train/pa.yaml", "--max-steps", "0"], "0 is not in the range"),
+    ([*TRAIN, "configs/train/pa.yaml", "--device", "gpu"], "gpu"),
+    ([*TRAIN, "configs/train/pa.yaml", "--tokenizer-dir", "nope"], "nope"),
+    ([*TRAIN, "configs/train/pa.yaml", "--runs-dir", "locked/new"], "locked"),
+    ([*TRAIN, "configs/train/pa.yaml", "--model-config", "nope.yaml"], "nope.yaml"),
+    ([*PRECOMPUTE, "xx"], "xx"),
+    ([*PRECOMPUTE, "ta"], "data/processed/ta"),
+    ([*PRECOMPUTE, "pa", "--manifests", "broken.json"], "broken.json"),
+    ([*TOKENIZER, "--manifests", "broken.json"], "broken.json"),
+    ([*TOKENIZER, "--manifests", "list.json"], "list.json"),
+    ([*TOKENIZER, "--manifests", "folder"], "folder"),
+    ([*TOKENIZER, "--manifests", "binary"], "binary"),
+    ([*TOKENIZER, "--tokenizer", "nope.json"], "nope.json"),
+    ([*TOKENIZER, "--tokenizer", "broken.json"], "broken.json"),
+    ([*TURNS, "broken.yaml"], "broken.yaml"),
+    (["dialogue", "--out", "new", "--script", "nope.yaml"], "nope.yaml"),
+    (["serve", "--adapter", "nope"], "nope"),
+    (["serve", "--adapter", "hf://me"], "hf://me"),
+    ([*SAY, "--url", "ws://127.0.0.1:abc"], "abc"),
+    ([*BENCH, "--texts", "list.json"], "list.json"),
+    ([*BENCH, "--texts", "broken.json"], "broken.json"),
+    ([*BENCH, "--compare", "broken.json"], "broken.json"),
+    ([*BENCH, "--out", "folder"], "folder"),
+    ([*BENCH, "--out", "locked/new.json"], "locked"),
+    (["publish-adapters", "--dry-run", "--out", "new", "--adapters-dir", "nope"], "nope"),
+    (["publish-adapters", "--dry-run", "--out", "new", "--adapters-dir", "folder"], "folder"),
+    (
+        [
+            "publish-adapters",
+            "--dry-run",
+            "--out",
+            "new",
+            "--adapters-dir",
+            "adapters",
+            "--tokenizer-dir",
+            "nope",
+        ],
+        "nope",
+    ),
+    ([*KIT, "pa,ta", "--items", "2"], "ta.jsonl"),
+    ([*KIT, "pa", "--items", "2", "--site-out", "locked/new"], "locked"),
+    ([*KIT, "pa", "--engine", "fkae"], "fkae"),
+    (["site", "build", "--out", "new", "--results", "nope"], "nope"),
+    (["site", "build", "--out", "new", "--results", "empty"], "empty"),
+    (["site", "build", "--out", "new", "--audio", "nope"], "nope"),
+    (["site", "build", "--out", "new", *RESULTS], "pa.json"),
+    (
+        ["cloud", "plan", "--gpu-usd-per-hour", "1", "--throughput-config", "broken.json"],
+        "broken.json",
+    ),
+    ([*POINT, "broken.json", "--lang", "pa", "--hours", "3"], "broken.json"),
+    (
+        [
+            "scale",
+            "study-plan",
+            "--study",
+            "full",
+            "--languages",
+            ",",
+            "--units-per-hour",
+            "1",
+            *STUDY,
+        ],
+        "at least one language",
+    ),
 ]
 
 
@@ -233,8 +346,14 @@ def project(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     shutil.copytree(FIXTURES / "recorded_asr", root / "tests" / "fixtures" / "recorded_asr")
 
     (root / "folder").mkdir()
+    (root / "binary").write_bytes(b"\xff\xfe\x00\x81")
     files = {
         "empty": "",
+        "broken.yaml": "lang: [pa\n  lr: : 3\n",
+        "typo.yaml": "lang: pa\nmax_stpes: 5\n",
+        "no-base.yaml": "extends: nope.yaml\nlang: pa\n",
+        "slow.yaml": "extends: configs/train/_base.yaml\nlang: pa\nlr: -1\n",
+        "broken-results/eval/pa.json": '{"lang": "pa", ',
         "broken.json": '{"lang": "pa", ',
         "list.json": "[1, 2]\n",
         "list.yaml": "- 1\n- 2\n",
@@ -316,13 +435,93 @@ def test_mistake_is_named_and_leaves_nothing_behind(
     assert _files(project) == before
 
 
-def test_port_in_use_stops_the_server(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("engine", ["fake", "chatterbox"])
+def test_port_in_use_stops_the_server(
+    engine: str, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.chdir(project)
     with socket.socket() as taken:
         taken.bind(("127.0.0.1", 0))
         taken.listen()
-        result = CliRunner().invoke(app, [*SERVE, "--port", str(taken.getsockname()[1])])
+        port = str(taken.getsockname()[1])
+        result = CliRunner().invoke(app, ["serve", "--engine", engine, "--port", port])
 
     assert isinstance(result.exception, SystemExit)
     assert result.exit_code != 0
-    assert "address already in use" in _plain(result.output)
+    assert "address already in use" in _plain(result.output).lower()
+
+
+@pytest.mark.parametrize("missing", ["data/processed", "data/eval/fleurs100"])
+def test_leak_check_needs_something_to_compare(
+    missing: str, project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(project)
+    complete = CliRunner().invoke(app, ["data", "leakage-check"])
+    (project / missing).rename(project / "away")
+    try:
+        result = CliRunner().invoke(app, ["data", "leakage-check"])
+    finally:
+        (project / "away").rename(project / missing)
+
+    assert complete.exit_code == 0
+    assert "LEAKAGE 0" in complete.output
+    assert isinstance(result.exception, SystemExit)
+    assert result.exit_code != 0
+    assert missing in result.output
+    assert "LEAKAGE 0" not in result.output
+
+
+def test_missing_recording_is_noticed_before_any_speech(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(project)
+    items = (project / "data" / "eval" / "fleurs100" / "pa.jsonl").read_text(encoding="utf-8")
+    (project / "no-recordings.jsonl").write_text(items.replace(".wav", ".wva"), encoding="utf-8")
+    before = _files(project)
+
+    result = CliRunner().invoke(app, [*EVAL, "--items", "no-recordings.jsonl"])
+
+    assert isinstance(result.exception, SystemExit)
+    assert result.exit_code != 0
+    assert ".wva" in _plain(result.output)
+    assert _files(project) == before
+
+
+@pytest.mark.parametrize("args", [["fetch-fleurs", "--lang", "ta"], ["build", "--lang", "pa"]])
+def test_no_internet_is_said_in_words(
+    args: list[str], project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def offline(*args: Any, **kwargs: Any) -> Any:
+        raise LocalEntryNotFoundError("cannot find the requested files in the local cache")
+
+    monkeypatch.setattr(fleurs, "hf_hub_download", offline)
+    monkeypatch.chdir(project)
+    result = CliRunner().invoke(app, ["data", *args])
+
+    assert isinstance(result.exception, SystemExit)
+    assert result.exit_code != 0
+    assert "connection" in _plain(result.output)
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ["data", "fetch-fleurs", "--lang", "ta"],
+        ["data", "bench-texts"],
+        ["data", "leakage-check"],
+        ["eval", "--lang", "pa"],
+        ["report"],
+    ],
+    ids=" ".join,
+)
+def test_outside_the_project_folder(
+    args: list[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+
+    result = CliRunner().invoke(app, args)
+
+    assert isinstance(result.exception, SystemExit)
+    assert result.exit_code != 0
+    assert re.search(r"\b(configs|data|results)/", result.output)
+    assert not list(tmp_path.iterdir())

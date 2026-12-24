@@ -281,8 +281,8 @@ def synthesize_systems(
                     system=system,
                     seed=seed,
                 )
-                result = synthesizer.synthesize(request)
                 note_request(out, request)
+                result = synthesizer.synthesize(request)
                 save_wav(result.audio, out)
                 written.append(out)
     return written

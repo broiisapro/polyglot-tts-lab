@@ -39,13 +39,61 @@ before leakage checks and rescoring avoids stale comparisons.
 
 Whisper's language is always forced. Both Whisper backends use the standard
 temperature fallback `(0.0, 0.2, 0.4, 0.6, 0.8, 1.0)` with
-`compression_ratio_threshold=2.4`, `logprob_threshold=-1.0` and
-`no_speech_threshold=0.6` (previously MLX fixed `temperature=0.0`, disabling
-those fallbacks). Near-silent outputs are therefore skipped or retried instead
-of being hallucinated into roughly twenty characters. Per-utterance rows in
-`results/eval/<code>.utts.jsonl` store `hypothesis_raw` and `hypothesis_norm` so
-impossible CERs can be audited from the transcript without the summary carrying
-transcript text.
+`logprob_threshold=-1.0` and `no_speech_threshold=0.6`, so near-silent outputs
+are skipped or retried instead of being hallucinated into roughly twenty
+characters. Per-utterance rows in `results/eval/<code>.utts.jsonl` store
+`hypothesis_raw` and `hypothesis_norm` so impossible CERs can be audited from
+the transcript without the summary carrying transcript text.
+
+### When a transcript counts as a loop
+
+Whisper sometimes repeats one phrase until its token limit. The libraries look
+for that with zlib's compression ratio over UTF-8 bytes and try again above 2.4.
+A Tamil letter takes three bytes that share a prefix, so correct Tamil compresses
+better than correct English: 20 of the 100 Tamil test sentences are over 2.4
+themselves, and none in the other seven languages. Correct Tamil transcripts were
+thrown away and replaced by a sample drawn at a higher temperature.
+
+`polyglot_tts.eval.asr.is_repetitive` replaces that measure in both libraries,
+for every language and every system. A transcript is a loop when either
+
+- it compresses more than 1.8 times with every character counted as one byte, or
+- one phrase stands at least 3 times directly after itself, over at least 12
+  characters.
+
+Measured on the reference sentences (the other sentences are the prepared
+training and validation texts):
+
+| Language | Test sentences: highest compression / repeats | Taken for a loop | Other sentences | Taken for a loop |
+| --- | --- | --- | --- | --- |
+| pa | 1.44 / 1.86 | 0 of 100 | 1.66 / 2.33 | 0 of 791 |
+| ta | 1.62 / 1.86 | 0 of 100 | 2.43 / 1.94 | 1 of 788 |
+| bn | 1.40 / 2.17 | 0 of 100 | 1.94 / 2.60 | 1 of 821 |
+| ur | 1.64 / 1.80 | 0 of 100 | 1.88 / 2.40 | 1 of 817 |
+| fa | 1.45 / 1.69 | 0 of 100 | 1.73 / 1.95 | 0 of 739 |
+| uk | 1.57 / 1.86 | 0 of 100 | 1.30 / 1.92 | 0 of 2386 |
+| vi | 1.45 / 2.40 | 0 of 100 | 1.61 / 2.40 | 0 of 863 |
+| ro | 1.61 / 1.73 | 0 of 100 | 1.63 / 1.88 | 0 of 765 |
+
+The second condition is there for Punjabi and Bengali. Whisper's token limit
+allows only about a hundred of their characters, so a loop that begins halfway
+is too short for the compression to show it.
+
+The summary records all of this as `asr.retry`: the rule, both limits, the two
+thresholds, the temperatures and the seed. It is null in files from before, whose
+transcripts were judged per byte.
+
+### Retries give the same transcript every time
+
+Every clip starts from seed 1337. Two properties of the libraries needed work:
+
+- `mlx-whisper` compiles its sampling function, which freezes the random key. The
+  same draw was then used for every token and a seed had no effect. The backend
+  samples without that compilation.
+- CTranslate2, under `faster-whisper`, reads its seed only when a model is
+  loaded. The backend loads the model again before the next clip whenever a clip
+  needed a retry, so a run that carries on after an interruption gives the same
+  transcripts as one that wasn't interrupted.
 
 Each row also has the `seed` and `text_sha256` of the request that made the
 clip, so the results show that base and fine-tuned got the same seed and text.

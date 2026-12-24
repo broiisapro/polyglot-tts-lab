@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import json
-import sys
-import types
 from pathlib import Path
 
 import pytest
@@ -14,6 +12,7 @@ from polyglot_tts.eval.runner import ScorerSet, run_evaluation, write_results
 from polyglot_tts.fakes import FakeSynthesizer
 from polyglot_tts.types import Audio
 from tests.eval.test_runner import make_context, make_items
+from tests.eval.whisper_stubs import install_mlx_whisper
 from tests.fixtures.synth import sine
 
 
@@ -64,15 +63,13 @@ def test_mlx_backend_uses_standard_hallucination_thresholds(
         calls.append(kwargs)
         return {"text": " transcript "}
 
-    stub: types.ModuleType = types.ModuleType("mlx_whisper")
-    stub.transcribe = fake_transcribe  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "mlx_whisper", stub)
+    install_mlx_whisper(monkeypatch, fake_transcribe)
     backend = MlxWhisperBackend(model_path="/nonexistent/model")
     text = backend.transcribe(sine(1000.0, 0.5, sample_rate=16000), "ur")
     assert text == "transcript"
     assert calls[0]["language"] == "ur"
     assert calls[0]["temperature"] == (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
-    assert calls[0]["compression_ratio_threshold"] == pytest.approx(2.4)
+    assert calls[0]["compression_ratio_threshold"] == pytest.approx(0.5)
     assert calls[0]["logprob_threshold"] == pytest.approx(-1.0)
     assert calls[0]["no_speech_threshold"] == pytest.approx(0.6)
 
@@ -92,6 +89,6 @@ def test_faster_whisper_backend_uses_standard_hallucination_thresholds(
     assert backend.transcribe(sine(1000.0, 0.5, sample_rate=16000), "ur") == ""
     assert calls[0]["language"] == "ur"
     assert calls[0]["temperature"] == (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
-    assert calls[0]["compression_ratio_threshold"] == pytest.approx(2.4)
+    assert calls[0]["compression_ratio_threshold"] == pytest.approx(0.5)
     assert calls[0]["log_prob_threshold"] == pytest.approx(-1.0)
     assert calls[0]["no_speech_threshold"] == pytest.approx(0.6)

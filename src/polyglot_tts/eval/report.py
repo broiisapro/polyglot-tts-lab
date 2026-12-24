@@ -25,6 +25,8 @@ from polyglot_tts.schemas import BenchReport, EvalSummary, MosResult, SystemMetr
 DEFAULT_MOS_LANGS = ("pa", "ta", "ur")
 README_START = "<!-- results:start -->"
 README_END = "<!-- results:end -->"
+SCALING_START = "<!-- scaling:start -->"
+SCALING_END = "<!-- scaling:end -->"
 DEFAULT_RESULTS_DIR = Path("results")
 DEFAULT_EVAL_CONFIG = Path("configs/eval.yaml")
 SUSPICIOUS = "suspicious"
@@ -637,17 +639,21 @@ def render_readme_block(results_dir: str | Path) -> str:
     return "\n".join(lines) + "\n"
 
 
-def replace_readme_block(text: str, block: str) -> str:
-    """Replace the text between the README results markers with `block`."""
-    start = text.find(README_START)
+def _replace_block(text: str, block: str, page: str, first: str, last: str) -> str:
+    start = text.find(first)
     if start < 0:
-        raise ValueError(f"README is missing the {README_START} marker")
-    end = text.find(README_END, start + len(README_START))
+        raise ValueError(f"{page} is missing the {first} marker")
+    end = text.find(last, start + len(first))
     if end < 0:
-        raise ValueError(f"README is missing the {README_END} marker after {README_START}")
+        raise ValueError(f"{page} is missing the {last} marker after {first}")
     if not block.endswith("\n"):
         block += "\n"
-    return text[: start + len(README_START)] + "\n" + block + text[end:]
+    return text[: start + len(first)] + "\n" + block + text[end:]
+
+
+def replace_readme_block(text: str, block: str) -> str:
+    """Replace the text between the README results markers with `block`."""
+    return _replace_block(text, block, "README", README_START, README_END)
 
 
 def update_readme(results_dir: str | Path, readme_path: str | Path) -> Path:
@@ -676,7 +682,9 @@ class _CurvePoint:
 
     hours: float
     cer: float
-    steps: int
+    ci95: tuple[float, float]
+    base_cer: float | None
+    kept_step: int
     provider: str
     gpu: str
     cost_usd: float
@@ -687,11 +695,20 @@ class _CurvePoint:
     repetition_stop: int | str
 
 
+def _base_cer(summary: EvalSummary) -> float | None:
+    base = summary.systems.get("base")
+    return None if base is None else _primary_cer(base)
+
+
 def _curve_point(path: Path, point: ScalingPoint, *, is_main: bool) -> _CurvePoint:
+    ft = point.eval_summary.systems["ft"]
     return _CurvePoint(
         hours=float(point.train_hours),
-        cer=point.eval_summary.systems["ft"].cer,
-        steps=point.steps,
+        cer=ft.cer,
+        ci95=ft.cer_ci95,
+        base_cer=_base_cer(point.eval_summary),
+        # Not point.steps: that is where training ended, except for the main run.
+        kept_step=point.eval_summary.adapter.steps,
         provider=point.provider,
         gpu=point.gpu,
         cost_usd=point.cost_usd,
@@ -723,7 +740,9 @@ def _language_curve(
             _CurvePoint(
                 hours=main_hours,
                 cer=_primary_cer(main.systems["ft"]),
-                steps=main.adapter.steps,
+                ci95=main.systems["ft"].cer_ci95,
+                base_cer=_base_cer(main),
+                kept_step=main.adapter.steps,
                 provider="local",
                 gpu="n/a",
                 cost_usd=0.0,
@@ -781,6 +800,61 @@ def _missing_largest_set(
     return f"- {lang} stops at {_format_hours(points[-1].hours)} h: {reason}"
 
 
+def _scaling_curves(
+    summaries: dict[str, EvalSummary],
+    scaling_points: dict[str, list[tuple[Path, ScalingPoint]]],
+) -> dict[str, list[_CurvePoint]]:
+    return {
+        lang: _language_curve(lang, summaries.get(lang), scaling_points[lang])
+        for lang in ordered_languages(list(scaling_points))
+    }
+
+
+def render_scaling_block(results_dir: str | Path) -> str:
+    """The results table of `docs/scaling.md`; points without a file are pending."""
+    results_dir = Path(results_dir)
+    summaries = load_summaries(results_dir)
+    scaling_points = load_scaling_points(results_dir)
+    curves = _scaling_curves(summaries, scaling_points)
+    lines = [
+        "| Language | Base | 1 h | 3 h | Largest set |",
+        "|---|---|---|---|---|",
+    ]
+    for lang in LANGUAGES:
+        points = curves.get(lang, [])
+        one, three, largest = "pending", "pending", "pending"
+        for point in points:
+            low, high = point.ci95
+            cell = f"{_fmt(point.cer)} ({_fmt(low)}\u2013{_fmt(high)})"
+            if point.is_main or point.hours == 3.0:
+                three = cell
+            elif point.hours == 1.0:
+                one = cell
+            elif point.hours > 3.0:
+                largest = f"{point.hours:.2f} h: {cell}"
+        if largest == "pending" and any(
+            point.eval_summary.adapter.train_source.startswith("cv-")
+            for _path, point in scaling_points.get(lang, [])
+        ):
+            largest = "no larger set"
+        base = next((_fmt(point.base_cer) for point in points if point.base_cer is not None), None)
+        lines.append(f"| {lang} | {base or 'pending'} | {one} | {three} | {largest} |")
+    if curves:
+        rule = _single_repetition_stop(curves)
+        backends = sorted({point.asr_backend for points in curves.values() for point in points})
+        lines.extend(["", f"Recogniser: `{'`, `'.join(backends)}`, stop rule `{rule}`."])
+    return "\n".join(lines) + "\n"
+
+
+def has_scaling_block(text: str) -> bool:
+    return SCALING_START in text
+
+
+def replace_scaling_block(text: str, block: str) -> str:
+    """Replace the text between the scaling markers of a page with `block`."""
+    return _replace_block(text, block, "the scaling page", SCALING_START, SCALING_END)
+
+
 def _scaling_section(
     summaries: dict[str, EvalSummary],
     scaling_points: dict[str, list[tuple[Path, ScalingPoint]]],
@@ -788,13 +862,10 @@ def _scaling_section(
     if not scaling_points:
         return []
     table_lines = [
-        "| Language | Hours | FT CER | Steps | Provider | GPU | Cost (USD) | Source |",
+        "| Language | Hours | FT CER | Step kept | Provider | GPU | Cost (USD) | Source |",
         "|---|---|---|---|---|---|---|---|",
     ]
-    curves = {
-        lang: _language_curve(lang, summaries.get(lang), scaling_points[lang])
-        for lang in ordered_languages(list(scaling_points))
-    }
+    curves = _scaling_curves(summaries, scaling_points)
     repetition_stop = _single_repetition_stop(curves)
     curve_lines: list[str] = []
     for lang, points in curves.items():
@@ -802,8 +873,8 @@ def _scaling_section(
         for point in points:
             suffix = " (main run)" if point.is_main else ""
             table_lines.append(
-                f"| {lang} | {_format_hours(point.hours)} | {_fmt(point.cer)} | {point.steps} | "
-                f"{point.provider} | {point.gpu} | {point.cost_usd:.2f} | "
+                f"| {lang} | {_format_hours(point.hours)} | {_fmt(point.cer)} | "
+                f"{point.kept_step} | {point.provider} | {point.gpu} | {point.cost_usd:.2f} | "
                 f"[{point.source}]({point.source}){suffix} |"
             )
             curve_parts.append(f"{_format_hours(point.hours)} h {_fmt(point.cer)}{suffix}")

@@ -584,7 +584,8 @@ rate above 0.25; the ranges are 95% intervals.
 | Tamil, error rate | 0.178 (0.143 to 0.220) | 0.134 (0.112 to 0.160) |
 | Tamil, cut off | 13 | 4 |
 
-No fine-tuned clip ran on to more than twice the real length. Rule 3 missed limits
+No fine-tuned clip ran on to more than twice the real length. In Tamil the base
+model does so more often than before, 17 clips against 7. Rule 3 missed limits
 that were set before the comparison. In Tamil, 15 of 100 clips are still under 60%
 of the real length, and the limit was 12; every rule missed that one. The base
 model's Tamil error rate went from 0.952 to 0.959, and the limit was no increase.

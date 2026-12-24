@@ -124,7 +124,7 @@ def ensure_anchor(
 
     A bundled voice's anchor is the fixed English sentence synthesised by the
     base model in that voice; a recording voice's anchor is the recording
-    itself (FR-1.17).
+    itself.
     """
     voice = get_voice(voice_id)
     directory = Path(anchor_dir) if anchor_dir is not None else ANCHOR_DIR

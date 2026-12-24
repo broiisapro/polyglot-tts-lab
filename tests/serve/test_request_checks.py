@@ -13,7 +13,9 @@ import httpx
 import pytest
 import websockets
 
+from polyglot_tts.errors import NothingToSayError
 from polyglot_tts.fakes import FakeSynthesizer
+from polyglot_tts.serve.app import error_code_for
 from polyglot_tts.types import SynthRequest, SynthResult
 from tests.serve.conftest import LiveServer
 from tests.serve.wire import recv_json, recv_pcm_until_end
@@ -138,7 +140,22 @@ async def test_text_without_a_letter_or_digit_is_refused(
     response = httpx.post(f"{live_server.http_url}/v1/tts", json={"text": text, "language": "pa"})
     assert response.status_code == 422
     assert "no letter or digit" in response.json()["message"]
+    assert response.json()["code"] == "nothing_to_say"
     async with websockets.connect(live_server.ws_url) as websocket:
         await websocket.send(_message(text=text))
         reply = await asyncio.wait_for(recv_json(websocket), timeout=10)
         assert reply["type"] == "error" and "no letter or digit" in reply["message"]
+        assert reply["code"] == "nothing_to_say"
+
+
+async def test_empty_text_has_the_same_code(live_server: LiveServer) -> None:
+    response = httpx.post(f"{live_server.http_url}/v1/tts", json={"text": "", "language": "pa"})
+    assert (response.status_code, response.json()["code"]) == (422, "nothing_to_say")
+    async with websockets.connect(live_server.ws_url) as websocket:
+        await websocket.send(_message(text=""))
+        reply = await asyncio.wait_for(recv_json(websocket), timeout=10)
+        assert (reply["type"], reply["code"]) == ("error", "nothing_to_say")
+
+
+def test_a_text_the_synthesizer_refuses_has_the_same_code() -> None:
+    assert error_code_for(NothingToSayError("nothing to say")) == "nothing_to_say"

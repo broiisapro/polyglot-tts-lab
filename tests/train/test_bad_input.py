@@ -85,6 +85,17 @@ def test_config_that_cannot_be_used(
     refused(run(config=str(path)), "--config", "train.yaml", word)
 
 
+@pytest.mark.parametrize("option", ["config", "model_config"])
+@pytest.mark.parametrize("content", ["lang: [pa\n", "max_stpes: 5\n", "- pa\n", None])
+def test_the_file_is_named_once(run: Run, tmp_path: Path, option: str, content: str | None) -> None:
+    path = tmp_path / "wrong.yaml"
+    if content is not None:
+        path.write_text(content, encoding="utf-8")
+    result = run(**{option: str(path)})
+    refused(result, "wrong.yaml")
+    assert "".join(click.unstyle(result.output).split()).count("wrong.yaml") == 1, result.output
+
+
 def test_config_that_is_a_folder(run: Run, tmp_path: Path) -> None:
     refused(run(config=str(tmp_path)), "--config", tmp_path.name)
 

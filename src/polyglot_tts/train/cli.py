@@ -6,14 +6,12 @@ from collections.abc import Callable
 from pathlib import Path
 
 import typer
-import yaml
-from pydantic import ValidationError
 
 from polyglot_tts.config import LANGUAGES, ModelConfig, load_model_config, load_train_config
 from polyglot_tts.model.loader import load_chatterbox, select_device
 from polyglot_tts.model.tokenizer_ext import ADDED_TOKENS_FILE, EXTENDED_TOKENIZER_FILE
 from polyglot_tts.schemas import ManifestRow
-from polyglot_tts.train.dataset import load_manifests, load_samples, manifest_sha256, one_line
+from polyglot_tts.train.dataset import load_manifests, load_samples, manifest_sha256
 from polyglot_tts.train.precompute import (
     cache_is_complete,
     precompute_language,
@@ -68,35 +66,32 @@ def _manifest_paths(manifests: list[str], lang: str) -> list[Path]:
     return paths
 
 
-def _read[T](option: str, path: Path | None, read: Callable[[], T]) -> T:
-    """Run `read`; a file that can't be used becomes a one-line error about `option`."""
-    where = f"{path}: " if path is not None else ""
+def _read[T](option: str, read: Callable[[], T], path: Path | None = None) -> T:
+    """Run `read`; a file that can't be used becomes a one-line error about `option`.
+
+    Broken contents are a `ValueError` that names the file. `path` is the file the
+    option gives, to name it as well when a file it refers to can't be opened.
+    """
     try:
         return read()
-    except ValidationError as exc:
-        reason = one_line(exc)
-    except yaml.YAMLError as exc:
-        mark = getattr(exc, "problem_mark", None)
-        reason = "not valid YAML" + (f" (line {mark.line + 1})" if mark is not None else "")
     except OSError as exc:
-        if exc.filename == str(path):
-            where = ""
-        reason = f"can't read {exc.filename or path}: {exc.strerror or exc}"
+        where = "" if path is None or exc.filename == str(path) else f"{path}: "
+        reason = f"{where}can't read {exc.filename or path}: {exc.strerror or exc}"
     except ValueError as exc:
         reason = str(exc)
-    raise typer.BadParameter(where + reason, param_hint=option)
+    raise typer.BadParameter(reason, param_hint=option)
 
 
 def _read_model_config(explicit: Path | None, device: str | None) -> ModelConfig:
     """Read the model config and check that it allows `device`."""
     path = _model_config_path(explicit)
-    config = _read("--model-config", path, lambda: load_model_config(path))
-    _read("--device", None, lambda: select_device(config, device))
+    config = _read("--model-config", lambda: load_model_config(path), path)
+    _read("--device", lambda: select_device(config, device))
     return config
 
 
 def _read_manifests(paths: list[Path], lang: str) -> list[ManifestRow]:
-    rows = _read("--manifests", None, lambda: load_manifests(paths))
+    rows = _read("--manifests", lambda: load_manifests(paths))
     names = ", ".join(str(path) for path in paths)
     if not rows:
         raise typer.BadParameter(f"no rows in {names}", param_hint="--manifests")
@@ -132,7 +127,7 @@ def _check_cache(
 ) -> None:
     _check_writable("--cache-dir", cache)
     if force or not cache_is_complete(cache, rows, sha, revision):
-        _read("--cache-dir", None, lambda: refuse_other_files(cache))
+        _read("--cache-dir", lambda: refuse_other_files(cache))
 
 
 @app.command("precompute")
@@ -199,7 +194,7 @@ def train(
         return
     if config is None:
         raise typer.BadParameter("--config is required")
-    train_config = _read("--config", config, lambda: load_train_config(config))
+    train_config = _read("--config", lambda: load_train_config(config), config)
     if not train_config.lang:
         raise typer.BadParameter(f"{config} does not declare a lang", param_hint="--config")
     lang = train_config.lang

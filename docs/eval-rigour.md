@@ -37,6 +37,33 @@ sets match the present normaliser. In the training sets, 8 of the 2374 Ukrainian
 rows have the older form (a curly apostrophe). `ptl data leakage-check` normalises
 both sides again, so this doesn't affect it.
 
+## Numbers spoken from words
+
+`ptl eval --spell-out-numbers` writes numbers as words before they are spoken,
+for base and fine-tuned alike. Without the option, `spell_out_numbers` in the
+model config decides, and `--no-spell-out-numbers` turns it off. Give `--out` as
+well, or the run replaces the language's main result:
+
+```
+ptl eval --lang uk --spell-out-numbers --out results/eval-numbers/uk.json
+```
+
+- The summary says which way was used (`spell_out_numbers`; older files count as
+  false). `text_sha256` in the rows is the checksum of the sentence before its
+  numbers are replaced.
+- The clips go into a folder `numbers-as-words/` inside the stop rule's folder,
+  so clips made the other way are never scored by mistake.
+- The report and `ptl eval errors` refuse to mix the two ways, and the report
+  doesn't compare a full set with a subset that was spoken the other way. The
+  scaling study speaks numbers as written, and its curve refuses anything else.
+- **Only the speech changes, not the scoring.** Sentence and transcript are
+  compared as written, so the error rates can be set beside earlier ones. Writing
+  the numbers of both as words would hardly matter: on the saved results it moved
+  the CER of the sentences with digits by at most 0.043, for real recordings and
+  the fine-tuned model in all eight languages.
+
+A sentence without digits is spoken from the same text either way.
+
 ## ASR transcripts and silence hallucinations
 
 Whisper's language is always forced. Both Whisper backends use the standard
@@ -107,6 +134,66 @@ The summary's `decoder` comes from the same notes: `mlx` or `torch` when that ra
 the speech transformer for every clip, `mixed` when both did, and null when it
 isn't known for a clip. So it stays right when a later run scores clips that an
 earlier one made.
+
+## What the remaining errors consist of
+
+`ptl eval errors` breaks the errors in saved results down by kind of sentence and
+clip. It reads `<lang>.json`, `<lang>.utts.jsonl` and the test sentences, and
+loads no model and no audio:
+
+```
+ptl eval errors --results results/eval --items-dir data/eval/fleurs100 --out results/error-breakdown.md
+```
+
+Without `--out` it prints the page, and `--langs uk,ta` picks languages. It works
+out every error rate again from the sentence and the transcript, and stops if one
+differs from the saved row, so results can't be read against the wrong
+sentences. It also refuses to put languages with different stop rules or
+recogniser settings on one page.
+
+| Table | What it shows |
+| --- | --- |
+| Sentences with digits | CER of the sentences that contain a digit and of the others |
+| Numbers that arrive | How many of the numbers in the sentences stand in the transcript as the same digits |
+| Sentences with words in Latin letters | The same split for Latin words; Romanian and Vietnamese are left out, because they are written in Latin letters |
+| Sentence length | CER of the shortest, middle and longest third of each language's sentences |
+| Clips cut short or running over | Clips under 60% and over 200% of the real recording's length, and clips cut off: under 60% with a CER above 0.25, as in `docs/evidence/stop-rule.md` |
+| Kinds of errors | Wrong, missing and extra characters, and the CER with all spaces left out |
+
+The real recordings are in the tables too, because the recogniser makes mistakes
+of its own. Two columns need an explanation:
+
+- **Beyond the recordings** is the difference between the two groups of sentences
+  minus the same difference in the real recordings. What is left can't be
+  explained by the recogniser finding those sentences harder.
+- **Adds to the CER** is the CER of all sentences minus the CER of those outside
+  the group: how much lower the error rate would be if the group were as good as
+  the rest.
+
+### How sure the numbers are
+
+Each table gives the number of sentences or clips behind its rows. Intervals are
+95% and come from 10,000 resamples of the sentences with a fixed seed. All seeds
+of a sentence stay together, and all systems share the same draws, so systems are
+compared on the same sentences. If none or all of the numbers are found,
+resampling would give an interval of no width; the exact binomial bound over the
+sentences is used instead.
+
+A group of fewer than 10 sentences gets no rate. A difference whose interval
+includes zero is shown as "not clear", with the interval. The counts of clips
+have no interval: they describe these clips and nothing more.
+
+### What it can't show
+
+- The groups overlap. A sentence with digits may also be long or cut off, and the
+  tables don't separate these causes.
+- A number counts as found only if it is written with the same digits. The
+  recogniser sometimes writes a correctly spoken number as a word, so only the
+  distance to the recordings says something about the speech.
+- A clip counts as cut off partly because of its CER, so the share of errors in
+  those clips describes them and isn't the gain to expect from a fix.
+- There are many comparisons on one page. About one in twenty looks clear by
+  chance.
 
 ## Code-switching evaluation (FR-2.4)
 

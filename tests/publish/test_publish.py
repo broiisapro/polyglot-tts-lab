@@ -10,7 +10,8 @@ import pytest
 from typer.testing import CliRunner
 
 from polyglot_tts.cli import app
-from polyglot_tts.config import LANGUAGES, load_language_configs
+from polyglot_tts.config import LANGUAGES, load_language_configs, load_model_config
+from polyglot_tts.eval.report import load_summaries
 from polyglot_tts.publish import card as publish_card
 from polyglot_tts.publish import plan as publish_plan
 from polyglot_tts.publish import publisher
@@ -165,7 +166,7 @@ def test_publish_uses_hf_api_for_plan_and_card(
     assert commit["repo_type"] == "model"
     assert commit["commit_message"]
     operations = list(commit["operations"])
-    assert len(operations) == len(result.plan.items) + 1
+    assert len(operations) == len(result.plan.items) + 2
     uploaded = {operation.path_in_repo: operation.path_or_fileobj for operation in operations}
     for item in result.plan.items:
         assert str(uploaded[item.repo_path]) == str(item.source)
@@ -255,7 +256,16 @@ def test_cli_dry_run_writes_card_and_plan_without_network(
     assert plan["languages"] == ["pa", "ta"]
 
 
-def test_cli_dry_run_works_on_fixture_results_without_artifacts(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("missing", "message"),
+    [("adapters", "no trained adapters found"), ("tokenizer", "no tokenizer files found")],
+)
+def test_dry_run_refuses_what_the_real_run_would_refuse(
+    tmp_path: Path, missing: str, message: str
+) -> None:
+    adapters, tokenizer = workspace(tmp_path)
+    paths = {"adapters": adapters, "tokenizer": tokenizer}
+    paths[missing] = tmp_path / "nothing-here"
     out = tmp_path / "out"
     result = runner.invoke(
         app,
@@ -267,19 +277,16 @@ def test_cli_dry_run_works_on_fixture_results_without_artifacts(tmp_path: Path) 
             "--repo-id",
             REPO_ID,
             "--adapters-dir",
-            str(tmp_path / "missing-adapters"),
+            str(paths["adapters"]),
             "--tokenizer-dir",
-            str(tmp_path / "missing-tokenizer"),
+            str(paths["tokenizer"]),
             "--results",
             str(FIXTURE_RESULTS),
         ],
     )
-    assert result.exit_code == 0, result.output
-    card = (out / "README.md").read_text(encoding="utf-8")
-    assert f"hf://{REPO_ID}/pa" in card
-    plan = json.loads((out / "upload-plan.json").read_text(encoding="utf-8"))
-    assert plan["files"] == []
-    assert plan["languages"] == []
+    assert result.exit_code == 1
+    assert message in result.stderr
+    assert not out.exists()
 
 
 def test_card_data_source_bullets_are_generated_from_configs() -> None:
@@ -480,3 +487,93 @@ def test_hidden_files_are_not_uploaded(tmp_path: Path) -> None:
     paths = [item.repo_path for item in plan.items]
     assert "pa/meta.json" in paths
     assert not [path for path in paths if "/." in path]
+
+
+def rendered_card(uploaded: tuple[str, ...] = ("pa", "uk")) -> str:
+    return publish_card.generate_card(
+        repo_id=REPO_ID, results=FIXTURE_RESULTS, uploaded_languages=uploaded
+    )
+
+
+def section(card: str, heading: str) -> str:
+    return card.split(f"## {heading}\n", 1)[1].split("\n## ", 1)[0]
+
+
+def test_card_credits_fleurs_the_way_cc_by_asks() -> None:
+    credits = section(rendered_card(), "Credits")
+    for required in (
+        "Google",
+        "https://huggingface.co/datasets/google/fleurs",
+        "https://creativecommons.org/licenses/by/4.0/",
+        "Conneau, A.",
+        "https://arxiv.org/abs/2205.12446",
+        "Changes made",
+        "without warranties",
+        "does not endorse",
+    ):
+        assert required in credits
+    assert "`pa`, `ta`, `bn`, `ur`, `fa`, `vi`, `ro`" in credits
+
+
+def test_card_credits_common_voice_for_the_language_trained_on_it() -> None:
+    credits = section(rendered_card(), "Credits")
+    line = next(line for line in credits.splitlines() if line.startswith("- **Common Voice"))
+    assert "v27.0" in line
+    assert "`uk`" in line
+    assert "https://creativecommons.org/publicdomain/zero/1.0/" in line
+    assert "https://aclanthology.org/2020.lrec-1.520/" in line
+    assert "identify" in line
+
+
+def test_card_credits_the_base_model_and_its_sentences_source() -> None:
+    credits = section(rendered_card(), "Credits")
+    assert "Resemble AI" in credits
+    assert "https://github.com/resemble-ai/chatterbox" in credits
+    assert "FLoRes" in credits
+    assert "CC-BY-SA-4.0" in credits
+
+
+def test_card_credits_only_the_sources_that_were_trained_on() -> None:
+    configs = {
+        code: config.model_copy(update={"train_source": "fleurs"})
+        for code, config in load_language_configs(Path("configs/languages")).items()
+    }
+    card = publish_card.render_model_card(
+        repo_id=REPO_ID,
+        model_config=load_model_config(publish_card.DEFAULT_MODEL_CONFIG),
+        language_configs=configs,
+        summaries=load_summaries(FIXTURE_RESULTS),
+    )
+    assert "Common Voice" not in section(card, "Credits")
+
+
+def assert_both_notices(licence: str) -> None:
+    assert "Copyright (c) 2026 Moksh Siruvani" in licence
+    assert "Copyright (c) 2025 Resemble AI" in licence
+    assert licence.count("Permission is hereby granted") == 2
+    assert licence.count("shall be included in all") == 2
+
+
+def test_published_repository_carries_the_base_model_notice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_hub: list[FakeHfApi]
+) -> None:
+    monkeypatch.setattr(publisher, "get_token", lambda: "hf_from_login")
+    publish(tmp_path, repo_id=REPO_ID)
+    commit = next(args for name, args in fake_hub[0].calls if name == "create_commit")
+    uploaded = {op.path_in_repo: op.path_or_fileobj for op in commit["operations"]}
+    assert_both_notices(uploaded["LICENSE"].decode("utf-8"))
+
+
+def test_dry_run_writes_the_licence_it_would_upload(tmp_path: Path) -> None:
+    result = dry_run_cli(tmp_path)
+    assert result.exit_code == 0, result.output
+    out = tmp_path / "out"
+    assert_both_notices((out / "LICENSE").read_text(encoding="utf-8"))
+    plan = json.loads((out / "upload-plan.json").read_text(encoding="utf-8"))
+    assert plan["licence"] == {"source": str(out / "LICENSE"), "path": "LICENSE"}
+
+
+def test_card_does_not_say_training_used_the_preset_voice() -> None:
+    voice = section(rendered_card(), "Voice policy and watermark")
+    assert "trained against the bundled preset voice" not in voice
+    assert "voice of the speaker in that recording" in voice

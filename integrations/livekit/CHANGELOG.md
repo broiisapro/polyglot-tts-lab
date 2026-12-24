@@ -17,3 +17,8 @@
   the user's choice. Live mode uses a module-level entrypoint, reads provider
   choices from `POLYGLOT_STT_PROVIDER` / `POLYGLOT_LLM_PROVIDER`, passes TTS
   options via `POLYGLOT_TTS_*`, and runs LiveKit's CLI in `dev` mode.
+- `update_options()` changes language, voice, system or seed within a session.
+- A reply carries on when the connection goes between two of its sentences.
+- Text with no letter or digit is no longer sent, so an emoji or a lone
+  ellipsis is not an error.
+- `aclose()` closes the streams that are still open.

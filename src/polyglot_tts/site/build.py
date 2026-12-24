@@ -47,11 +47,6 @@ STATIC_DIR = PACKAGE_DIR / "static"
 INDEX_TEMPLATE = "index.html.j2"
 STYLESHEET = "site.css"
 
-FLEURS_ATTRIBUTION = (
-    "Sentence text and reference recordings come from the FLEURS dataset "
-    "(google/fleurs) by Google, licensed CC-BY-4.0. Audio in the grid is "
-    "synthesised by the two systems; it is not FLEURS audio."
-)
 PRESET_VOICES_NOTICE = (
     "Every clip uses the bundled preset voice. The lab accepts no reference "
     "audio anywhere: there is no upload box, no voice-cloning input and no "
@@ -639,7 +634,6 @@ def build_site(
         repo_url=repo_url,
         report_url=f"{repo_url}/blob/main/results/REPORT.md",
         adapters_url=adapters_url,
-        fleurs_attribution=FLEURS_ATTRIBUTION,
         preset_voices_notice=PRESET_VOICES_NOTICE,
     )
     (out / "index.html").write_text(payload, encoding="utf-8")

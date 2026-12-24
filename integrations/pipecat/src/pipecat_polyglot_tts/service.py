@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import uuid
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
@@ -20,6 +21,7 @@ from pipecat.services.tts_service import WebsocketTTSService
 from pipecat.transcriptions.language import Language
 from pipecat.utils.tracing.service_decorators import traced_tts
 from pipecat.utils.types import NOT_GIVEN, NotGiven
+from websockets.exceptions import ConnectionClosed
 from websockets.protocol import State
 
 LANGUAGES: tuple[str, ...] = ("pa", "ta", "bn", "ur", "fa", "uk", "vi", "ro")
@@ -37,6 +39,8 @@ NON_RETRYABLE_CODES: frozenset[str] = frozenset(
 
 STREAM_PATH = "/v1/stream"
 CANCEL_ACK_TIMEOUT_S = 5.0
+# The longest silence from the server, between two messages of one request.
+RESPONSE_TIMEOUT_S = 30.0
 
 
 def split_text(text: str, limit: int = MAX_TEXT_CHARS) -> list[str]:
@@ -68,6 +72,11 @@ def split_text(text: str, limit: int = MAX_TEXT_CHARS) -> list[str]:
     if remaining:
         pieces.append(remaining)
     return pieces
+
+
+def _has_words(text: str) -> bool:
+    """Whether there is a letter or digit to speak; the server refuses text without."""
+    return any(char.isalnum() for char in text)
 
 
 def _websocket_url(url: str) -> str:
@@ -142,6 +151,8 @@ class _Request:
     done: asyncio.Event = field(default_factory=asyncio.Event)
     cancelled: bool = False
     received_audio: bool = False
+    lost: bool = False
+    heard_at: float = field(default_factory=time.monotonic)
     ack_task: asyncio.Task[None] | None = None
 
 
@@ -160,6 +171,12 @@ class PolyglotTTSService(WebsocketTTSService):
     end before it is sent. An interruption sends ``{"type": "cancel"}`` for the
     active request, drops late audio chunks for it, and keeps the connection
     open for the next request.
+
+    A lost connection is reopened, at the latest by the next request. A request
+    that was cut off before any audio arrived is sent once more; one cut off
+    after that is reported as an error, not spoken twice. A server that sends
+    nothing for 30 seconds is reported too, so a reply always ends. Text with
+    no letter or digit, such as an emoji on its own, is not sent.
 
     The server's voices are preset only; text is limited to 400 characters.
 
@@ -230,6 +247,8 @@ class PolyglotTTSService(WebsocketTTSService):
         self._connect_lock = asyncio.Lock()
         self._active_request: _Request | None = None
         self._flushed_contexts: set[str] = set()
+        self._reading: Any = None
+        self._reopened_unused = False
 
     def can_generate_metrics(self) -> bool:
         """Check whether this service can generate processing metrics.
@@ -250,6 +269,11 @@ class PolyglotTTSService(WebsocketTTSService):
             ``ro``, or ``None`` when the language is not supported.
         """
         return _language_code(language)
+
+    async def _transform_text(self, text: str, text_type: str) -> str | None:
+        """Drop text with nothing to say before an audio context is opened for it."""
+        prepared = await super()._transform_text(text, text_type)
+        return prepared if prepared and _has_words(prepared) else None
 
     # -- Data helpers -------------------------------------------------------
 
@@ -393,6 +417,18 @@ class PolyglotTTSService(WebsocketTTSService):
         finally:
             self._finish_request(request)
 
+    async def _wait_for_response(self, request: _Request) -> bool:
+        """Wait for a request to end; False if the server went quiet instead."""
+        while not request.done.is_set():
+            remaining = request.heard_at + RESPONSE_TIMEOUT_S - time.monotonic()
+            if remaining <= 0:
+                return False
+            try:
+                await asyncio.wait_for(request.done.wait(), remaining)
+            except TimeoutError:
+                pass  # something may have arrived meanwhile
+        return True
+
     async def _wait_for_request_slot(self) -> None:
         """Wait until no other request is active on the connection."""
         while self._active_request is not None:
@@ -494,51 +530,81 @@ class PolyglotTTSService(WebsocketTTSService):
             None: Audio arrives from the websocket receive loop.
         """
         try:
-            pieces = split_text(text)
+            pieces = [piece for piece in split_text(text) if _has_words(piece)]
             if not pieces:
                 yield None
                 return
-            for index, piece in enumerate(pieces):
-                await self._wait_for_request_slot()
-                if not self.audio_context_available(context_id):
-                    if index == 0:
-                        yield None
-                    return
-                if not self._is_websocket_open():
-                    await self._connect()
-                if not self._is_websocket_open():
-                    await self._close_context(context_id)
-                    if index == 0:
-                        yield ErrorFrame(error=f"{self}: unable to connect to {self._url}")
-                    return
+            started = False
+            for piece in pieces:
+                retried = False
+                while True:
+                    await self._wait_for_request_slot()
+                    if not self.audio_context_available(context_id):
+                        if not started:
+                            yield None
+                        return
+                    if not self._is_websocket_open():
+                        await self._connect()
+                    if not self._is_websocket_open():
+                        await self._close_context(context_id)
+                        if not started:
+                            yield ErrorFrame(error=f"{self}: unable to connect to {self._url}")
+                        return
 
-                request = _Request(request_id=uuid.uuid4().hex, context_id=context_id)
-                self._active_request = request
-                sent = False
-                try:
-                    await self._send_json(self._payload(request.request_id, piece))
-                    sent = True
-                    await self.start_tts_usage_metrics(piece)
-                except asyncio.CancelledError:
-                    if not sent:
+                    request = _Request(request_id=uuid.uuid4().hex, context_id=context_id)
+                    self._active_request = request
+                    sent = False
+                    try:
+                        await self._send_json(self._payload(request.request_id, piece))
+                        sent = True
+                        await self.start_tts_usage_metrics(piece)
+                    except asyncio.CancelledError:
+                        if not sent:
+                            self._finish_request(request)
+                        else:
+                            await self._mark_request_cancelled(request)
+                        raise
+                    except ConnectionClosed as e:
                         self._finish_request(request)
-                    else:
+                        if not retried:
+                            retried = True
+                            continue
+                        await self._close_context(context_id)
+                        await self.push_error(error_msg=f"{self}: send error: {e}", exception=e)
+                        return
+                    except Exception as e:  # noqa: BLE001 - surface transport failures as errors
+                        self._finish_request(request)
+                        await self._close_context(context_id)
+                        await self.push_error(error_msg=f"{self}: send error: {e}", exception=e)
+                        return
+                    if not started:
+                        started = True
+                        yield None
+                    try:
+                        answered = await self._wait_for_response(request)
+                    except asyncio.CancelledError:
                         await self._mark_request_cancelled(request)
-                    raise
-                except Exception as e:  # noqa: BLE001 - surface transport failures as errors
-                    self._finish_request(request)
-                    await self._close_context(context_id)
-                    await self.push_error(error_msg=f"{self}: send error: {e}", exception=e)
-                    return
-                if index == 0:
-                    yield None
-                try:
-                    await request.done.wait()
-                except asyncio.CancelledError:
-                    await self._mark_request_cancelled(request)
-                    raise
-                if request.cancelled or not self.audio_context_available(context_id):
-                    return
+                        raise
+                    if not answered:
+                        await self._close_context(context_id)
+                        await self.push_error(
+                            error_msg=f"{self}: no response from the server "
+                            f"for {RESPONSE_TIMEOUT_S:g}s"
+                        )
+                        # A new connection, so nothing late reaches the next reply.
+                        await self._swap_transport()
+                        return
+                    if request.cancelled or not self.audio_context_available(context_id):
+                        return
+                    if not request.lost:
+                        break
+                    if request.received_audio or retried:
+                        await self._close_context(context_id)
+                        await self.push_error(
+                            error_msg=f"{self}: connection lost before the audio ended"
+                        )
+                        return
+                    retried = True
         except asyncio.CancelledError:
             raise
         except Exception as e:  # noqa: BLE001 - never leave the context open on failure
@@ -554,22 +620,68 @@ class PolyglotTTSService(WebsocketTTSService):
         report_error: Any,
         error: Exception | None = None,
     ) -> bool:
-        """Stop on a graceful idle close; the next request reconnects on demand."""
-        if error is None and self._active_request is None and not self._disconnecting:
-            websocket = self._websocket
-            protocol = getattr(websocket, "protocol", None) if websocket is not None else None
-            server_closed = (
-                getattr(protocol, "close_rcvd_then_sent", False) is True
-                and getattr(websocket, "close_code", None) == 1000
-            )
-            if server_closed:
-                logger.debug(f"{self}: server closed the idle connection; reconnecting on demand")
+        """Reopen a lost connection once, without ever writing the service off.
+
+        The base class retries a few times and then marks the service unusable
+        for good, which a server that is restarting and loading its models
+        outlasts. Here one quiet attempt is made; after that the next request
+        connects.
+
+        Returns:
+            True when the receive loop has an open connection to read.
+        """
+        if self._disconnecting:
+            return False
+        if self._is_websocket_open():
+            if self._websocket is not self._reading:
+                return True  # already replaced; go on with the new one
+            return await super()._maybe_try_reconnect(error_message, report_error, error)
+
+        websocket = self._websocket
+        protocol = getattr(websocket, "protocol", None) if websocket is not None else None
+        idle_close = (
+            error is None
+            and self._active_request is None
+            and getattr(protocol, "close_rcvd_then_sent", False) is True
+            and getattr(websocket, "close_code", None) == 1000
+        )
+        if idle_close:
+            logger.debug(f"{self}: server closed the idle connection; reconnecting on demand")
+            return False
+
+        request = self._active_request
+        if request is not None:
+            request.lost = True
+            self._finish_request(request)
+        if not self._reconnect_on_error:
+            return await super()._maybe_try_reconnect(error_message, report_error, error)
+        logger.warning(error_message)
+        await self._call_event_handler("on_disconnected")
+        # Decided under the lock, and the task forgotten there: a request that
+        # is waiting to connect must see that nothing will read its socket.
+        async with self._connect_lock:
+            if self._is_websocket_open():
+                return True
+            if self._reopened_unused:
+                # A server that drops every new connection is not chased.
+                self._receive_task = None
                 return False
-        return await super()._maybe_try_reconnect(error_message, report_error, error)
+            try:
+                self._websocket = await self._websocket_connect(self._url)
+            except Exception as e:  # noqa: BLE001 - the next request tries again
+                logger.debug(f"{self}: reconnect failed, the next request tries again: {e}")
+                self._websocket = None
+                self._receive_task = None
+                return False
+            self._reopened_unused = True
+            await self._call_event_handler("on_connected")
+        return True
 
     async def _receive_messages(self) -> None:
         """Dispatch server JSON messages and binary audio chunks."""
-        async for message in self._get_websocket():
+        self._reading = self._get_websocket()
+        async for message in self._reading:
+            self._reopened_unused = False
             if isinstance(message, bytes):
                 await self._handle_audio_chunk(message)
             else:
@@ -582,6 +694,7 @@ class PolyglotTTSService(WebsocketTTSService):
         request = self._active_request
         if request is None or request.cancelled:
             return
+        request.heard_at = time.monotonic()
         if not self.audio_context_available(request.context_id):
             return
         if not request.received_audio:
@@ -611,6 +724,7 @@ class PolyglotTTSService(WebsocketTTSService):
         if kind == "start":
             request = self._match_request(request_id)
             if request is not None:
+                request.heard_at = time.monotonic()
                 sample_rate = payload.get("sample_rate", SAMPLE_RATE)
                 if isinstance(sample_rate, int) and sample_rate > 0:
                     request.sample_rate = sample_rate

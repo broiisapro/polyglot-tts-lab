@@ -132,6 +132,21 @@ def test_rater_page_serves_clips_but_not_the_key(kit: KitFixture) -> None:
         assert forbidden not in (kit.page_dir / "rater.js").read_text(encoding="utf-8")
 
 
+def test_rater_page_credits_the_dataset_it_plays(kit: KitFixture) -> None:
+    html = (kit.page_dir / "index.html").read_text(encoding="utf-8")
+    footer = " ".join(html.split("<footer", 1)[1].split("</footer>", 1)[0].split())
+    for needed in (
+        "FLEURS dataset by Google",
+        "huggingface.co/datasets/google/fleurs",
+        "CC BY 4.0",
+        "creativecommons.org/licenses/by/4.0",
+        "converted to MP3",
+    ):
+        assert needed in footer
+    # The credit must not tell a rater that some clips are people speaking.
+    assert not re.search(r"recording|real|human|speaker", footer, re.IGNORECASE)
+
+
 def test_missing_gt_audio_is_rejected(tmp_path: Path) -> None:
     eval_dir = tmp_path / "eval"
     write_eval_subset(eval_dir, "ta", 2, with_audio=False)

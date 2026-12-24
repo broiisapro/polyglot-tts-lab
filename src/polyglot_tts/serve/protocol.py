@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic_core import PydanticCustomError
 
 from polyglot_tts.text.normalize import has_words
 
@@ -28,6 +29,7 @@ type ErrorCode = Literal[
     "unknown_voice",
     "unsupported_language",
     "text_too_long",
+    "nothing_to_say",
     "busy",
     "cancelled",
     "internal",
@@ -36,7 +38,7 @@ type ErrorCode = Literal[
 
 def _speakable(text: str) -> str:
     if not has_words(text):
-        raise ValueError("nothing to say, there is no letter or digit")
+        raise PydanticCustomError("nothing_to_say", "nothing to say, there is no letter or digit")
     return text
 
 

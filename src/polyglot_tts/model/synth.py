@@ -57,6 +57,7 @@ from polyglot_tts.model.repetition import (
 )
 from polyglot_tts.model.voices import ANCHOR_LANGUAGE, Voice
 from polyglot_tts.text.normalize import has_words, normalize_source_text
+from polyglot_tts.text.numbers import spell_out_numbers
 from polyglot_tts.types import Audio, FloatArray, SynthRequest, SynthResult
 
 if TYPE_CHECKING:
@@ -64,6 +65,7 @@ if TYPE_CHECKING:
 
 SAMPLE_RATE = 24000
 MAX_TEXT_CHARS = 400
+MAX_SPOKEN_CHARS = 1000  # once numbers are written as words
 LEFT_CONTEXT_TOKENS = 25
 FADE_MS = 20
 WATERMARK_SAMPLE_RATE = 24000
@@ -335,6 +337,7 @@ class ChatterboxSynth:
         row_table: rows.TextRowTable | None = None,
         repetition_stop: RepetitionStopValue | None = None,
         decoder: DecoderChoice | None = None,
+        spell_out_numbers: bool | None = None,
     ) -> None:
         bundle = (
             load_chatterbox(source, device=device) if isinstance(source, ModelConfig) else source
@@ -346,6 +349,9 @@ class ChatterboxSynth:
                 repetition_stop = getattr(bundle, "repetition_stop", None)
         self._repetition_rule: RepetitionStopRule = parse_repetition_stop(repetition_stop)
         self.repetition_stop: RepetitionStopValue = self._repetition_rule.canonical()
+        if spell_out_numbers is None:
+            spell_out_numbers = isinstance(source, ModelConfig) and source.spell_out_numbers
+        self.spell_out_numbers = spell_out_numbers
         self._bundle = bundle
         self.t3 = bundle.t3
         self.s3gen = bundle.s3gen
@@ -526,6 +532,11 @@ class ChatterboxSynth:
             raise TextTooLongError(
                 f"text is {len(req.text)} characters; the limit is {MAX_TEXT_CHARS}"
             )
+        if self.spell_out_numbers and len(spoken := self._spoken_text(req)) > MAX_SPOKEN_CHARS:
+            raise TextTooLongError(
+                f"text is {len(spoken)} characters with its numbers written as words; "
+                f"the limit is {MAX_SPOKEN_CHARS}"
+            )
         return voice
 
     def _adapter_language_dir(self, language: str) -> Path:
@@ -704,10 +715,14 @@ class ChatterboxSynth:
             emotion_adv=(emotion.clone() if torch.is_tensor(emotion) else emotion),
         )
 
-    def _text_tokens(self, req: SynthRequest) -> torch.Tensor:
-        # All synthesis paths share this encoder: fold text to NFC and the
-        # language's canonical source letters before tokenizing.
+    def _spoken_text(self, req: SynthRequest) -> str:
+        """NFC text in the language's canonical letters, numbers as words if asked."""
         text = normalize_source_text(req.text, req.language)
+        return spell_out_numbers(text, req.language) if self.spell_out_numbers else text
+
+    def _text_tokens(self, req: SynthRequest) -> torch.Tensor:
+        # All synthesis paths share this encoder.
+        text = self._spoken_text(req)
         key = (req.system, req.language, text)
         cached = self._token_cache.get(key)
         if cached is not None:

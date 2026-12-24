@@ -181,3 +181,17 @@ def test_a_page_without_clips_promises_nothing_it_cannot_play(tmp_path: Path) ->
     assert "Press play" not in text
     assert "no sound clips on this page yet" in text
     assert "scores are in the report" in text
+
+
+def test_the_dataset_credit_links_to_its_source_and_licence(page: Page) -> None:
+    links = {
+        element.attrs.get("href")
+        for element in page.tags("a")
+        if any(parent.tag == "footer" for parent in element.ancestors)
+    }
+    assert links == {
+        "https://huggingface.co/datasets/google/fleurs",
+        "https://creativecommons.org/licenses/by/4.0/",
+    }
+    assert ">FLEURS</a>" in page.html
+    assert ">CC-BY-4.0</a>" in page.html

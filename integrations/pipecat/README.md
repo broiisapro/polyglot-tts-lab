@@ -101,6 +101,11 @@ WebSocket connection stays open for the next request. Because the server
 handles one active request per connection, sentences in a turn are sent one
 after another.
 
+### Text with nothing to say
+
+Text with no letter or digit, such as an emoji or a lone ellipsis, is not sent
+to the server and is not an error.
+
 ### Errors
 
 Server error codes are surfaced as Pipecat `ErrorFrame`s (pushed upstream) and
@@ -115,8 +120,11 @@ close the affected audio context with `TTSStoppedFrame`:
 | `internal` | Other server-side validation or request failures |
 | `cancelled` | Expected acknowledgement of a client cancel (not an error frame) |
 
-Connection failures are reported as `ErrorFrame`s and the service reconnects
-with Pipecat's websocket backoff when a connection drops.
+A dropped connection is reopened at once or, if the server is away, by the next
+request, so a server restart does not end the session. A request cut off before
+any audio is sent once more; one cut off later is reported as an `ErrorFrame`
+and not repeated. Connection failures are reported as `ErrorFrame`s, and
+Pipecat marks a service unusable after three replies in a row without audio.
 
 ## Foundational example
 

@@ -12,3 +12,8 @@
 - Single-file foundational example (`examples/foundational.py`) with
   `--text-only-check` (`PIPECAT OK frames=<n>` / `PIPECAT OK frames>0`) and WAV
   output mode.
+- A server restart or a dropped connection no longer ends the session: the next
+  request reconnects, and a request cut off before any audio is sent again.
+- A reply cut off part way is reported as an error.
+- Text with no letter or digit is no longer sent, so an emoji or a lone
+  ellipsis is not an error.

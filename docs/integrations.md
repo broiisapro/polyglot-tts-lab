@@ -80,8 +80,10 @@ Server to client:
   message announces the rate and format so clients can adapt rather than assume.
 - **No alignment data.** The protocol carries no word or character timestamps.
 - **Invalid text edge case.** Text longer than 400 characters maps to
-  `text_too_long`. Empty text is rejected by schema validation and arrives as
-  `internal` with a validation message; clients should not send empty text.
+  `text_too_long`. Text with no letter or digit (empty, only punctuation, only
+  an emoji) is rejected by schema validation and arrives as `internal` with a
+  validation message, the same code as a server fault. Both integrations leave
+  such text out instead of sending it.
 - **Watermark.** Every real-engine output is watermarked before it reaches the
   server; `end.watermarked` reports it. Clients do not watermark again.
 
@@ -241,12 +243,31 @@ previous response's end before the next is sent, so audio stays contiguous.
 | `busy` | `ErrorFrame`; can also mean the bounded server queue is full, even when requests are serialized per connection |
 | `cancelled` | Expected acknowledgement of a client cancel; no `ErrorFrame` |
 | `internal` | `ErrorFrame` with the server message |
-| websocket drop / connect failure | `WebsocketService` reconnect with exponential backoff and `on_connection_error`; `ErrorFrame` if reconnection fails |
+| websocket drop / connect failure | One immediate reconnect, then the next request connects (see below); `ErrorFrame` for audio that could not be spoken |
 
 Errors found on the receive loop are reported upstream with
 `push_error_frame(ErrorFrame(...))` (or the audio-context error path) and close
 the affected context with `TTSStoppedFrame` so the pipeline does not stall
 waiting for audio.
+
+### Lost connections (Pipecat)
+
+`WebsocketService` retries a lost connection three times with backoff and then
+marks the service unusable for the rest of the session. A local server that
+restarts and loads its models takes longer than that, so the service overrides
+`_maybe_try_reconnect`:
+
+- One reconnect is tried at once. If it fails, the next request connects. A new
+  connection that drops before carrying any message is not chased either.
+- A request cut off before its first audio frame is sent once more.
+- A request cut off after that is reported with an `ErrorFrame` ("connection
+  lost before the audio ended") and the rest of that reply is dropped. It is
+  not sent again, which would repeat audio.
+- A reply spoken while the server is away reports an error and ends. Pipecat's
+  own rule still applies: three replies in a row without any audio mark the
+  service unusable (`max_consecutive_zero_audio_contexts`).
+
+With `reconnect_on_error=False` the base behaviour is kept.
 
 ## LiveKit Agents
 
@@ -353,6 +374,17 @@ plugin declares `sample_rate=24000` and `num_channels=1`, matching the server's
 without conversion. Consumers that need another rate (for example a 48 kHz room
 track) resample the frames downstream with `rtc.AudioResampler` or the audio
 output path; the plugin does not resample.
+
+### A session over time (LiveKit)
+
+- `update_options(language=..., voice_id=..., system=..., seed=...)` changes how
+  later streams speak. A stream keeps the options it was created with.
+- A stream holds one connection while the reply is written. If it has gone by
+  the next sentence (the server restarted, or closed it as idle after 60 s), the
+  plugin opens another and sends that sentence.
+- Text with no letter or digit is not sent. A reply made only of such text plays
+  10 ms of silence, because the base class fails a reply that produced no audio.
+- `TTS.aclose()` closes the streams that are still open.
 
 ### Cancellation and errors (LiveKit)
 

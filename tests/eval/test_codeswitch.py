@@ -9,6 +9,7 @@ from pathlib import Path
 import pytest
 from typer.testing import CliRunner
 
+from polyglot_tts.eval import cli as eval_cli
 from polyglot_tts.eval.cli import app as eval_app
 from polyglot_tts.eval.codeswitch import (
     CodeSwitchResult,
@@ -164,7 +165,10 @@ def test_load_codeswitch_set_validates_rows(tmp_path: Path) -> None:
         load_codeswitch_set(dup_path)
 
 
-def test_codeswitch_evaluation_with_fake_engine(tmp_path: Path) -> None:
+def test_codeswitch_evaluation_with_fake_engine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(eval_cli, "DEFAULT_ADAPTERS_DIR", tmp_path / "adapters")
     rows = make_rows()
     items_path = write_set(tmp_path, rows)
     asr_path = write_recorded_asr(

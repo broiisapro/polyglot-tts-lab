@@ -136,6 +136,7 @@ class EvaluationContext:
     git_sha: str = "unknown"
     created_at: str | None = None
     repetition_stop: int | str = 2
+    spell_out_numbers: bool = False
 
 
 def seed_for_utt(utt_id: str) -> int:
@@ -274,6 +275,12 @@ def repetition_audio_root(audio_root: str | Path, repetition_stop: int | str) ->
         return root
     slug = str(canonical).replace("@", "-")
     return root / f"repetition-{slug}"
+
+
+def words_audio_root(audio_root: str | Path, spell_out_numbers: bool) -> Path:
+    """Keep clips whose numbers were spoken from words apart from the others."""
+    root = Path(audio_root)
+    return root / "numbers-as-words" if spell_out_numbers else root
 
 
 def load_eval_items(path: str | Path) -> list[EvalItem]:
@@ -747,6 +754,7 @@ def run_evaluation(
         adapter=context.adapter,
         base_model=context.base_model,
         repetition_stop=normalize_repetition_stop(context.repetition_stop),
+        spell_out_numbers=context.spell_out_numbers,
         decoder=clips_decoder(
             items, systems, audio_root=audio_root, ft_audio_root=ft_audio_root, seeds=seeds
         ),

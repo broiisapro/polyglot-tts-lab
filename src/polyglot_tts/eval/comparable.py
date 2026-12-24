@@ -20,6 +20,8 @@ def differences(first: EvalSummary, second: EvalSummary) -> list[str]:
         second.repetition_stop
     ):
         found.append("stop rule")
+    if first.spell_out_numbers != second.spell_out_numbers:
+        found.append("way of speaking numbers")
     if first.adapter.sha256 != second.adapter.sha256:
         found.append("adapter")
     if first.voice_id != second.voice_id:

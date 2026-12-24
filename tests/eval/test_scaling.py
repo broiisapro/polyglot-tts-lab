@@ -104,6 +104,19 @@ def test_scaling_schema_and_loader_validate_files(tmp_path: Path) -> None:
     assert points["pa"][0][0].name == "pa-10h.json"
 
 
+@pytest.mark.parametrize("folder", ["scaling", "eval"])
+def test_a_curve_with_numbers_spoken_from_words_is_refused(tmp_path: Path, folder: str) -> None:
+    results = copy_fixture_results(tmp_path)
+    path = add_scaling(results, "pa", 10.0, 0.12)
+    changed = [path] if folder == "scaling" else sorted((results / "eval").glob("*.json"))
+    for file in changed:
+        data = json.loads(file.read_text(encoding="utf-8"))
+        data.get("eval_summary", data)["spell_out_numbers"] = True
+        file.write_text(json.dumps(data), encoding="utf-8")
+    with pytest.raises(ValueError, match="speaks numbers as written"):
+        render_report(results, scaling=True)
+
+
 def test_scaling_loader_rejects_bad_files(tmp_path: Path) -> None:
     results = copy_fixture_results(tmp_path)
     bad_name = add_scaling(results, "pa", 10.0, 0.12, filename="pa-20h.json")

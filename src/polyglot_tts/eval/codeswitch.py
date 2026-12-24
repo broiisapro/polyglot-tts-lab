@@ -84,6 +84,8 @@ class CodeSwitchResult(BaseModel):
     adapter: AdapterInfo
     base_model: BaseModelInfo
     repetition_stop: int | str = 2
+    # Whether numbers were written as words before they were spoken.
+    spell_out_numbers: bool = False
     git_sha: str
     created_at: str
 
@@ -503,6 +505,7 @@ def run_codeswitch(
     git_sha: str,
     created_at: str | None = None,
     repetition_stop: int | str = 2,
+    spell_out_numbers: bool = False,
 ) -> tuple[CodeSwitchResult, list[CodeSwitchUtteranceScore]]:
     """Synthesise, release the model, score and build the result."""
     requested = tuple(system for system in systems if system != "gt")
@@ -542,6 +545,7 @@ def run_codeswitch(
         adapter=adapter,
         base_model=base_model,
         repetition_stop=repetition_stop,
+        spell_out_numbers=spell_out_numbers,
         git_sha=git_sha,
         created_at=created_at if created_at is not None else utc_now(),
     )

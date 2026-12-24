@@ -390,6 +390,8 @@ def _run_local_scale_unlocked(
         "audio_root": artifacts_root / "eval_audio",
         "results_dir": results_root,
         "adapter": str(adapter_dir),
+        # The study speaks numbers as written, whatever the model's setting becomes.
+        "spell_out_numbers": False,
     }
     if selected_device == "cuda":
         eval_kwargs["asr"] = CUDA_ASR

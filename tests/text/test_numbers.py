@@ -1,0 +1,203 @@
+"""Numbers are spelled out in every language, and nothing else changes.
+
+`spelled_numbers.json` holds the expected words for plain numbers. They come from
+ICU 79.1 (CLDR 49), which runs the same published rules with its own engine.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from pathlib import Path
+
+import pytest
+
+from polyglot_tts.config import LANGUAGES
+from polyglot_tts.text.numbers import spell_out_numbers
+from polyglot_tts.text.spellout import load_rules
+
+TABLE: dict[str, dict[str, str]] = json.loads(
+    (Path(__file__).parent / "spelled_numbers.json").read_text(encoding="utf-8")
+)
+DECIMAL_COMMA = {"uk", "vi", "ro"}
+
+
+def _plain(text: str) -> str:
+    return text.replace("\u02bc", "'")
+
+
+@pytest.mark.parametrize("lang", LANGUAGES)
+def test_plain_numbers_match_the_reference_table(lang: str) -> None:
+    assert len(TABLE[lang]) >= 40
+    for number, words in TABLE[lang].items():
+        written = number.replace(".", ",") if lang in DECIMAL_COMMA else number
+        assert spell_out_numbers(written, lang) == _plain(words), number
+
+
+@pytest.mark.parametrize("lang", LANGUAGES)
+def test_every_rule_refers_to_rules_that_exist(lang: str) -> None:
+    rules = load_rules(lang)
+    text = (Path("src/polyglot_tts/text/cldr") / f"{lang}.txt").read_text(encoding="utf-8")
+    for name in re.findall(r"[<>=](%[a-z%-]+)[<>=]", text):
+        assert name in rules.sets
+
+
+@pytest.mark.parametrize("lang", LANGUAGES)
+def test_text_without_digits_is_returned_unchanged(lang: str) -> None:
+    for text in (
+        "",
+        "  a - b,  c: d/e %  ",
+        "e\u0301 \u00e9 \u09df \u02bc \u2019 ½",
+        "x\u200cy\u00a0z\n",
+    ):
+        assert spell_out_numbers(text, lang) is text
+
+
+@pytest.mark.parametrize("lang", LANGUAGES)
+def test_the_text_around_a_number_is_kept(lang: str) -> None:
+    seven = _plain(TABLE[lang]["7"])
+    assert (
+        spell_out_numbers("  (~7),  e\u0301\u00a0«x»\n", lang)
+        == f"  (~{seven}),  e\u0301\u00a0«x»\n"
+    )
+
+
+@pytest.mark.parametrize("lang", LANGUAGES)
+@pytest.mark.parametrize("zero", [0x0660, 0x06F0, 0x0966, 0x09E6, 0x0A66, 0x0BE6, 0xFF10])
+def test_digits_of_other_scripts_say_the_same(lang: str, zero: int) -> None:
+    for number in ("7", "1967", "10:35"):
+        native = "".join(chr(zero + int(c)) if c.isdigit() else c for c in number)
+        assert spell_out_numbers(native, lang) == spell_out_numbers(number, lang)
+
+
+@pytest.mark.parametrize("lang", LANGUAGES)
+def test_forms_that_every_language_reads_alike(lang: str) -> None:
+    say = {number: _plain(words) for number, words in TABLE[lang].items()}
+
+    def spell(text: str) -> str:
+        return spell_out_numbers(text, lang)
+
+    # Thousands separators: the language's own, no-break spaces, and three zeros.
+    own = "." if lang in DECIMAL_COMMA else ","
+    assert spell(f"1{own}234{own}567") == say["1234567"]
+    assert spell("1\u00a0234\u202f567") == say["1234567"]
+    assert spell("40,000") == spell("40.000") == say["40000"]
+    # Times, scores, ranges and codes: the numbers one after the other.
+    assert spell("10:00") == say["10"]
+    assert spell("10:00-11:00") == f"{say['10']} - {say['11']}"
+    assert spell("3:2") == f"{say['3']} {say['2']}"
+    assert spell("9:42") == f"{say['9']} {say['42']}"
+    assert spell("10:05") == f"{say['10']} {say['0']} {say['5']}"
+    assert spell("6-6") == f"{say['6']} - {say['6']}"
+    assert spell("1–3") == f"{say['1']} - {say['3']}"
+    assert spell("7/11") == f"{say['7']} {say['11']}"
+    assert spell("1.2.3") == f"{say['1']} {say['2']} {say['3']}"
+    assert spell("007") == f"{say['0']} {say['0']} {say['7']}"
+    assert spell("1" * 20) == " ".join([say["1"]] * 20)
+    # Fractions, signs and letters.
+    assert spell("2½") == spell("2.5")
+    assert spell("−7") == spell("-7") == say["-7"]
+    assert spell("M7") == f"M {say['7']}"
+    assert spell("7mm") == f"{say['7']} mm"
+    # The full stop after a number ends the sentence.
+    assert spell("7.") == f"{say['7']}."
+    assert not any(c.isdigit() for c in spell("1,2,3 4.5.6 7:8:9 0,0 99999999999999999999 1/2/3"))
+
+
+CASES = {
+    "uk": {
+        "у 1966 році": "у тисяча дев'ятсот шістдесят шостому році",
+        "15 серпня 1940 року": "п'ятнадцять серпня тисяча дев'ятсот сорокового року",
+        "2009 рік": "дві тисячі дев'ятий рік",
+        "1000 років": "одна тисяча років",
+        "30 000 людей": "тридцять тисяч людей",
+        "у 2011 300 осіб": "у дві тисячі одинадцять триста осіб",
+        "2.4 ГГц": "дві цілих чотири десятих ГГц",
+        "5,0": "п'ять цілих нуль десятих",
+        "1%": "один відсоток",
+        "22 %": "двадцять два відсотки",
+        "12%": "дванадцять відсотків",
+        "2,5%": "дві цілих п'ять десятих відсотка",
+        "1800-х років": "тисяча вісьмисотих років",
+        "20-ти років": "двадцяти років",
+        "2-х": "двох",
+        "5-й": "п'ятий",
+        "3-го": "третього",
+        "53-річний Куомо": "п'ятдесятитрьохрічний Куомо",
+    },
+    "ro": {
+        "10 000 de oameni": "zece mii de oameni",
+        "30.000 de": "treizeci de mii de",
+        "6,5.": "șase virgulă cinci.",
+        "6.5": "șase virgulă cinci",
+        "1.234,5": "o mie două sute treizeci și patru virgulă cinci",
+        "35mm": "treizeci și cinci mm",
+        "al 2-lea": "al doilea",
+        "a 5-a": "a cincea",
+        "1%": "un procent",
+        "2%": "două procente",
+        "20%": "douăzeci de procente",
+        "21%": "douăzeci și unu de procente",
+        "112%": "o sută douăsprezece procente",
+    },
+    "vi": {
+        "30.000 con": "ba mươi nghìn con",
+        "2,4": "hai phẩy bốn",
+        "20%": "hai mươi phần trăm",
+        "thứ 2": "thứ hai",
+        "năm 2024": "năm hai nghìn không trăm hai mươi tư",
+    },
+    "ta": {
+        "1967இல்": "ஆயிரத்து தொள்ளாயிரத்து அறுபத்து ஏழில்",
+        "1537ல்": "ஆயிரத்து ஐநூற்று முப்பத்து ஏழில்",
+        "5வது": "ஐந்தாவது",
+        "2-வது": "இரண்டாவது",
+        "5ஆம்": "ஐந்தாம்",
+        "1000இல்": "ஆயிரம் இல்",
+        "1,00,000": "ஒரு லட்சம்",
+        "2.4Ghz": "இரண்டு புள்ளி நான்கு Ghz",
+        "20%": "இருபது சதவீதம்",
+    },
+    "bn": {
+        "৩ঃ২": "তিন দুই",
+        "৮০২.১১এন": "আটশো দুই দশমিক এক এক এন",
+        "৫টি": "পাঁচটি",
+        "৫ম": "পঞ্চম",
+        "20%": "কুড়ি শতাংশ",
+        "12,34,567": "বারো লাখ চৌত্রিশ হাজার পাঁচশো সাতষট্টি",
+    },
+    "pa": {
+        "5ਵੀਂ": "ਪੰਜਵੀਂ",
+        "20%": "ਵੀਹ ਪ੍ਰਤਿਸ਼ਤ",
+        "35ਮਿਲੀ": "ਪੈਂਤੀ ਮਿਲੀ",
+        "5,10": "ਪੰਜ, ਦਸ",
+    },
+    "ur": {
+        "1990ء میں": "ایک ہزار نو سو نوے میں",
+        "53سالہ": "تریپن سالہ",
+        "5ویں": "پانچویں",
+        "29¾ انچ": "انتیس اعشاریہ سات پانچ انچ",
+        "20٪": "بیس فیصد",
+    },
+    "fa": {
+        "۴۰٬۰۰۰ نفر": "چهل هزار نفر",
+        "۲٫۵": "دو ممیز پنج",
+        "20٪": "بیست درصد",
+        "٪۲۰": "بیست درصد",
+        "11:35 بعدازظهر": "یازده سی و پنج بعدازظهر",
+        "1990، به": "یک هزار و نهصد و نود، به",
+    },
+}
+
+
+@pytest.mark.parametrize(
+    ("lang", "text", "spoken"),
+    [(lang, text, spoken) for lang, cases in CASES.items() for text, spoken in cases.items()],
+)
+def test_forms_of_one_language(lang: str, text: str, spoken: str) -> None:
+    assert spell_out_numbers(text, lang) == spoken
+
+
+def test_an_unknown_language_is_refused() -> None:
+    with pytest.raises(ValueError, match="no spelling rules"):
+        spell_out_numbers("7", "en")

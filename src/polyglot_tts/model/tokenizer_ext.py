@@ -294,7 +294,10 @@ class ExtendedTokenizer:
     """The raw extended tokenizer plus its id bookkeeping."""
 
     def __init__(self, tokenizer_path: str | Path) -> None:
-        self.tokenizer = Tokenizer.from_file(str(tokenizer_path))
+        try:
+            self.tokenizer = Tokenizer.from_file(str(tokenizer_path))
+        except Exception as error:  # the library raises nothing more specific
+            raise ValueError(f"{tokenizer_path}: not a readable tokenizer file: {error}") from error
 
     @property
     def vocab(self) -> dict[str, int]:

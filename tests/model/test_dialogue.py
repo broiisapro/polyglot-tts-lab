@@ -9,7 +9,6 @@ from typing import Any
 import numpy as np
 import pytest
 import soundfile as sf
-from pydantic import ValidationError
 from typer.testing import CliRunner
 
 from polyglot_tts.cli import app
@@ -190,7 +189,7 @@ def test_dialogue_rejects_reference_audio_fields_in_the_script(tmp_path: Path) -
             }
         ],
     )
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValueError, match="turns.0.audio: Extra inputs"):
         load_dialogue_script(script)
 
 

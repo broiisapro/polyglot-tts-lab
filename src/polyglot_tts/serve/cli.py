@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import socket
 import threading
 import time
 from collections.abc import Iterator, Sequence
@@ -74,6 +75,29 @@ def validate_repetition_stop(repetition_stop: int | str | None) -> int | str | N
         return normalize_repetition_stop(repetition_stop)
     except ValueError as exc:
         raise typer.BadParameter(str(exc)) from exc
+
+
+def _check_adapter(adapter: str) -> None:
+    """Refuse an adapter folder that doesn't exist or an hf:// source in the wrong form."""
+    from polyglot_tts.model.adapters import parse_hf_adapter, resolve_adapter_source
+
+    try:
+        if parse_hf_adapter(adapter) is None:
+            resolve_adapter_source(adapter)
+    except (OSError, ValueError) as exc:
+        raise typer.BadParameter(f"--adapter {adapter}: {exc}") from exc
+
+
+def _check_port(host: str, port: int) -> None:
+    """Refuse an address the server can't listen on."""
+    try:
+        family = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)[0][0]
+        with socket.socket(family, socket.SOCK_STREAM) as probe:
+            probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            probe.bind((host, port))
+    except (OSError, OverflowError) as exc:
+        reason = (getattr(exc, "strerror", None) or str(exc)).lower()
+        raise typer.BadParameter(f"--host {host} --port {port}: {reason}") from exc
 
 
 def validate_batching(batching: int) -> None:
@@ -149,6 +173,10 @@ def serve(
     if ws_idle_timeout_s < 0:
         raise typer.BadParameter("--ws-idle-timeout-s must not be negative")
     resolved_repetition = validate_repetition_stop(repetition_stop)
+    # Loading the model takes a while, so first what can be known without it.
+    if adapter is not None:
+        _check_adapter(adapter)
+    _check_port(host, port)
     if resolved_repetition is None:
         synthesizer, device = _build_synthesizer(engine, token_delay_ms, adapter=adapter)
     else:
@@ -484,6 +512,11 @@ def bench(
         if _probe_running_server():
             target_url = BENCH_PROBE_HTTP_URL
             typer.echo("using running server")
+    out_path = _resolved_out(out)
+    try:
+        bench_mod.check_writable(out_path)
+    except OSError as exc:
+        raise typer.BadParameter(f"--out {out_path}: {exc.strerror}") from exc
     try:
         bench_texts = bench_mod.load_texts(_resolved_texts(texts))
         baseline = bench_mod.load_report(compare) if compare is not None else None
@@ -522,7 +555,6 @@ def bench(
     except _CLIENT_FAILURES as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
-    out_path = _resolved_out(out)
     bench_mod.write_report(report, out_path)
     typer.echo(f"wrote {out_path}")
     typer.echo(bench_mod.format_table(report))

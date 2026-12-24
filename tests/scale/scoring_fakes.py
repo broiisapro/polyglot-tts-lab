@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from polyglot_tts.cloud.results import build_scaling_point, write_scaling_point
+from polyglot_tts.eval.asr import whisper_retry_settings
 from polyglot_tts.eval.cli import sha256_dir
 from polyglot_tts.schemas import EvalSummary
 
@@ -46,6 +47,7 @@ def summary_for(
     payload.pop("repetition_stop", None)
     if rule is not None:
         payload["repetition_stop"] = rule
+        payload["asr"]["retry"] = whisper_retry_settings().model_dump()
     return EvalSummary.model_validate(payload)
 
 

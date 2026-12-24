@@ -86,11 +86,15 @@ def test_the_speed_is_measured_from_the_clips_on_drive(drive: Path) -> None:
     assert "measured on 58 clips" in measured.lines()[0]
 
 
-@pytest.mark.parametrize("change", ["nothing", "rule", "adapter", "sentences", "cut off"])
+@pytest.mark.parametrize(
+    "change", ["nothing", "rule", "adapter", "sentences", "retries", "cut off"]
+)
 def test_only_a_matching_summary_counts_as_finished(drive: Path, change: str) -> None:
     adapter = drive / "main/artifacts/adapters/pa"
     rule = 4 if change == "rule" else 3
     summary = summary_for("pa", adapter, rule=rule, ft_cer=0.2)
+    if change == "retries":
+        summary.asr.retry = None
     count = len(IDS) - (change == "sentences")
     text = summary.model_copy(update={"n_utts": count}).model_dump_json()
     out = drive / "results/eval_seeds/pa.json"

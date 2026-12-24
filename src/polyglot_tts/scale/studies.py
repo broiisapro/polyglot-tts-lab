@@ -14,6 +14,7 @@ from pathlib import Path
 
 from polyglot_tts.config import LANGUAGES, load_eval_config
 from polyglot_tts.eval import cli as eval_cli
+from polyglot_tts.eval.asr import scored_like_now
 from polyglot_tts.eval.runner import (
     adapter_audio_root,
     audio_path,
@@ -146,7 +147,7 @@ class _Job:
             return False
         return (
             normalize_repetition_stop(summary.repetition_stop) == self.rule
-            and summary.asr.backend == backend
+            and scored_like_now(summary.asr, backend)
             and summary.adapter.sha256 == self.adapter_sha256
             and summary.n_utts == len(load_eval_items(self.items))
         )

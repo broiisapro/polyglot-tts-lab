@@ -211,7 +211,8 @@ uv run ptl scale rescore --lang pa --repetition-stop 3 --main-adapters <folder>
 - The new point replaces `results/scaling/<lang>-<hours>h.json` in one step. The
   old file is kept in `results/scaling-rule-<old rule>/`; steps, provider, GPU
   and cost are carried over from it.
-- A point that already has this rule, recogniser and adapter is skipped. Clips
+- A point that already has this rule, recogniser (with its retry settings) and
+  adapter is skipped. Clips
   are kept per rule in `artifacts/eval_audio/repetition-<rule>/` and are written
   in one step, so a run that was cut off continues with the next clip.
 - `--lock-dir` and `--session-id` work as for `ptl scale run`, but the locks are

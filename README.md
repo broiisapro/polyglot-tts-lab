@@ -8,6 +8,8 @@ Polyglot TTS Lab teaches an open text-to-speech model eight languages it has nev
 Results pending: `ptl report --readme` fills this block from the committed `results/`.
 <!-- results:end -->
 
+**Where this ran:** the eight published adapters were all trained on one Apple M5 laptop, and the results table and the benchmarks are measured there. A cloud GPU is used only for the [study of how much training data a language needs](docs/scaling.md).
+
 ## Listen
 
 Sample grid, base against fine-tuned for every language: <https://broiisapro.github.io/polyglot-tts-lab/>. The page shows no clips until rendered audio is committed under `site/audio/`.
@@ -29,7 +31,7 @@ These need no model weights. The first command after installing can take up to a
 uv run ptl doctor                                  # -> machine, device and cached weights; last line "DOCTOR OK"
 uv run pytest -m "not model and not slow" -q       # -> "N passed" with 0 failed, 0 errors
 uv run ptl data leakage-check --fixtures           # -> "LEAKAGE 0"
-uv run ptl report --check                          # -> "REPORT UP TO DATE"; also "README STALE", exit 1, while the results block above is empty
+uv run ptl report --check                          # -> "REPORT UP TO DATE"
 uv run ptl report --gate                           # -> "GATE PASS improved=<k>/8 mean_cer_rel_change=-<x>%"
 uv run ptl site build && uv run ptl site check     # -> "SITE OK 0x0x0" without rendered audio, "SITE OK 8x2x5" with it
 uv run ptl mos aggregate --kit fixture --ratings tests/fixtures/mos   # -> "MOS OK langs=1 raters=4 excluded=1"
@@ -112,13 +114,16 @@ FLEURS-trained languages are trained in-domain with the evaluation corpus, so th
 
 **Sources and licences:**
 
-- [FLEURS](https://huggingface.co/datasets/google/fleurs) (`google/fleurs`, CC-BY-4.0): evaluation subsets, bench texts, site sentences, fixtures, and training data for `pa`, `ta`, `bn`, `ur`, `fa`, `vi`, `ro`. Bundled fixture attribution is in [tests/fixtures/ATTRIBUTION.txt](tests/fixtures/ATTRIBUTION.txt) and [bench/ATTRIBUTION.txt](bench/ATTRIBUTION.txt).
+- [FLEURS](https://huggingface.co/datasets/google/fleurs) (`google/fleurs`, CC-BY-4.0): evaluation subsets, bench texts, site sentences, fixtures, and training data for `pa`, `ta`, `bn`, `ur`, `fa`, `vi`, `ro`. Bundled fixture attribution is in [tests/fixtures/ATTRIBUTION.txt](tests/fixtures/ATTRIBUTION.txt) and [bench/ATTRIBUTION.txt](bench/ATTRIBUTION.txt). Its sentences come from [FLoRes-101](https://huggingface.co/datasets/facebook/flores) (CC BY-SA 4.0).
 - [Common Voice Scripted Speech v27.0](https://mozilladatacollective.com) (CC0-1.0): training data for `uk`. Audio is never redistributed; speaker ids are stored only as salted SHA-256 hashes.
 - [Chatterbox-Multilingual V3](https://huggingface.co/ResembleAI/chatterbox) (`ResembleAI/chatterbox` pinned revision, MIT): base model.
 - `mlx-community/whisper-large-v3-mlx` (MIT): ASR round-trip; `faster-whisper` is the CPU fallback.
-- `microsoft/wavlm-base-plus-sv` (MIT) and `speechbrain/spkrec-ecapa-voxceleb` (Apache-2.0): speaker similarity.
+- `microsoft/wavlm-base-plus-sv` ([CC BY-SA 3.0](https://github.com/microsoft/UniSpeech/blob/main/LICENSE), used only to score) and `speechbrain/spkrec-ecapa-voxceleb` (Apache-2.0): speaker similarity.
 - [UTMOS22 strong](https://github.com/tarepan/SpeechMOS) (`tarepan/SpeechMOS:v1.2.0`, MIT): predicted naturalness.
 - [AudioSeal](https://github.com/facebookresearch/audioseal) (`audioseal` 0.2.1, MIT): second watermarker in the robustness study, compared with Perth.
+- [CLDR](src/polyglot_tts/text/cldr/README.md) 49.1 number rules ([Unicode licence](src/polyglot_tts/text/cldr/LICENSE)): writing numbers as words.
+
+The licence of every model, dataset and dependency, and the open points, are in the [release checklist](docs/release-v1.0.0.md).
 
 Pinned revisions live in [configs/model.yaml](configs/model.yaml) and [configs/eval.yaml](configs/eval.yaml); per-language settings live in [configs/languages/](configs/languages).
 
@@ -126,6 +131,7 @@ Pinned revisions live in [configs/model.yaml](configs/model.yaml) and [configs/e
 
 - Every system is scored on the same 100-utterance FLEURS test subset per language with the same text, voice and per-utterance seed. The ground-truth row (`gt`) is Whisper-large-v3 on the real FLEURS audio, i.e. the measurement floor; a fine-tuned CER below it is flagged.
 - Whisper language is always forced, never auto-detected. CER/WER are corpus-level after our normaliser, with 95 % bootstrap confidence intervals over utterances (1,000 resamples, seed 1337).
+- Speech ends when one sound repeats three times in a row. The base model's own code stops at two, which cut sentences off in the middle. The change applies to the base and fine-tuned systems alike, and `--repetition-stop 2` brings the old rule back. The comparison, including where the new rule falls short of its limits, is in [docs/evidence/stop-rule.md](docs/evidence/stop-rule.md).
 - Speaker similarity (WavLM and ECAPA) is cosine similarity against the preset voice's anchor clip, which is itself base-model output; it is not directly comparable with Seed-TTS-eval's SIM.
 - UTMOS (`utmos22_strong`) was trained on English speech, so it is reported as a relative base-vs-fine-tuned proxy with that caveat, not an absolute MOS.
 - A native-speaker mini-MOS over the bundled preset voice is collected through blind rating kits (`ptl mos kit` / `ptl mos aggregate`) and reported separately. No listener ratings are in the results yet.
@@ -152,7 +158,7 @@ kill %1
 
 ### Loading adapters from the Hugging Face Hub
 
-`ptl publish-adapters` uploads the trained adapters and tokenizer assets to `<hf-user>/polyglot-tts-lab-adapters` with the layout `<lang>/` (`meta.json`, `text_rows.safetensors`, `lora/…`), `tokenizer/…` and a generated `README.md` model card. `ptl eval` and `ptl serve` accept that Hub path directly through `--adapter` (append `@<revision>` to the language path to pin a snapshot); `ChatterboxSynth.from_config(adapter_dir="hf://…")` does the same in Python. The commands below need real weights and a published adapter repository:
+`ptl publish-adapters` uploads the trained adapters and tokenizer assets to `<hf-user>/polyglot-tts-lab-adapters` with the layout `<lang>/` (`meta.json`, `text_rows.safetensors`, `lora/…`), `tokenizer/…`, a `LICENSE` and a generated `README.md` model card. `ptl eval` and `ptl serve` accept that Hub path directly through `--adapter` (append `@<revision>` to the language path to pin a snapshot); `ChatterboxSynth.from_config(adapter_dir="hf://…")` does the same in Python. The commands below need real weights and a published adapter repository:
 
 ```bash
 uv run ptl eval --lang pa --adapter hf://<hf-user>/polyglot-tts-lab-adapters/pa --out /tmp/pa.json
@@ -180,7 +186,7 @@ src/polyglot_tts/        Python package and `ptl` CLI
   publish/               Hugging Face Hub adapter upload and model card (`ptl publish-adapters`)
   scale/                 one scaling-study budget at a time, locally or on Colab (`ptl scale`)
   cloud/                 cloud-GPU scaling runner (`ptl cloud plan|run`) with spend guard
-  text/                  the single evaluation normaliser
+  text/                  the single evaluation normaliser, and numbers written as words
 integrations/            voice-agent plugins, each with its own project environment
   pipecat/               `pipecat-polyglot-tts` Pipecat 1.18 service and foundational example
   livekit/               `livekit-plugins-polyglot` LiveKit Agents 1.8 plugin and example agent
@@ -206,7 +212,25 @@ voices/                  preset voice registry
 
 ## How AI tools were used
 
-<!-- Written by Moksh. -->
+AI coding agents wrote most of the code, tests and documentation in this repository. One of them also planned the work, reviewed it and drafted this section at my request. I set the goal and the limits, made the decisions below, provided the machine and the accounts, and approved what was published.
+
+**What I decided**
+
+- The eight published adapters are trained on my own laptop. A cloud GPU is used only for the study of how much training data a language needs, and the results say which is which.
+- The repository went public before it was finished, so the unfinished parts and the corrections are in its history.
+- When a result looked wrong, we found out why and measured again instead of publishing it. There was no deadline that was worth a worse answer.
+- I asked for an independent audit of the whole codebase, not only of the latest changes. That audit is the reason all eight languages were trained a second time.
+
+**What the agents got wrong, and how it came out**
+
+- The trainer kept the last checkpoint instead of the best one, and training text had lost its punctuation. The audit found both.
+- One of the fixes after that audit made things worse. Training started each clip with one start marker, while the model generates speech after two. The first retrained language, Ukrainian, went from an error rate of 0.179 to 0.318. Comparing it with the old model exposed the fault, and with the fix it came back to 0.181.
+- Half-precision training was 1.44 times faster, but its validation loss was 2.28% worse against a limit of 2%, so it wasn't used.
+- Many clips were cut off in the middle of a sentence, in the base model and the fine-tuned one alike. The cause was a rule in the base code that stops speech as soon as one sound repeats.
+
+**How to check it yourself**
+
+Every number in this README comes from files in `results/`. `uv run ptl report --check` fails if the report doesn't match them.
 
 ## Licence
 

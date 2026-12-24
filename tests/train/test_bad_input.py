@@ -6,6 +6,7 @@ import os
 from collections.abc import Callable
 from pathlib import Path
 
+import click
 import pytest
 from typer.testing import CliRunner, Result
 
@@ -54,7 +55,8 @@ def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Run:
 def refused(result: Result, *words: str) -> None:
     assert isinstance(result.exception, SystemExit), repr(result.exception)
     assert result.exit_code not in (0, None)
-    text = "".join(result.output.replace("│", "").split())
+    # Without the box and, where the terminal has them, the colours.
+    text = "".join(click.unstyle(result.output).replace("│", "").split())
     for word in words:
         assert "".join(word.split()) in text, result.output
 

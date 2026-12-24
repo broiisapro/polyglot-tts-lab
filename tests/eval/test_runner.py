@@ -18,6 +18,7 @@ from polyglot_tts.eval.runner import (
     ANCHOR_TEXT,
     EvaluationContext,
     ScorerSet,
+    UtteranceScore,
     audio_path,
     load_eval_items,
     resolve_anchor,
@@ -137,6 +138,38 @@ def test_base_and_ft_share_text_voice_seed(tmp_path: Path) -> None:
     assert audio_path(tmp_path, "pa", "base", items[0].utt_id, 1) != audio_path(
         tmp_path, "pa", "base", items[0].utt_id
     )
+
+
+def test_rows_name_the_seed_and_text_each_clip_was_made_with(tmp_path: Path) -> None:
+    items = load_fixture_items()
+    scorers, _, _, _ = make_scorers()
+    anchor = sine(220.0, 1.0, sample_rate=16000)
+    synthesizer = FakeSynthesizer(record=True)
+
+    def evaluate() -> list[UtteranceScore]:
+        _summary, rows = run_evaluation(
+            items,
+            context=make_context(),
+            synthesizer_factory=lambda: synthesizer,
+            scorers=scorers,
+            audio_root=tmp_path,
+            anchor=anchor,
+        )
+        return rows
+
+    rows = evaluate()
+    sent = {
+        (r.system, r.seed, hashlib.sha256(r.text.encode()).hexdigest())
+        for r in synthesizer.requests
+    }
+    spoken = [row for row in rows if row.system != "gt"]
+    assert {(row.system, row.seed, row.text_sha256) for row in spoken} == sent
+    assert all(row.seed is None and row.text_sha256 is None for row in rows if row.system == "gt")
+    assert json.loads(json.dumps(spoken[0].to_json()))["seed"] == spoken[0].seed
+    # Clips kept from an earlier run keep what was noted then; older clips have no note.
+    assert evaluate() == rows
+    (tmp_path / "pa" / "base" / "requests.jsonl").write_text('{"clip": "cut o', encoding="utf-8")
+    assert all(row.seed is None for row in evaluate() if row.system == "base")
 
 
 def test_seed_for_utt_k_keeps_k0_and_hashes_other_seeds() -> None:

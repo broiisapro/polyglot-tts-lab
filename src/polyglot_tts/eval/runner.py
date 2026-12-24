@@ -59,6 +59,7 @@ ALL_SYSTEMS: tuple[System, ...] = ("gt", "base", "ft")
 SYNTH_SYSTEMS: tuple[System, ...] = ("base", "ft")
 SEED_POLICY = "sha256(utt_id)[:8] % 2**31"
 MAX_SCORER_FAILURE_RATE = 0.05
+REQUESTS_NAME = "requests.jsonl"
 
 
 @dataclass(frozen=True)
@@ -69,6 +70,9 @@ class UtteranceScore:
     `scorer_error` names every SIM/UTMOS scorer call that raised on this row
     (its score is null in that case; the language still finishes). An empty
     output gets null SIM/UTMOS without an error, and CER/WER still run.
+    `seed` and `text_sha256` are the seed and the text of the request that made
+    the clip, as noted when it was made; they are null for recordings and for
+    clips from before they were noted.
     """
 
     utt_id: str
@@ -85,6 +89,8 @@ class UtteranceScore:
     seed_index: int = 0
     hypothesis_raw: str = ""
     hypothesis_norm: str = ""
+    seed: int | None = None
+    text_sha256: str | None = None
 
     def to_json(self) -> dict[str, object]:
         return {
@@ -102,6 +108,8 @@ class UtteranceScore:
             "seed_index": self.seed_index,
             "hypothesis_raw": self.hypothesis_raw,
             "hypothesis_norm": self.hypothesis_norm,
+            "seed": self.seed,
+            "text_sha256": self.text_sha256,
         }
 
 
@@ -163,6 +171,36 @@ def audio_path(root: Path, lang: str, system: str, utt_id: str, seed_index: int 
     """
     name = f"{utt_id}.wav" if seed_index == 0 else f"{utt_id}.seed{seed_index}.wav"
     return root / lang / system / name
+
+
+def text_sha256(text: str) -> str:
+    """SHA-256 of a text exactly as it is sent to the synthesizer."""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def note_request(clip: Path, request: SynthRequest) -> None:
+    """Note the seed and text a clip is made with, in one file per folder."""
+    note = {"clip": clip.name, "seed": request.seed, "text_sha256": text_sha256(request.text)}
+    with (clip.parent / REQUESTS_NAME).open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(note) + "\n")
+
+
+def read_requests(folder: Path) -> dict[str, dict[str, Any]]:
+    """The notes of one folder by clip name; the last one counts."""
+    path = folder / REQUESTS_NAME
+    if not path.is_file():
+        return {}
+    notes: dict[str, dict[str, Any]] = {}
+    for line in path.read_text(encoding="utf-8").splitlines():
+        try:
+            note = json.loads(line)
+            notes[str(note["clip"])] = {
+                "seed": int(note["seed"]),
+                "text_sha256": str(note["text_sha256"]),
+            }
+        except (KeyError, TypeError, ValueError):
+            continue  # a line that was cut off
+    return notes
 
 
 def adapter_audio_root(
@@ -244,6 +282,7 @@ def synthesize_systems(
                     system=system,
                     seed=seed,
                 )
+                note_request(out, request)
                 result = synthesizer.synthesize(request)
                 # A run that is cut off here must not leave half a clip behind:
                 # the next one would take it for a finished file.
@@ -264,7 +303,7 @@ def resolve_anchor(
 ) -> Audio:
     """Read the voice's anchor clip, creating it when missing (FR-1.17).
 
-    The chatterbox engine asks the model workstream for the anchor; the fake
+    The chatterbox engine asks `model.voices` for the anchor; the fake
     engine synthesises a fixed sentence with the base system instead.
     """
     path = voices_dir / voice_id / "anchor.wav"
@@ -338,6 +377,7 @@ def _score_pass(
     sim_ecapa: list[float] = []
     utmos: list[float] = []
     pass_root = ft_audio_root if system == "ft" and ft_audio_root is not None else audio_root
+    requests = {} if system == "gt" else read_requests(pass_root / lang / system)
     for item in items:
         reference = normalize_for_eval(item.text, lang)
         if item.text_norm != reference:
@@ -387,6 +427,9 @@ def _score_pass(
                 row_utmos = _attempt_score("utmos", partial(naturalness.score, audio), errors)
                 if row_utmos is not None:
                     utmos.append(row_utmos)
+        request = requests.get(
+            audio_path(pass_root, lang, system, item.utt_id, seed_index).name, {}
+        )
         row_scorer_error = "; ".join(errors) if errors else None
         if row_scorer_error is not None:
             failed_utts.add(item.utt_id)
@@ -406,6 +449,8 @@ def _score_pass(
                 seed_index=seed_index,
                 hypothesis_raw=hypothesis,
                 hypothesis_norm=normalised,
+                seed=request.get("seed"),
+                text_sha256=request.get("text_sha256"),
             )
         )
     return _PassResult(

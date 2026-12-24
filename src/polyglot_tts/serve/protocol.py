@@ -1,16 +1,17 @@
 """Wire protocol models for the ``/v1/stream`` WebSocket endpoint.
 
-The shapes follow the PRD (section 9): a pydantic v2 discriminated union on
-the ``type`` field for each direction. Client messages select a synthesis
-request or a cancellation; server messages announce the stream, its end, or
-an error.
+Each direction is a pydantic v2 discriminated union on the ``type`` field.
+Client messages select a synthesis request or a cancellation; server messages
+announce the stream, its end, or an error.
 """
 
 from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, TypeAdapter
+
+from polyglot_tts.text.normalize import has_words
 
 MAX_TEXT_CHARS = 400
 MAX_REQUEST_BYTES = 16 * 1024
@@ -33,6 +34,21 @@ type ErrorCode = Literal[
 ]
 
 
+def _speakable(text: str) -> str:
+    if not has_words(text):
+        raise ValueError("nothing to say, there is no letter or digit")
+    return text
+
+
+# Shared by the WebSocket message and the HTTP body.
+type SpokenText = Annotated[
+    str, Field(min_length=1, max_length=MAX_TEXT_CHARS), AfterValidator(_speakable)
+]
+type Seed = Annotated[int, Field(ge=-(2**63), lt=2**63)]
+type Temperature = Annotated[float, Field(ge=0.01, le=5.0, allow_inf_nan=False)]
+type CfgWeight = Annotated[float, Field(ge=0.0, le=5.0, allow_inf_nan=False)]
+
+
 class _Message(BaseModel):
     """Shared configuration: unknown fields are protocol errors."""
 
@@ -44,13 +60,13 @@ class SynthesizeMessage(_Message):
 
     type: Literal["synthesize"]
     request_id: str = Field(max_length=MAX_REQUEST_ID_CHARS)
-    text: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
+    text: SpokenText
     language: str = Field(max_length=MAX_LANGUAGE_CHARS)
     voice_id: str = Field(
         default="default", max_length=MAX_VOICE_ID_CHARS, pattern=VOICE_ID_PATTERN
     )
     system: Literal["base", "ft"] = "ft"
-    seed: int = 1337
+    seed: Seed = 1337
 
 
 class CancelMessage(_Message):

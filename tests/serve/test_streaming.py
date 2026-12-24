@@ -1,13 +1,14 @@
-"""The PRD section 12 streaming test: length and boundary behaviour."""
+"""Streamed audio: total length and behaviour at chunk boundaries."""
 
 from __future__ import annotations
 
 import json
 
+import numpy as np
 import websockets
 
 from polyglot_tts.fakes import FakeSynthesizer
-from polyglot_tts.serve.streaming import pcm16le_to_float32
+from polyglot_tts.serve.streaming import float32_to_pcm16le, pcm16le_to_float32
 from polyglot_tts.types import SynthRequest
 from tests.serve.conftest import LiveServer
 
@@ -65,3 +66,9 @@ async def test_chunk_concat_matches_offline_length(live_server: LiveServer) -> N
         if 0 < index < streamed.shape[0]
     ]
     assert max(jumps, default=0.0) <= MAX_BOUNDARY_JUMP
+
+
+def test_samples_outside_the_range_are_clipped() -> None:
+    """Without clipping, a peak above 1 wraps round to a loud click."""
+    chunk = np.array([1.5, -1.5, 1.0, -1.0], dtype=np.float32)
+    assert np.frombuffer(float32_to_pcm16le(chunk), "<i2").tolist() == [32767, -32767] * 2

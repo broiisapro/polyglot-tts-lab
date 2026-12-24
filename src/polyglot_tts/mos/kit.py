@@ -143,6 +143,10 @@ def _render_page(
     (page_dir / "index.html").write_text(payload, encoding="utf-8")
 
 
+def _kit_id(lang: str, items: int) -> str:
+    return f"{lang}-{items:02d}"
+
+
 def _select_with_audio(
     lang: str, items: int, eval_dir: str | Path, bench_path: str | Path
 ) -> SelectedSentences:
@@ -179,8 +183,8 @@ def check_kit_inputs(
         raise ValueError(f"--items must be positive, got {items}")
     for lang in langs:
         _select_with_audio(lang, items, eval_dir, bench_path)
-    check_writable(out)
-    check_writable(site_out)
+        check_writable(Path(out) / _kit_id(lang, items))
+        check_writable(Path(site_out) / _kit_id(lang, items))
 
 
 def build_kit(
@@ -210,7 +214,7 @@ def build_kit(
         (system, item) for item in selected.items for system in RATER_SYSTEMS
     ]
     random.Random(KIT_SEED).shuffle(entries)
-    kit_id = f"{lang}-{items:02d}"
+    kit_id = _kit_id(lang, items)
     kit_dir = Path(out) / kit_id
     key: dict[str, MosKeyEntry] = {}
     kit_items: list[MosKitItem] = []

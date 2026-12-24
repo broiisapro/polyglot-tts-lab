@@ -11,6 +11,7 @@ can rebuild the grid from a fresh clone without any dataset.
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 from collections.abc import Callable, Sequence
@@ -155,8 +156,13 @@ def check_writable(folder: str | Path) -> None:
     nearest = Path(folder).absolute()
     while not nearest.exists():
         nearest = nearest.parent
-    if not nearest.is_dir() or not os.access(nearest, os.W_OK | os.X_OK):
-        raise PermissionError(f"cannot write to {folder}")
+    if not nearest.is_dir():
+        code = errno.ENOTDIR
+    elif not os.access(nearest, os.W_OK | os.X_OK):
+        code = errno.EACCES
+    else:
+        return
+    raise OSError(code, os.strerror(code), str(folder))
 
 
 def load_eval_subset(path: str | Path) -> list[EvalItem]:

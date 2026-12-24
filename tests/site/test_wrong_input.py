@@ -62,7 +62,7 @@ def test_render_stops_before_speaking_when_it_cannot_write(tmp_path: Path) -> No
     out = tmp_path / "file"
     out.write_text("x", encoding="utf-8")
     spoken: list[str] = []
-    with pytest.raises(OSError, match="cannot write to"):
+    with pytest.raises(OSError, match="Not a directory"):
         site_render.render_audio(
             engine="fake",
             results=FIXTURE_RESULTS,

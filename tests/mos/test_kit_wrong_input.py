@@ -63,7 +63,7 @@ def test_an_unwritable_folder_stops_it_before_any_speech(tmp_path: Path, option:
     locked.mkdir(mode=0o500)
     result = build(tmp_path, option, str(locked / "there"), langs="pa")
     assert result.exit_code == 1, result.output
-    assert "cannot write to" in result.output
+    assert "Permission denied" in result.output
     assert "synthesising" not in result.output
     assert nothing_was_made(tmp_path)
 

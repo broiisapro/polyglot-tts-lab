@@ -9,6 +9,7 @@ from typing import Any
 
 import pytest
 import yaml
+from click import unstyle
 from typer.testing import CliRunner, Result
 
 from polyglot_tts.cli import app
@@ -43,7 +44,7 @@ def _assert_clear(result: Result, *parts: object) -> None:
     """The command stopped by itself and said what was wrong."""
     assert result.exit_code != 0
     assert isinstance(result.exception, SystemExit), repr(result.exception)
-    said = "".join(result.output.replace("│", "").split())
+    said = "".join(unstyle(result.output).replace("│", "").split())
     for part in parts:
         assert "".join(str(part).split()) in said
 

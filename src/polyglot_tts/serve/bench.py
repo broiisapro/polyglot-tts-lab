@@ -361,6 +361,7 @@ async def run_bench(
     else:
         watermark_rate = 0.0
     reported_batching = health.get("batching")
+    # A server that doesn't say is older than the setting, and used two.
     raw_repetition = health.get("repetition_stop", 2)
     try:
         reported_repetition = normalize_repetition_stop(

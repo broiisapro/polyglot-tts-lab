@@ -41,7 +41,7 @@ _ACTIVE_RULE: ContextVar[RepetitionStopRule | None] = ContextVar(
 
 
 def _active_rule() -> RepetitionStopRule:
-    return _ACTIVE_RULE.get() or RepetitionStopRule()
+    return _ACTIVE_RULE.get() or parse_repetition_stop(None)
 
 
 def _token_id(next_token: Any) -> int | None:

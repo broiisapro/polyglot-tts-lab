@@ -28,6 +28,11 @@ DEFAULT_UTMOS_HUB_TAG = "tarepan/SpeechMOS:v1.2.0"
 
 DecoderChoice = Literal["auto", "mlx", "torch"]
 
+# When speech ends because a sound repeats: after three equal speech tokens in a
+# row. Everything that speaks uses this unless it's told otherwise. Two is the
+# upstream rule, which cuts sentences short; see docs/latency.md.
+DEFAULT_REPETITION_STOP: int | str = 3
+
 
 class ModelConfig(BaseModel):
     """`configs/model.yaml`: the pinned base model and device policy."""
@@ -40,7 +45,7 @@ class ModelConfig(BaseModel):
     files: list[str]
     devices: list[Literal["mps", "cpu", "cuda"]] = ["mps", "cpu"]
     dtype: Literal["fp32", "bf16"] = "fp32"
-    repetition_stop: int | str = 2
+    repetition_stop: int | str = DEFAULT_REPETITION_STOP
     # What runs the speech transformer. "auto" is MLX on an Apple GPU when it is
     # installed, otherwise PyTorch. Both give the same tokens.
     decoder: DecoderChoice = "auto"

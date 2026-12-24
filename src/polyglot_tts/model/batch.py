@@ -136,7 +136,7 @@ class BatchedDecoder:
         )
         from polyglot_tts.model.repetition import parse_repetition_stop
 
-        self._repetition_rule = parse_repetition_stop(getattr(synth, "repetition_stop", 2))
+        self._repetition_rule = parse_repetition_stop(getattr(synth, "repetition_stop", None))
         if self._max_new_tokens < 1:
             raise ValueError("max_new_tokens must be positive")
         self._needs_alignment = bool(self._t3.hp.is_multilingual)

@@ -34,6 +34,7 @@ from polyglot_tts.site.sentences import (
     load_sentences,
     text_direction,
 )
+from polyglot_tts.site.summary import method, mistakes, overview, primary_cer, speeds
 
 DEFAULT_DIST_DIR = Path("site/dist")
 DEFAULT_MOS_DIR = Path("site/mos")
@@ -227,6 +228,7 @@ class BuildReport:
     empty_audio: bool = False
     dialogue: int = 0
     mos_pages: int = 0
+    notes: tuple[str, ...] = ()
 
 
 def _fmt(value: float | None, digits: int = 3) -> str:
@@ -254,7 +256,9 @@ def format_metric_row(lang: str, summaries: dict[str, EvalSummary]) -> MetricRow
     gt = summary.systems["gt"]
     base = summary.systems["base"]
     ft = summary.systems["ft"]
-    change = None if base.cer == 0.0 else (ft.cer - base.cer) / base.cer
+    # Change and flag use the same numbers as the report: the average over seeds.
+    gt_cer, base_cer, ft_cer_value = (primary_cer(metrics) for metrics in (gt, base, ft))
+    change = None if base_cer == 0.0 else (ft_cer_value - base_cer) / base_cer
     return MetricRow(
         n_utts=summary.n_utts,
         train_source=summary.adapter.train_source,
@@ -265,7 +269,7 @@ def format_metric_row(lang: str, summaries: dict[str, EvalSummary]) -> MetricRow
         sim_wavlm=_pair(base.sim_wavlm, ft.sim_wavlm),
         sim_ecapa=_pair(base.sim_ecapa, ft.sim_ecapa),
         utmos=_pair(base.utmos, ft.utmos, digits=2),
-        suspicious=ft.cer < gt.cer,
+        suspicious=ft_cer_value < gt_cer,
     )
 
 
@@ -575,8 +579,11 @@ def build_site(
             empty = True
         else:
             empty_audio = True
-    bench_tables = [_bench_view(report) for report, _raw in load_bench_reports(results)]
+    bench_reports = [report for report, _raw in load_bench_reports(results)]
+    bench_tables = [_bench_view(report) for report in bench_reports]
     language_configs = load_language_configs(languages_dir)
+    names = {code: config.name for code, config in language_configs.items()}
+    mistake_rows, mistake_note = mistakes(results, summaries, names)
     if empty or empty_audio:
         grid: list[LanguageGrid] = []
     else:
@@ -627,6 +634,11 @@ def build_site(
         n_systems=2,
         n_sentences=len(grid[0].sentences) if grid else 0,
         bench_tables=bench_tables,
+        overview=overview(summaries, names),
+        method=method(summaries),
+        mistake_rows=mistake_rows,
+        speeds=speeds(bench_reports),
+        n_summaries=len(summaries),
         code_switch_rows=code_switch_rows,
         watermark_table=watermark_table,
         scaling_chart=scaling_chart,
@@ -647,4 +659,5 @@ def build_site(
         empty_audio=empty_audio,
         dialogue=len(dialogue_clips),
         mos_pages=mos_pages,
+        notes=(mistake_note,) if mistake_note else (),
     )

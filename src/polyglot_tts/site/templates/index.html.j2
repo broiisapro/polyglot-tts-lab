@@ -15,18 +15,17 @@
     <h1>Polyglot TTS Lab</h1>
     {% if empty %}
     <p class="tagline">No results yet.</p>
-    {% elif empty_audio %}
-    <p class="tagline">
-      This lab compares an unmodified speech model with the same model after a small
-      LoRA adapter has been trained for a new language. There are no sound clips on
-      this page yet.
-    </p>
     {% else %}
     <p class="tagline">
-      The same FLEURS test sentence in {{ n_languages }} languages, synthesised by the
-      unmodified base model and by the language's LoRA adapter. Text and voice are
-      identical between the two columns; only the system differs. Press play on
-      both to hear the difference.
+      Can a computer voice learn to read a new language aloud from a little extra
+      training? This page compares one speech model before and after that training,
+      in {{ n_languages or n_summaries }} languages.
+      {% if empty_audio %}
+      There are no sound clips on this page yet.
+      {% else %}
+      Every pair of clips is the same FLEURS test sentence in the same voice, so
+      press play on both to hear the difference.
+      {% endif %}
     </p>
     {% endif %}
     <nav class="links">
@@ -34,35 +33,67 @@
       <a href="{{ report_url }}">results/REPORT.md</a>
       <a href="{{ adapters_url }}">Adapters</a>
     </nav>
-    {% if grid %}
-    <nav class="links jump" aria-label="Languages">
-      {% for block in grid %}
-      <a href="#lang-{{ block.lang }}">{{ block.name }}</a>
-      {% endfor %}
+    {% if overview or grid %}
+    <nav class="links contents" aria-label="On this page">
+      {% if overview %}<a href="#overview">Scores</a>{% endif %}
+      {% if grid %}<a href="#listen">Listen</a>{% endif %}
+      {% if mistake_rows %}<a href="#errors">Remaining mistakes</a>{% endif %}
+      {% if speeds %}<a href="#benchmarks">Speed</a>{% endif %}
+      {% if method %}<a href="#method">How it was measured</a>{% endif %}
     </nav>
-    <details class="provenance how-to-read">
-      <summary>How to read the scores</summary>
-      <p>
-      CER (character error rate) counts the mistakes a speech recogniser,
-      Whisper-large-v3 told which language to expect, makes when it writes down a
-      clip, divided by the length of the sentence; lower is better. GT CER is the
-      same measure on the real recordings of the sentences. SIM-WavLM and
-      SIM-ECAPA measure how close the voice stays to the preset voice, and UTMOS
-      estimates naturalness (it was trained on English, so compare it only within
-      a language); higher is better. These three read base &rarr; fine-tuned. A
-      &plusmn; is the spread across random seeds.
-      </p>
-    </details>
     {% endif %}
   </header>
 
   <main>
+  {% if overview %}
+    <section class="overview" id="overview">
+      <h2>How many mistakes, before and after</h2>
+      <p class="headline">{{ overview.headline }}</p>
+      <p class="provenance">
+        A speech recogniser writes down what it hears in each clip. The numbers are its
+        mistakes per 100 characters of the sentence; lower is better. &ldquo;Real
+        recordings&rdquo; is its score when people read the same sentences.
+      </p>
+      <div class="scroll" role="region" tabindex="0" aria-label="Mistakes before and after training">
+      <table class="summary">
+        <caption class="visually-hidden">Mistakes per 100 characters</caption>
+        <thead>
+          <tr>
+            <th>Language</th>
+            <th>Before</th>
+            <th>After</th>
+            <th>Real recordings</th>
+            <th>Change</th>
+          </tr>
+        </thead>
+        <tbody>
+        {% for row in overview.rows + ([overview.average] if overview.average else []) %}
+          <tr>
+            <th scope="row">{{ row.name }}</th>
+            <td>{{ row.before }}</td>
+            <td>{{ row.after }}{% if row.below_recordings %}<sup>&dagger;</sup>{% endif %}</td>
+            <td>{{ row.recordings }}</td>
+            <td>{{ row.change }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      </div>
+      {% if overview.rows|selectattr("below_recordings")|list %}
+      <p class="provenance">
+        &dagger; Fewer mistakes than on recordings of people. That does not mean the model
+        speaks better than a person: it usually points to a weak spot in the recogniser or
+        in how the text was tidied up, so read this score with caution.
+      </p>
+      {% endif %}
+    </section>
+  {% endif %}
   {% if empty_audio %}
     <section class="notice" id="empty-audio">
       <h2>Audio samples not rendered yet</h2>
       <p>
-        The side-by-side clips will appear here. Until then, the measured scores are
-        in the report linked above.
+        The side-by-side clips will appear here. The full scores are in the report
+        linked above.
       </p>
       <p class="provenance">
         For maintainers: <code>ptl site render-audio</code>, then rebuild this page.
@@ -78,6 +109,16 @@
         then rebuild this page.
       </p>
     </section>
+  {% endif %}
+  {% if grid %}
+    <div class="listen" id="listen">
+      <h2>Listen: the same sentence before and after</h2>
+      <nav class="links jump" aria-label="Languages">
+        {% for block in grid %}
+        <a href="#lang-{{ block.lang }}">{{ block.name }}</a>
+        {% endfor %}
+      </nav>
+    </div>
   {% endif %}
   {% for block in grid %}
     <section class="language" id="lang-{{ block.lang }}">
@@ -143,12 +184,48 @@
       </table>
     </section>
   {% endfor %}
-  </main>
 
-  <section class="notice" id="preset-voices">
-    <h2>Preset voices only</h2>
-    <p>{{ preset_voices_notice }}</p>
-  </section>
+  {% if mistake_rows %}
+    <section class="errors" id="errors">
+      <h2>What the remaining mistakes are</h2>
+      <p class="provenance">
+        After training. Wrong, missing and extra characters are counted per 100 characters
+        and add up to the score above. &ldquo;Numbers&rdquo; counts the numbers that
+        the recogniser wrote down as the same digits; it often writes a number as words,
+        even for a person, so compare with the count for people underneath.
+        A clip is &ldquo;cut short&rdquo; when it is much shorter than the recording of a
+        person and has many mistakes.
+      </p>
+      <div class="scroll" role="region" tabindex="0" aria-label="Kinds of mistakes after training">
+      <table class="summary mistakes">
+        <caption class="visually-hidden">Remaining mistakes after training</caption>
+        <thead>
+          <tr>
+            <th>Language</th>
+            <th>Wrong</th>
+            <th>Missing</th>
+            <th>Extra</th>
+            <th>Numbers</th>
+            <th>Cut short</th>
+          </tr>
+        </thead>
+        <tbody>
+        {% for row in mistake_rows %}
+          <tr>
+            <th scope="row">{{ row.name }}</th>
+            <td>{{ row.wrong }}</td>
+            <td>{{ row.missing }}</td>
+            <td>{{ row.extra }}</td>
+            <td>{{ row.numbers }}{% if row.numbers_recordings %}<span class="gloss">people: {{ row.numbers_recordings }}</span>{% endif %}</td>
+            <td>{{ row.cut_short }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+      </div>
+    </section>
+  {% endif %}
+  </main>
 
   {% if dialogue_clips %}
   <section class="dialogue" id="dialogue">
@@ -269,9 +346,20 @@
   </section>
   {% endif %}
 
+  {% if speeds %}
   <section class="benchmarks" id="benchmarks">
-    <h2>Benchmarks</h2>
-    {% if bench_tables %}
+    <h2>Speed</h2>
+    {% for speed in speeds %}
+    <p>
+      On an {{ speed.machine }}, with one request at a time, the first sound comes after
+      {{ speed.first_sound }} seconds in the typical case (19 times in 20 within
+      {{ speed.first_sound_slowest }}). It takes {{ speed.per_second }} seconds to make one
+      second of speech, which is {{ speed.pace }} real time.
+      {% if speed.failed %}{{ speed.failed }}{% endif %}
+    </p>
+    {% endfor %}
+    <details>
+      <summary>Benchmarks in detail</summary>
     <p class="provenance">TTFA is the time to first audio. RTF is seconds of computing per second of speech: under 1 is faster than real time.</p>
     {% for table in bench_tables %}
     <p class="provenance">
@@ -309,9 +397,50 @@
     </table>
     </div>
     {% endfor %}
-    {% else %}
-    <p>No benchmark report was found under the results directory.</p>
+    </details>
+  </section>
+  {% endif %}
+
+  {% if method %}
+  <section class="method" id="method">
+    <h2>How the scores were measured</h2>
+    <ul>
+      <li>{{ method.sentences|capitalize }} test sentences per language from the FLEURS
+        dataset. The model reads each one aloud in its preset voice.</li>
+      <li>&ldquo;Before&rdquo; is the model as published by its makers. &ldquo;After&rdquo;
+        is the same model with a small add-on (a LoRA adapter){% if method.hours %} trained
+        on {{ method.hours }} hours of speech in that language{% endif %}.</li>
+      <li>A speech recogniser, Whisper-large-v3 told which language to expect, writes down
+        each clip. Wrong, missing and extra characters count as mistakes; elsewhere this is
+        called CER, the character error rate.</li>
+      <li>The recogniser makes mistakes on people too, which is why its score on real
+        recordings is shown beside the model's.</li>
+      {% if method.numbers_as_words %}
+      <li>Numbers are written out as words before the model reads them.</li>
+      {% endif %}
+      {% if method.averaged %}
+      <li>Where a score was measured several times with different random seeds, the
+        average is shown.</li>
+      {% endif %}
+      <li>These are machine scores, not people's opinions, and with this few sentences a
+        small difference can be chance.</li>
+    </ul>
+    {% if grid %}
+    <p class="provenance">
+      In the table above each language's clips, CER is written as a fraction (0.25 is 25
+      mistakes per 100 characters), GT is the real recordings and FT the model after
+      training. SIM-WavLM and SIM-ECAPA say how close
+      the voice stays to the preset voice, and UTMOS, a machine estimate of naturalness
+      (trained on English, so compare it only within a language). Higher is better, and
+      they read before &rarr; after. A &plusmn; is the spread across random seeds.
+    </p>
     {% endif %}
+  </section>
+  {% endif %}
+
+  <section class="notice" id="preset-voices">
+    <h2>Preset voices only</h2>
+    <p>{{ preset_voices_notice }}</p>
   </section>
 
   <footer class="page-footer">

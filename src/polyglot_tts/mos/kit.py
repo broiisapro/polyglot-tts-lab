@@ -1,4 +1,4 @@
-"""Build blind mini-MOS rating kits (FR-1.27).
+"""Build blind mini-MOS rating kits.
 
 `ptl mos kit` samples sentences from one language's evaluation subset,
 synthesises the base and fine-tuned clips for each (the gt clip is the real

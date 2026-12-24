@@ -3,7 +3,7 @@
 The project has no SciPy dependency, so the two-sided Student-t quantile is
 computed from the regularized incomplete beta function with the standard
 continued-fraction expansion. `mean_ci95` is the confidence interval over
-per-rater means that FR-1.28 asks for.
+per-rater means.
 """
 
 from __future__ import annotations

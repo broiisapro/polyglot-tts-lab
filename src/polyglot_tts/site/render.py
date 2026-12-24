@@ -1,4 +1,4 @@
-"""Render the demo MP3s the static sample grid plays (FR-1.26).
+"""Render the demo MP3s the static sample grid plays.
 
 `ptl site render-audio` synthesises, for every language and both systems, the
 sentences `configs/site.yaml` selects and writes 64 kbps MP3s under

@@ -1,4 +1,4 @@
-"""Tests for the ZeroGPU Gradio Space demo (FR-2.9)."""
+"""Tests for the ZeroGPU Gradio Space demo."""
 
 from __future__ import annotations
 

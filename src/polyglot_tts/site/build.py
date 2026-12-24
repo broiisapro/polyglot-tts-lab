@@ -1,4 +1,4 @@
-"""Build the static sample grid with Jinja2 (FR-1.26).
+"""Build the static sample grid with Jinja2.
 
 `ptl site build` combines three committed inputs: the sentence manifest and
 MP3s written by `ptl site render-audio`, the evaluation summaries and

@@ -1,4 +1,4 @@
-"""Aggregate blind MOS ratings into per-language results (FR-1.28).
+"""Aggregate blind MOS ratings into per-language results.
 
 `ptl mos aggregate --kit <kit_id> --ratings <dir>` resolves the kit (the
 `<dir>/kit/` copy when present, otherwise `mos/kits/<kit_id>/`), reads every

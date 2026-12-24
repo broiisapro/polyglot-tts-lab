@@ -2,7 +2,7 @@
 
 The FLEURS test sentences shown on the site come from the language's
 evaluation subset (`data/eval/fleurs100/<code>.jsonl`). `configs/site.yaml`
-lists the ids to prefer; when the subset is not on disk (Epic 01, before real
+lists the ids to prefer; when the subset is not on disk (for example before real
 data exists) the command falls back to the committed FLEURS validation
 sentences in `bench/texts.jsonl`. `SiteSentences` is the manifest that
 `ptl site render-audio` writes next to the rendered MP3s so `ptl site build`

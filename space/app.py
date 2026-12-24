@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hugging Face Space demo for Polyglot TTS Lab (FR-2.9).
+"""Hugging Face Space demo for Polyglot TTS Lab.
 
 A Gradio demo with preset voices only, the eight target languages, a
 server-side 300-character limit, no audio input component, adapters loaded from

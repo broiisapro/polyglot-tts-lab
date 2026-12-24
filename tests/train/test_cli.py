@@ -10,7 +10,7 @@ from typer.testing import CliRunner
 
 from polyglot_tts.train import cli
 from polyglot_tts.train.trainer import TrainSummary
-from tests.train.helpers import LANGUAGE, make_config
+from tests.train.helpers import LANGUAGE, make_config, write_training_input
 
 
 def test_train_cli_exits_non_zero_when_checkpoint_already_reached_the_limit(
@@ -39,11 +39,9 @@ def test_train_cli_exits_non_zero_when_checkpoint_already_reached_the_limit(
             )
 
     monkeypatch.setattr(cli, "load_train_config", lambda path: config)
-    monkeypatch.setattr(cli, "load_model_config", lambda path: SimpleNamespace(revision="rev"))
     monkeypatch.setattr(cli, "_find_repo_file", lambda relative: Path("configs/model.yaml"))
-    monkeypatch.setattr(cli, "_manifest_paths", lambda manifests, lang: [tmp_path / "train.jsonl"])
-    monkeypatch.setattr(cli, "manifest_sha256", lambda paths: "sha")
-    monkeypatch.setattr(cli, "load_manifests", lambda paths: [SimpleNamespace(split="train")])
+    manifest = write_training_input(tmp_path, LANGUAGE)
+    monkeypatch.setattr(cli, "_manifest_paths", lambda manifests, lang: [manifest])
     monkeypatch.setattr(cli, "load_samples", lambda cache, rows: [])
     monkeypatch.setattr(cli, "load_chatterbox", lambda model_config, device=None: SimpleNamespace())
     monkeypatch.setattr(

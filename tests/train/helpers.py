@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import torch
@@ -25,6 +26,39 @@ TEXTS = {
         "ਗੁਰੂ ਨਾਨਕ ਦੇਵ ਜੀ",
     ]
 }
+
+
+def manifest_line(split: str = "train", lang: str = LANGUAGE) -> str:
+    """One valid manifest row as JSON."""
+    return json.dumps(
+        {
+            "utt_id": f"{lang}_{split}",
+            "lang": lang,
+            "source": "fleurs",
+            "split": split,
+            "audio_path": "a.wav",
+            "sample_rate": 24000,
+            "duration_s": 1.0,
+            "text": "a",
+            "text_norm": "a",
+            "speaker_id": "1",
+        }
+    )
+
+
+def write_training_input(folder: Path, lang: str = LANGUAGE) -> Path:
+    """Write what `ptl train` checks before it loads a model; return the manifest.
+
+    The tokenizer files in `folder/tokenizer` are there, but empty.
+    """
+    manifest = folder / "train.jsonl"
+    rows = [manifest_line(split, lang) for split in ("train", "val")]
+    manifest.write_text("\n".join(rows) + "\n", encoding="utf-8")
+    assets = folder / "tokenizer"
+    assets.mkdir()
+    for name in (tokenizer_ext.ADDED_TOKENS_FILE, tokenizer_ext.EXTENDED_TOKENIZER_FILE):
+        (assets / name).write_text("{}", encoding="utf-8")
+    return manifest
 
 
 def make_config(**overrides: object) -> TrainConfig:

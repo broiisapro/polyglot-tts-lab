@@ -33,15 +33,9 @@ Then press **Start rating**.
 There are 60 short clips: 20 sentences, each spoken three different ways, all
 mixed up. The sentence is written above each clip.
 
-For each one, press play, listen to the end, and pick a number:
-
-| Score | Meaning |
-|---|---|
-| 1 | very unnatural |
-| 2 | unnatural |
-| 3 | in between |
-| 4 | natural |
-| 5 | completely natural |
+For each one, press play, listen to the end, and pick a number from **1**
+(very unnatural) to **5** (completely natural). Use 2, 3 and 4 for anything in
+between.
 
 Judge how natural the speech sounds, not whether you like the voice or agree
 with the sentence. There are no right answers. You can replay a clip and change
@@ -90,8 +84,7 @@ kits haven't been published yet.
 
 Each kit also has a key, `mos/kits/<kit>/key.json`, saying which clip is which.
 It is never committed or shown to listeners. Keep a copy somewhere safe:
-without it the ratings can't be counted. Listeners shouldn't be told that one
-of the three versions is a real recording.
+without it the ratings can't be counted.
 
 Ask at least three native speakers per language.
 

@@ -24,10 +24,11 @@ The plainest form is used: the one CLDR gives for counting.
 
 - **Ukrainian and Romanian** numbers don't agree with the noun's gender or case ("два", also before a feminine noun). The exceptions are the ones the text does show: Ukrainian years before "рік", "року" and "році", Ukrainian endings in small letters such as `1800-х`, `20-ти`, `3-тя` and `53-річний`, and Romanian `2-lea` and `5-a`.
 - **Tamil** uses the counting form ("ஒன்று", not "ஒரு"). A case ending written onto the digits is joined to the word ("1967இல்" → "… ஏழில்").
-- **Ordinals** with their ending, such as Bengali `৫ম`, Punjabi `2ਜੀ` and `5ਵੀਂ`, and Urdu `2را` and `5ویں`, use CLDR's ordinals. Bengali endings such as `৫টি`, `৭ই` and `২১শে` are joined to the plain number; other letters, as in `৫মে`, are a word of their own.
+- **Ordinals** with their ending, such as Bengali `৫ম`, Punjabi `2ਜਾ` and `5ਵੀਂ`, and Urdu `2را` and `5ویں`, use CLDR's ordinals. Bengali endings such as `৫টি`, `৭ই` and `২১শে` are joined to the plain number; the dates `১লা`, `২রা`, `৩রা`, `৪ঠা` and `২০শে` have words of their own, which aren't from CLDR; other letters, as in `৫মে`, are a word of their own.
 - **Years** are read as whole numbers, as CLDR does, in every language; "nineteen hundred" forms aren't used.
 - **Times** get no word for hour or minute, because the sentence often has one already.
 - **Persian** ordinals (`5م`) aren't handled: the letter stays a word of its own.
+- **Punjabi `2ਜੀ` and `3ਜੀ`** can be "second" and "third" or 2G and 3G, so they are read as the number and the letters.
 - **Romanian** `1-lea` and `1-a` give CLDR's "unulea" and "una". "Întâi" or "prima" may be the usual word; that needs a speaker.
 - **Endings that aren't handled** stay as they are written: Ukrainian after a decimal or from 1000 (`2,5-річний`, `1000-річчя`), and Tamil `வது` after a number word that doesn't end in "u" (`1000வது`).
 - **A full stop in a time** (`10.30`) can't be told from a decimal, so it's read as one, unless the hour starts with a zero.

@@ -73,6 +73,14 @@ ORDINALS = {
 RO_ENDINGS = {"lea": "%%ordinal-masculine-body", "a": "%%ordinal-feminine-body"}
 # Bengali endings written onto the number word; other letters become a word of
 # their own.
+# Days of the month that aren't in CLDR's rules.
+BN_DATES = {
+    "1লা": "প\u09af\u09bcলা",
+    "2রা": "দোসরা",
+    "3রা": "তেসরা",
+    "4ঠা": "চৌঠা",
+    "20শে": "বিশে",
+}
 BN_JOINED = re.compile("(?:টি|টা|জন)(?:র|\u09df|\u09af\u09bc|তে|কে|ের|ই|ও)?|ই")
 # A Tamil number word that ends in short u loses it before a vowel.
 TA_ENDINGS = {"வது": "ாவது", "ல்": "ில்", "இ": "ி", "ஆ": "ா", "ஐ": "ை", "உ": "ு", "ஏ": "ே"}
@@ -241,6 +249,8 @@ class _Speller:
     def _with_ending(self, said: str, whole: str, letters: str) -> str | None:
         """The form of the number that ends in `letters`, as in "3-тя" or "5ਵੀਂ"."""
         if self.lang == "bn":
+            if date := BN_DATES.get(whole + letters):
+                return date
             if BN_JOINED.fullmatch(letters):
                 return said + letters
             if letters == "শে" and said.endswith("শ"):  # days of the month from 19
@@ -250,12 +260,14 @@ class _Speller:
                 return None
             if letters[-1] in "их" and (words := self.whole(whole, _GENITIVE)).endswith(letters):
                 return words  # "20-ти", "2-х"
+        elif self.lang == "pa" and letters == "ਜੀ":  # "3ਜੀ" is also 3G
+            return None
         for ruleset in ORDINALS[self.lang]:
             # "5-у" is "п'яту"; the locative would be written "5-му".
             if len(letters) == 1 and ruleset.endswith("masculine-locative"):
                 continue
             if (words := self.whole(whole, ruleset)).endswith(letters):
-                return words
+                return None if words == letters else words
         if self.lang == "uk" and len(letters) > 3 and int(whole) < 1000 and whole[0] != "0":
             return self.rules.whole(int(whole), "%%prefixconjoined") + letters
         return None

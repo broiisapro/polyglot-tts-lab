@@ -22,10 +22,10 @@ import jiwer
 import numpy as np
 from numpy.typing import NDArray
 
-from polyglot_tts.data.manifest import AnyObject, read_json, read_jsonl
 from polyglot_tts.eval.comparable import recogniser
 from polyglot_tts.eval.metrics import CER_TRANSFORM
 from polyglot_tts.model.repetition import normalize_repetition_stop
+from polyglot_tts.reading import read_json, read_json_lines, read_lines
 from polyglot_tts.schemas import EvalItem, EvalSummary
 
 MIN_SENTENCES = 10
@@ -189,8 +189,8 @@ def _count_edits(reference: str, heard: str) -> tuple[int, int, int]:
 def load_language(lang: str, results_dir: Path, items_dir: Path) -> LanguageResults:
     """Read one language and check that the rows belong to the sentences."""
     summary = read_json(results_dir / f"{lang}.json", EvalSummary)
-    items = read_jsonl(items_dir / f"{lang}.jsonl", EvalItem)
-    rows = [row.fields for row in read_jsonl(results_dir / f"{lang}.utts.jsonl", AnyObject)]
+    items = read_lines(items_dir / f"{lang}.jsonl", EvalItem.model_validate_json)
+    rows = [row for _place, row in read_json_lines(results_dir / f"{lang}.utts.jsonl")]
     recordings = {row["utt_id"]: row["duration_s"] for row in rows if row["system"] == "gt"}
     if not recordings:
         raise ValueError(f"{lang}: the results have no real recordings (system gt) to compare with")

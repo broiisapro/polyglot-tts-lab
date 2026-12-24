@@ -18,7 +18,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from polyglot_tts.data.manifest import read_jsonl
+from polyglot_tts.reading import read_lines
 from polyglot_tts.schemas import EvalItem, ManifestRow
 from polyglot_tts.text.normalize import normalize_for_eval
 
@@ -46,7 +46,7 @@ class LeakSource:
 def load_manifest_source(path: str | Path) -> LeakSource:
     """Read a train or val manifest as a leak source."""
     path = Path(path)
-    rows = read_jsonl(path, ManifestRow)
+    rows = read_lines(path, ManifestRow.model_validate_json)
     parent_name = path.parent.name
     fallback_lang = (
         path.parent.parent.name
@@ -67,7 +67,7 @@ def load_manifest_source(path: str | Path) -> LeakSource:
 def load_eval_source(path: str | Path) -> LeakSource:
     """Read a FLEURS evaluation subset as a leak source."""
     path = Path(path)
-    rows = read_jsonl(path, EvalItem)
+    rows = read_lines(path, EvalItem.model_validate_json)
     lang = rows[0].lang if rows else path.stem
     return LeakSource(
         lang=lang,

@@ -12,16 +12,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from pydantic import ValidationError
-
 from polyglot_tts.config import LANGUAGES, EvalConfig, load_eval_config
-from polyglot_tts.data.manifest import AnyObject, first_problem, read_json, read_jsonl
 from polyglot_tts.eval.codeswitch import CodeSwitchResult
 from polyglot_tts.eval.comparable import differences, recogniser
 from polyglot_tts.eval.dialogue import DialogueResult
 from polyglot_tts.eval.scaling import PUBLISHED_HOURS, ScalingPoint, load_scaling_points
 from polyglot_tts.eval.speaker import MIN_SCORER_S
 from polyglot_tts.eval.watermark import WatermarkResult
+from polyglot_tts.reading import read_json, read_json_lines, read_json_object, validated
 from polyglot_tts.schemas import BenchReport, EvalSummary, MosResult, SystemMetrics
 
 DEFAULT_MOS_LANGS = ("pa", "ta", "ur")
@@ -119,12 +117,9 @@ def load_bench_reports(results_dir: Path) -> list[tuple[BenchReport, dict[str, o
     reports: list[tuple[BenchReport, dict[str, object]]] = []
     files = sorted(directory.glob("*.json")) if directory.is_dir() else []
     for path in files:
-        raw: dict[str, object] = read_json(path, AnyObject).fields
+        raw: dict[str, object] = read_json_object(path)
         known = {key: value for key, value in raw.items() if key in BenchReport.model_fields}
-        try:
-            reports.append((BenchReport.model_validate(known), raw))
-        except ValidationError as error:
-            raise ValueError(f"{path}: {first_problem(error)}") from error
+        reports.append((validated(BenchReport, known, path), raw))
     return reports
 
 
@@ -978,8 +973,7 @@ def _short_output_section(results_dir: Path, summaries: dict[str, EvalSummary]) 
         if not path.is_file():
             continue
         counts = {"gt": 0, "base": 0, "ft": 0}
-        for entry in read_jsonl(path, AnyObject):
-            row = entry.fields
+        for _place, row in read_json_lines(path):
             system = row.get("system")
             if row.get("short_output") is True and system in counts:
                 counts[str(system)] += 1

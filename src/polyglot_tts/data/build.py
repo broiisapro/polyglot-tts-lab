@@ -33,11 +33,11 @@ from polyglot_tts.data.fleurs import (
 from polyglot_tts.data.manifest import (
     FLEURS_SPEAKER_SALT,
     manifest_row,
-    read_jsonl,
     salted_id,
     write_manifest_rows,
     write_manifest_wav,
 )
+from polyglot_tts.reading import read_lines
 from polyglot_tts.schemas import ManifestRow
 from polyglot_tts.text.normalize import normalize_for_eval
 
@@ -71,7 +71,7 @@ class _TestSentence(BaseModel):
 
 def read_eval_text_norms(path: str | Path) -> set[str]:
     """The `text_norm` of every item of one FLEURS evaluation subset."""
-    return {row.text_norm for row in read_jsonl(path, _TestSentence)}
+    return {row.text_norm for row in read_lines(path, _TestSentence.model_validate_json)}
 
 
 def build_fleurs_manifests(

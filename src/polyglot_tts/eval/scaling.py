@@ -16,7 +16,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from polyglot_tts.config import LANGUAGES
-from polyglot_tts.data.manifest import read_json
+from polyglot_tts.reading import read_json
 from polyglot_tts.schemas import EvalSummary
 
 PUBLISHED_HOURS = 3.0

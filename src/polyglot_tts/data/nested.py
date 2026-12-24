@@ -18,7 +18,8 @@ from math import ceil, floor
 from pathlib import Path
 
 from polyglot_tts.config import LanguageConfig
-from polyglot_tts.data.manifest import read_jsonl, write_manifest_rows
+from polyglot_tts.data.manifest import write_manifest_rows
+from polyglot_tts.reading import read_lines
 from polyglot_tts.schemas import ManifestRow
 from polyglot_tts.text.normalize import normalize_for_eval
 
@@ -43,7 +44,7 @@ def _hours(rows: Collection[ManifestRow]) -> float:
 
 
 def _read_manifest(path: Path) -> list[ManifestRow]:
-    return read_jsonl(path, ManifestRow)
+    return read_lines(path, ManifestRow.model_validate_json)
 
 
 def select_nested_rows(

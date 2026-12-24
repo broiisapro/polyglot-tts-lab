@@ -1,4 +1,4 @@
-# Two-voice dialogue rendering (FR-2.5)
+# Two-voice dialogue rendering
 
 `ptl dialogue --script dialogue.yaml --out <dir>` (also available as
 `ptl model dialogue`) renders a conversation between preset voices. It writes

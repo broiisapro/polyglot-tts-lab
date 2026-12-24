@@ -24,7 +24,7 @@ UTMOS (`utmos22_strong`) was trained on English speech; the numbers above are re
 
 ## Short outputs
 
-Counts of unpadded outputs shorter than 0.100 s per system.
+Counts of unpadded outputs shorter than 1.0 s per system.
 
 | Language | GT | Base | FT |
 |---|---|---|---|

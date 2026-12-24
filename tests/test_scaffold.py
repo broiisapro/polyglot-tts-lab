@@ -50,11 +50,15 @@ def test_drafts_do_not_run_and_marking_ready_starts_them() -> None:
             assert "github.event.pull_request.draft != true" in job["if"]
 
 
-def test_runs_on_main_are_never_cancelled_or_replaced() -> None:
+def test_runs_on_main_queue_behind_each_other_and_are_not_cut_off() -> None:
     concurrency = _workflow("ci.yml")["concurrency"]
+    # Only a pull request cancels a run that has started.
     assert concurrency["cancel-in-progress"] == "${{ github.event_name == 'pull_request' }}"
-    # A shared group keeps only one pending run, so each run on main needs its own.
-    assert "github.run_id" in concurrency["group"]
+    # One group for every push to main: a running test finishes, and of the runs
+    # waiting behind it only the newest is kept.
+    assert concurrency["group"] == (
+        "ci-${{ github.event_name == 'pull_request' && github.ref || 'main' }}"
+    )
 
 
 def test_test_check_fails_unless_every_test_job_passed() -> None:

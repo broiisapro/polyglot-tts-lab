@@ -66,9 +66,7 @@ def build_page(base: Path, results: Path) -> Page:
     eval_dir = base / "eval"
     write_all_eval_subsets(eval_dir, 2)
     audio = base / "audio"
-    site_render.render_audio(
-        engine="fake", results=results, eval_dir=eval_dir, items=2, out=audio
-    )
+    site_render.render_audio(engine="fake", results=results, eval_dir=eval_dir, items=2, out=audio)
     dist = base / "dist"
     site_build.build_site(results=results, audio=audio, out=dist, mos=base / "no-mos")
     html = (dist / "index.html").read_text(encoding="utf-8")
@@ -109,7 +107,9 @@ def test_every_player_says_what_it_plays(page: Page) -> None:
 def test_each_clip_carries_its_column_name_for_narrow_screens(page: Page) -> None:
     shown = [e for e in page.tags("span") if "clip-label" in e.classes]
     assert len(shown) == 32
-    assert re.search(r"@media \(max-width: 700px\)[\s\S]*\.grid td\b[\s\S]*display: block", page.css)
+    assert re.search(
+        r"@media \(max-width: 700px\)[\s\S]*\.grid td\b[\s\S]*display: block", page.css
+    )
 
 
 def test_wide_tables_scroll_inside_their_own_box(page: Page) -> None:

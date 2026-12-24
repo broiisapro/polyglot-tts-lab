@@ -188,3 +188,26 @@ async def test_synth_errors_reach_the_consumer() -> None:
             [chunk async for chunk in job.stream()]
     finally:
         await engine.stop()
+
+
+async def test_time_to_first_audio_includes_the_queue() -> None:
+    go = threading.Event()
+
+    class Held(FakeSynthesizer):
+        def stream(self, *args: Any, **kwargs: Any) -> Iterator[FloatArray]:
+            assert go.wait(10)
+            yield from super().stream(*args, **kwargs)
+
+    engine = Engine(Held())
+    await engine.start()
+    try:
+        first = await engine.submit(SynthRequest(text="first", language="pa"))
+        second = await engine.submit(SynthRequest(text="second", language="pa"))
+        second.enqueued_at -= 5.0  # as if it had waited five seconds
+        go.set()
+        for job in (first, second):
+            assert [chunk async for chunk in job.stream()]
+        assert second.stats is not None and second.stats.ttfa_ms >= 5000
+    finally:
+        go.set()
+        await engine.stop()

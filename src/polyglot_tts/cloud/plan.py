@@ -1,4 +1,4 @@
-"""Cost and token planning for the Phase 3 cloud-GPU scaling curve.
+"""Cost and token planning for the cloud-GPU scaling curve.
 
 The estimate uses the measured cloud-GPU throughput (`steps_per_s`) and the
 mean token count per optimizer step (`tokens_per_step`) from

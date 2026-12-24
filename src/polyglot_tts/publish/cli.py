@@ -33,11 +33,13 @@ def run_publish_adapters(
         typer.echo(f"error: {error}", err=True)
         raise typer.Exit(code=1) from error
     files = len(result.plan.items)
+    account = result.repo_id.split("/", 1)[0]
     if result.dry_run:
         typer.echo(
             f"DRY RUN PLAN repo={result.repo_id} languages={len(result.plan.languages)} "
             f"files={files} -> {result.out}"
         )
+        typer.echo(f"account={account} token={result.token_source}")
     else:
         typer.echo(
             f"PUBLISHED repo={result.repo_id} languages={len(result.plan.languages)} "

@@ -1,0 +1,140 @@
+"""Every mode of the Colab notebook runs from the first cell to the last."""
+
+from __future__ import annotations
+
+import json
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import pytest
+from tests.scale.notebook_harness import LANGUAGES, Colab, make_colab
+from tests.scale.scoring_fakes import fake_evaluation, write_adapter, write_old_point
+
+from polyglot_tts.eval import cli as eval_cli
+
+
+@pytest.fixture
+def colab(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Colab:
+    return make_colab(tmp_path, monkeypatch)
+
+
+def _rule(path: Path) -> Any:
+    summary = json.loads(path.read_text(encoding="utf-8"))["eval_summary"]
+    return summary.get("repetition_stop", 2)
+
+
+def _zip_names(path: Path) -> set[str]:
+    with zipfile.ZipFile(path) as archive:
+        return set(archive.namelist())
+
+
+def _old_points(colab: Colab) -> dict[str, bytes]:
+    """Two finished points with the old rule, on Drive from earlier sessions."""
+    for name, hours in (("pa", 1.0), ("ta", 1.0)):
+        adapter = write_adapter(colab.drive / f"artifacts/adapters/scale/{name}-1h", content=name)
+        write_old_point(colab.drive / "results", name, hours, adapter, steps=1000)
+    return {p.name: p.read_bytes() for p in (colab.drive / "results/scaling").glob("*.json")}
+
+
+def test_rescore_replaces_every_point_without_training(colab: Colab) -> None:
+    old = _old_points(colab)
+    colab.run(MODE="rescore", REPETITION_STOP=3, SESSION_ID="s1")
+    scaling = colab.drive / "results" / "scaling"
+    expected = {"pa-1h.json", "ta-1h.json", *(f"{lang}-3h.json" for lang in LANGUAGES)}
+    assert {path.name for path in scaling.iterdir()} == expected
+    assert {_rule(path) for path in scaling.iterdir()} == {3}
+    for name, content in old.items():
+        assert (colab.drive / "results/scaling-rule-2" / name).read_bytes() == content
+    assert colab.trained == []
+    assert not any(split.endswith("/train") for split in colab.downloads)
+    names = _zip_names(colab.drive / "downloads/polyglot-tts-lab-results-s1.zip")
+    assert "results/scaling/ro-3h.json" in names
+    assert "results/scaling-rule-2/pa-1h.json" in names
+
+
+def test_rescore_goes_on_after_a_disconnect(colab: Colab, monkeypatch: pytest.MonkeyPatch) -> None:
+    _old_points(colab)
+
+    def disconnect(**kwargs: Any) -> int:
+        if kwargs["lang"] == "ta":
+            raise KeyboardInterrupt
+        return fake_evaluation(colab.evaluations)(**kwargs)
+
+    monkeypatch.setattr(eval_cli, "evaluate_language", disconnect)
+    with pytest.raises(BaseException):  # noqa: B017 - the runner may wrap it
+        colab.run(MODE="rescore", REPETITION_STOP=3)
+    assert _rule(colab.drive / "results/scaling/pa-1h.json") == 3
+    assert _rule(colab.drive / "results/scaling/ta-1h.json") == 2
+
+    monkeypatch.setattr(eval_cli, "evaluate_language", fake_evaluation(colab.evaluations))
+    colab.evaluations.clear()
+    colab.downloads.clear()
+    colab.new_machine()
+    colab.run(MODE="rescore", REPETITION_STOP=3)
+    assert colab.downloads == []
+    assert "pa" not in {call["lang"] for call in colab.evaluations}
+    assert {_rule(p) for p in (colab.drive / "results/scaling").iterdir()} == {3}
+
+
+def test_rescore_finishes_the_others_when_one_language_fails(
+    colab: Colab, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    broken = fake_evaluation(colab.evaluations, fail=lambda call: call["lang"] == "bn")
+    monkeypatch.setattr(eval_cli, "evaluate_language", broken)
+    with pytest.raises(RuntimeError, match="not finished: bn"):
+        colab.run(MODE="rescore", REPETITION_STOP=3)
+    done = {path.name for path in (colab.drive / "results/scaling").iterdir()}
+    assert done == {f"{lang}-3h.json" for lang in LANGUAGES if lang != "bn"}
+
+
+def test_scaling_mode_survives_four_sessions_and_prepares_data_once(colab: Colab) -> None:
+    colab.run(MODE="scaling", REPETITION_STOP=3, LANGUAGES=["pa"], SESSION_ID="s2")
+    assert colab.trained[0] == "pa-1h" and len(colab.trained) == 2
+    assert all("--repetition-stop" in command for command in colab.ptl("scale", "run"))
+    prepared = list(colab.downloads)
+    assert {"pa_in/test", "pa_in/train"} <= set(prepared)
+    for _ in range(3):
+        colab.new_machine()
+        colab.run(MODE="scaling", REPETITION_STOP=3, LANGUAGES=["pa"], SESSION_ID="s2")
+    assert colab.downloads == prepared
+    assert len(colab.trained) == 2
+    # Nothing of the clone ends up among the files on Drive.
+    assert not [path for path in colab.drive.iterdir() if path.name.startswith("local-")]
+    assert not (colab.drive / "data/eval/codeswitch").exists()
+
+
+def test_running_the_cells_twice_on_one_machine_works(colab: Colab) -> None:
+    for _ in range(2):
+        colab.run(MODE="scaling", REPETITION_STOP=3, LANGUAGES=["pa"])
+    assert (colab.drive / "assets/tokenizer/a.json").is_file()
+
+
+def test_main3h_mode_records_the_rule(colab: Colab) -> None:
+    colab.run(MODE="main3h", REPETITION_STOP=3)
+    points = sorted((colab.drive / "results/scaling").iterdir())
+    assert [path.name for path in points] == sorted(f"{lang}-3h.json" for lang in LANGUAGES)
+    assert {_rule(path) for path in points} == {3}
+
+
+def test_confirm_mode_trains_and_scores_one_language(colab: Colab) -> None:
+    with zipfile.ZipFile(colab.drive / "uk-data.zip", "w") as archive:
+        archive.writestr("data/processed/uk/train.jsonl", "")
+    colab.run(MODE="confirm", REPETITION_STOP=3)
+    assert colab.trained == ["uk"]
+    summary = json.loads((colab.drive / "results/eval/uk.json").read_text(encoding="utf-8"))
+    assert summary["repetition_stop"] == 3
+
+
+def test_collect_mode_zips_all_sessions_without_a_rule(colab: Colab) -> None:
+    _old_points(colab)
+    colab.run(MODE="collect")
+    names = _zip_names(colab.drive / "downloads/polyglot-tts-lab-results-all.zip")
+    assert "results/scaling/pa-1h.json" in names
+    assert colab.commands == []
+
+
+def test_a_scoring_mode_needs_a_rule_before_anything_starts(colab: Colab) -> None:
+    with pytest.raises(ValueError, match="REPETITION_STOP"):
+        colab.run(MODE="rescore")
+    assert colab.commands == [] and not list(colab.content.iterdir())

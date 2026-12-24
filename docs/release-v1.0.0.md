@@ -29,6 +29,7 @@ Version 1.0.0 is not released yet. This page holds the checks that do not depend
 | [Perth](https://github.com/resemble-ai/Perth/blob/master/LICENSE) | Watermark on every output | MIT | Installed from PyPI, not redistributed |
 | AudioSeal ([code](https://github.com/facebookresearch/audioseal/blob/main/LICENSE), [weights](https://huggingface.co/facebook/audioseal)) | Watermark comparison, optional | MIT | Installed only with the `watermark` extra |
 | Preset voice [`conds.pt`](https://huggingface.co/ResembleAI/chatterbox/tree/5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18) | The only voice speech is made with | MIT, as part of the model repository | The notice above. See "Open points" |
+| Number rules from [CLDR 49.1](https://github.com/unicode-org/cldr/tree/release-49-1/common/rbnf), copied into [text/cldr](../src/polyglot_tts/text/cldr/README.md) | Writing numbers as words, off by default | [Unicode licence 3.0](../src/polyglot_tts/text/cldr/LICENSE) | Keep the notice with the files. It sits beside them |
 | [Code-switch sentences](codeswitch-guidelines.md) | This project's own test set | CC BY 4.0 | Not part of the adapter upload |
 
 ### Credit for each language
@@ -61,7 +62,7 @@ Some permissive packages ship compiled libraries with other licences:
 
 ## What this means
 
-- **The repository** can stay MIT: it holds no third-party package code. Its FLEURS sentences and clips stay CC BY 4.0, credited in [bench/ATTRIBUTION.txt](../bench/ATTRIBUTION.txt) and [tests/fixtures/ATTRIBUTION.txt](../tests/fixtures/ATTRIBUTION.txt).
+- **The repository** can stay MIT: it holds no third-party package code. The CLDR rule files keep the Unicode licence. Its FLEURS sentences and clips stay CC BY 4.0, credited in [bench/ATTRIBUTION.txt](../bench/ATTRIBUTION.txt) and [tests/fixtures/ATTRIBUTION.txt](../tests/fixtures/ATTRIBUTION.txt).
 - **The adapters** can be published under MIT with the base model's notice and the credits in the card. Nothing found here blocks publishing.
 
 ## Open points

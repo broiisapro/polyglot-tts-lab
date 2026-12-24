@@ -19,6 +19,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
+from polyglot_tts.data.manifest import read_jsonl
 from polyglot_tts.schemas import EvalItem, ManifestRow
 
 DEFAULT_MANIFEST_DIR = Path("data") / "processed"
@@ -80,14 +81,6 @@ def _character_inventory(texts: list[str]) -> set[str]:
     return inventory
 
 
-def _read_rows(path: Path) -> list[dict[str, object]]:
-    rows: list[dict[str, object]] = []
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            rows.append(json.loads(line))
-    return rows
-
-
 def collect_stats(
     manifest_dir: str | Path = DEFAULT_MANIFEST_DIR,
     eval_dir: str | Path = DEFAULT_EVAL_DIR,
@@ -113,15 +106,15 @@ def collect_stats(
             continue
         manifest_rows: list[ManifestRow] = []
         for path in manifest_paths:
-            manifest_rows.extend(ManifestRow.model_validate(row) for row in _read_rows(path))
+            manifest_rows.extend(read_jsonl(path, ManifestRow))
         eval_path = eval_dir / f"{lang_dir.name}.jsonl"
         eval_rows: list[EvalItem] = []
         if eval_path.is_file():
-            eval_rows = [EvalItem.model_validate(row) for row in _read_rows(eval_path)]
+            eval_rows = read_jsonl(eval_path, EvalItem)
         full_path = full_eval_dir / f"{lang_dir.name}.jsonl"
         full_rows: list[EvalItem] = []
         if full_path.is_file():
-            full_rows = [EvalItem.model_validate(row) for row in _read_rows(full_path)]
+            full_rows = read_jsonl(full_path, EvalItem)
         rows: list[ManifestRow | EvalItem] = [*manifest_rows, *eval_rows, *full_rows]
         inventory = _character_inventory([row.text for row in rows])
         stats.append(
@@ -226,7 +219,7 @@ def collect_available_hours(
             continue
         manifest_rows: list[ManifestRow] = []
         for path in manifest_paths:
-            manifest_rows.extend(ManifestRow.model_validate(row) for row in _read_rows(path))
+            manifest_rows.extend(read_jsonl(path, ManifestRow))
         manifest_hours = sum(row.duration_s for row in manifest_rows) / 3600.0
         code = lang_dir.name
         if code in fleurs_langs:

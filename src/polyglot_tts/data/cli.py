@@ -2,6 +2,7 @@
 
 import importlib
 from collections.abc import Callable
+from functools import wraps
 from pathlib import Path
 from typing import Any, cast
 
@@ -24,9 +25,11 @@ from polyglot_tts.data.fleurs import (
 )
 from polyglot_tts.data.leakage import (
     check_sources,
+    coverage,
     load_eval_source,
     load_fixture_sources,
     load_sources,
+    unchecked,
 )
 from polyglot_tts.data.nested import nest_training_set
 from polyglot_tts.data.prepared import DataKind, why_incomplete, write_stamp
@@ -39,7 +42,23 @@ EVAL_CONFIG_PATH = Path("configs/eval.yaml")
 app = typer.Typer(help="Download, filter and build training and evaluation data.")
 
 
+def one_line_errors[**P](command: Callable[P, None]) -> Callable[P, None]:
+    """End a command with one line and exit code 2 when its input is wrong."""
+
+    @wraps(command)
+    def run(*args: P.args, **kwargs: P.kwargs) -> None:
+        try:
+            command(*args, **kwargs)
+        except (OSError, ValueError) as error:
+            typer.echo(f"error: {' '.join(str(error).split())}", err=True)
+            raise typer.Exit(code=2) from error
+
+    return run
+
+
 def _language_configs() -> dict[str, LanguageConfig]:
+    if not LANGUAGE_CONFIG_DIR.is_dir():
+        raise FileNotFoundError(f"no {LANGUAGE_CONFIG_DIR} here; run this from the project folder")
     return load_language_configs(LANGUAGE_CONFIG_DIR)
 
 
@@ -80,6 +99,7 @@ def _already_prepared(
 
 
 @app.command("fetch-fleurs")
+@one_line_errors
 def fetch_fleurs(
     lang: str = typer.Option(..., "--lang", help="Language code."),
     keep_raw: bool = typer.Option(
@@ -128,6 +148,7 @@ def fetch_fleurs(
 
 
 @app.command("bench-texts")
+@one_line_errors
 def bench_texts() -> None:
     """Write bench/texts.jsonl from the FLEURS validation splits (FR-1.23)."""
     counts = build_bench_texts(_language_configs())
@@ -151,6 +172,7 @@ def _utmos_scorer(device: str = "cpu") -> Callable[[Audio], float]:
 
 
 @app.command("prep-cv")
+@one_line_errors
 def prep_cv(
     lang: str = typer.Option(..., "--lang", help="Language code."),
     archive: str = typer.Option(..., "--archive", help="Extracted archive directory."),
@@ -166,18 +188,17 @@ def prep_cv(
     ),
 ) -> None:
     """Filter and prepare a Common Voice archive for one language (FR-1.2)."""
-    try:
-        result = prepare_cv(
-            _language_config(lang),
-            archive,
-            out_dir=out_dir,
-            utmos=_utmos_scorer(device),
-            seed=seed,
-            train_hours=train_hours,
-        )
-    except ValueError as error:
-        typer.echo(f"error: {error}", err=True)
-        raise typer.Exit(code=2) from error
+    config = _language_config(lang)
+    if config.train_source != "cv":
+        raise typer.BadParameter(f"{lang} trains from FLEURS; run `ptl data build --lang {lang}`")
+    result = prepare_cv(
+        config,
+        archive,
+        out_dir=out_dir,
+        utmos=_utmos_scorer(device),
+        seed=seed,
+        train_hours=train_hours,
+    )
     budget = f" budget={train_hours:g}" if train_hours is not None else ""
     typer.echo(
         f"CV {lang}: train={len(result.train_rows)} val={len(result.val_rows)} "
@@ -192,6 +213,7 @@ def prep_cv(
 
 
 @app.command("build")
+@one_line_errors
 def build(
     lang: str = typer.Option(..., "--lang", help="Language code."),
     out_dir: Path = typer.Option(
@@ -218,17 +240,13 @@ def build(
         )
     if skip_complete and _already_prepared("train", config, out_dir, train_hours=train_hours):
         return
-    try:
-        result = build_fleurs_manifests(
-            config,
-            out_dir=out_dir,
-            eval_jsonl=eval_jsonl,
-            keep_raw=keep_raw,
-            train_hours=train_hours,
-        )
-    except ValueError as error:
-        typer.echo(f"error: {error}", err=True)
-        raise typer.Exit(code=2) from error
+    result = build_fleurs_manifests(
+        config,
+        out_dir=out_dir,
+        eval_jsonl=eval_jsonl,
+        keep_raw=keep_raw,
+        train_hours=train_hours,
+    )
     write_stamp("train", config, out_dir, train_hours=train_hours)
     rejected = " ".join(f"{reason}={count}" for reason, count in result.rejected.items())
     typer.echo(
@@ -239,6 +257,7 @@ def build(
 
 
 @app.command("nest")
+@one_line_errors
 def nest(
     lang: str = typer.Option(..., "--lang", help="Language code."),
     train_hours: float = typer.Option(
@@ -258,15 +277,10 @@ def nest(
         text for path in test_sets if path.is_file() for text in load_eval_source(path).text_norms
     }
     if not test_texts:
-        typer.echo(f"error: no test sentences at {test_sets[0]} to check against", err=True)
-        raise typer.Exit(code=2)
-    try:
-        result = nest_training_set(
-            config, train_hours=train_hours, out_dir=out_dir, test_texts=test_texts, seed=seed
-        )
-    except (OSError, ValueError) as error:
-        typer.echo(f"error: {error}", err=True)
-        raise typer.Exit(code=2) from error
+        raise ValueError(f"no test sentences at {test_sets[0]} to check against")
+    result = nest_training_set(
+        config, train_hours=train_hours, out_dir=out_dir, test_texts=test_texts, seed=seed
+    )
     typer.echo(
         f"NESTED {lang}: train={len(result.train_rows)} val={len(result.val_rows)} "
         f"hours={result.train_hours:.2f} of {result.source_hours:.2f} "
@@ -275,6 +289,7 @@ def nest(
 
 
 @app.command("leakage-check")
+@one_line_errors
 def leakage_check(
     fixtures: bool = typer.Option(False, "--fixtures", help="Check the bundled fixtures only."),
 ) -> None:
@@ -283,12 +298,18 @@ def leakage_check(
     issues = check_sources(sources)
     for issue in issues:
         typer.echo(issue)
-    typer.echo(f"LEAKAGE {len(issues)}")
-    if issues:
+    gap = unchecked(sources)
+    if gap is None or issues:
+        typer.echo(f"compared {coverage(sources)}")
+        typer.echo(f"LEAKAGE {len(issues)}")
+    if gap is not None:
+        typer.echo(f"error: {gap}", err=True)
+    if issues or gap is not None:
         raise typer.Exit(code=1)
 
 
 @app.command("stats")
+@one_line_errors
 def stats(
     available: bool = typer.Option(
         False,

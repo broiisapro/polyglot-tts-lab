@@ -1,0 +1,90 @@
+{
+  "schema_version": 2,
+  "lang": "ta",
+  "fleurs_config": "ta_in",
+  "n_utts": 100,
+  "n_rows": 200,
+  "asr": {
+    "backend": "mlx",
+    "model": "mlx-community/whisper-large-v3-mlx",
+    "revision": "49e6aa286ad60c14352c404340ded53710378a11",
+    "language_forced": "ta",
+    "retry": {
+      "rule": "characters",
+      "max_char_compression": 1.8,
+      "max_phrase_repeats": 3.0,
+      "logprob_threshold": -1.0,
+      "no_speech_threshold": 0.6,
+      "temperatures": [
+        0.0,
+        0.2,
+        0.4,
+        0.6,
+        0.8,
+        1.0
+      ],
+      "seed": 1337
+    }
+  },
+  "voice_id": "default",
+  "seed_policy": "sha256(utt_id)[:8] % 2**31",
+  "repetition_stop": 3,
+  "systems": {
+    "base": {
+      "cer": 0.9588614800759013,
+      "cer_ci95": [
+        0.9138605796217607,
+        1.0095271328142978
+      ],
+      "wer": 1.3468559837728196,
+      "sim_wavlm": 0.6978399410868532,
+      "sim_ecapa": 0.39091733011433455,
+      "utmos": 3.7546663022041322,
+      "cer_seed_mean": null,
+      "cer_seed_std": null,
+      "wer_seed_mean": null,
+      "wer_seed_std": null,
+      "sim_wavlm_seed_mean": null,
+      "sim_wavlm_seed_std": null,
+      "sim_ecapa_seed_mean": null,
+      "sim_ecapa_seed_std": null,
+      "utmos_seed_mean": null,
+      "utmos_seed_std": null
+    },
+    "ft": {
+      "cer": 0.13404174573055028,
+      "cer_ci95": [
+        0.11166311057809497,
+        0.1602798341672207
+      ],
+      "wer": 0.5145368492224476,
+      "sim_wavlm": 0.6208574647161889,
+      "sim_ecapa": 0.4533196443250425,
+      "utmos": 3.1836378145217896,
+      "cer_seed_mean": null,
+      "cer_seed_std": null,
+      "wer_seed_mean": null,
+      "wer_seed_std": null,
+      "sim_wavlm_seed_mean": null,
+      "sim_wavlm_seed_std": null,
+      "sim_ecapa_seed_mean": null,
+      "sim_ecapa_seed_std": null,
+      "utmos_seed_mean": null,
+      "utmos_seed_std": null
+    }
+  },
+  "adapter": {
+    "path": "artifacts/adapters/ta",
+    "sha256": "47714f94e44b384b3c936094c143b70911b29664e9b273d34a7f7f2b55d0998b",
+    "steps": 1000,
+    "train_hours": 3.0,
+    "train_source": "fleurs-train"
+  },
+  "base_model": {
+    "repo": "ResembleAI/chatterbox",
+    "revision": "5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18",
+    "t3": "v3"
+  },
+  "git_sha": "d81a4fa352d6a826609ebf5623c85d9f2594f3b3",
+  "created_at": "2026-12-24T16:29:52Z"
+}

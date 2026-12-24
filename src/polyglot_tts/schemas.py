@@ -1,7 +1,8 @@
 """Pydantic models for every committed JSON artefact.
 
-These shapes are frozen after the foundation epic: manifests, eval items and
-summaries, benchmark reports, and the MOS kit/key/ratings/result documents.
+Manifests, eval items and summaries, benchmark reports, and the MOS
+kit/key/ratings/result documents. Files already written with these shapes have
+to keep loading: fields are only added, each with a default, never renamed.
 """
 
 from __future__ import annotations

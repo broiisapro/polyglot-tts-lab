@@ -1,4 +1,4 @@
-"""FastAPI application for the streaming TTS server (FR-1.20, FR-1.22).
+"""FastAPI application for the streaming TTS server.
 
 ``create_app`` wires one :class:`~polyglot_tts.serve.engine.Engine` into HTTP
 endpoints (``/healthz``, ``/v1/voices``, ``/v1/languages``, ``/v1/tts``) and

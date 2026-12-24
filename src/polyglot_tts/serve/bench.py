@@ -1,4 +1,4 @@
-"""Concurrent WebSocket latency benchmark (FR-1.23, FR-1.24).
+"""Concurrent WebSocket latency benchmark.
 
 N concurrent clients per concurrency level stream the benchmark sentences and
 report per-request TTFA and RTF, their p50/p95, errors and audio-seconds per
@@ -85,7 +85,7 @@ class LevelRatio:
 
 @dataclass(frozen=True)
 class Comparison:
-    """The ``--compare`` result: per-level ratios and FR-2.7 verdicts."""
+    """The ``--compare`` result: per-level ratios and the batching verdicts."""
 
     levels: tuple[LevelRatio, ...]
     speedup: float | None
@@ -401,7 +401,7 @@ def _ratio(current: float, baseline: float) -> float:
 
 
 def compare_reports(current: BenchReport, baseline: BenchReport) -> Comparison:
-    """Per-level ratios for shared levels and FR-2.7 gates when c=16 and c=4 exist."""
+    """Per-level ratios for shared levels, and the batching gates when c=16 and c=4 exist."""
     if baseline.system != current.system:
         raise ValueError(
             f"baseline system {baseline.system!r} does not match current system {current.system!r}"
@@ -482,7 +482,7 @@ def _truncate_two_decimals(value: float) -> str:
 
 
 def format_comparison(comparison: Comparison) -> str:
-    """The ``--compare`` ratios and FR-2.7 verdict lines."""
+    """The ``--compare`` ratios and batching verdict lines."""
     lines = [
         f"concurrency {row.concurrency}: ratio {row.ratio:.2f}x "
         f"(baseline {row.baseline_audio_s_per_s:.2f} -> "

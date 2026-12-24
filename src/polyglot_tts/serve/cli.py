@@ -231,15 +231,14 @@ def _load_chatterbox_synth(
     """Build the real synthesizer from the pinned model config.
 
     The import is inside the function so the fake engine never touches model
-    code, and the constructor call is the single place to reconcile with the
-    model workstream if its signature changes.
+    code. This is the only place the server constructs `ChatterboxSynth`.
     """
     try:
         from polyglot_tts.model.synth import ChatterboxSynth
     except ImportError as exc:
         raise typer.BadParameter(
             "the chatterbox engine is not available in this checkout; "
-            "use --engine fake or install the model workstream first"
+            "use --engine fake, or install the project with `uv sync`"
         ) from exc
 
     from polyglot_tts.config import load_model_config

@@ -1,8 +1,7 @@
 """The `ptl` command-line root.
 
 Every command group is defined in its own package's `cli.py` and mounted
-here. Workstreams register commands and implement the delegated functions in
-their own modules and never edit this file.
+here. Top-level commands delegate to functions in those packages.
 """
 
 from pathlib import Path

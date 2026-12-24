@@ -192,6 +192,7 @@ def test_a_study_scores_all_main_adapters_after_an_estimate(
     assert [call["lang"] for call in colab.evaluations] == LANGUAGES
     assert {call["seeds"] for call in colab.evaluations} == {3 if mode == "seeds" else 1}
     assert {call["asr"] for call in colab.evaluations} == {"faster-whisper-cuda"}
+    assert {call["spell_out_numbers"] for call in colab.evaluations} == {False}
     folder = "fleurs_full" if mode == "full" else "fleurs100"
     assert {Path(call["items"]).parent.name for call in colab.evaluations} == {folder}
     assert colab.trained == []

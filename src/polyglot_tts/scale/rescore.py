@@ -209,6 +209,8 @@ def rescore_language(
             results_dir=results_root,
             adapter=str(target.adapter_dir),
             repetition_stop=rule,
+            # The study speaks numbers as written, whatever the model's setting becomes.
+            spell_out_numbers=False,
         )
         if code != 0:
             raise RuntimeError(f"{lang} {target.label}: evaluation failed with exit code {code}")

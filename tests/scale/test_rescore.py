@@ -64,6 +64,7 @@ def test_every_finished_adapter_gets_a_point_with_the_rule(calls: list[dict[str,
     old = {name: (Path("results/scaling") / name).read_bytes() for name in ("pa-1h.json", label)}
     output = _rescore()
     assert "scored=3 skipped=0 unfinished=1" in output
+    assert [call["spell_out_numbers"] for call in calls] == [False] * 3
     assert "UNFINISHED pa 9h" in output
     points = {point.train_hours: point for _, point in load_scaling_points("results")["pa"]}
     assert set(points) == {1.0, 3.0, MAX_HOURS}

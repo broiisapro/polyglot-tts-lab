@@ -9,7 +9,7 @@ import typer
 
 from polyglot_tts.config import LANGUAGES
 from polyglot_tts.mos.aggregate import DEFAULT_OUT_DIR, aggregate_kit, kit_resolves_from_ratings
-from polyglot_tts.mos.kit import build_kit
+from polyglot_tts.mos.kit import build_kit, check_kit_inputs
 
 app = typer.Typer(help="Build and aggregate mini-MOS rating kits.")
 
@@ -50,6 +50,14 @@ def kit(
     """Build blind rating kits and their rater pages."""
     try:
         codes = parse_langs(langs)
+        check_kit_inputs(
+            langs=codes,
+            items=items,
+            engine=engine,
+            eval_dir=eval_dir,
+            out=out,
+            site_out=site_out,
+        )
         for code in codes:
             report = build_kit(
                 lang=code,

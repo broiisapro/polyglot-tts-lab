@@ -3,10 +3,7 @@
 from __future__ import annotations
 
 import json
-import sys
-import types
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -21,6 +18,7 @@ from polyglot_tts.eval.asr import (
     build_asr_backend,
 )
 from polyglot_tts.types import Audio
+from tests.eval.whisper_stubs import install_mlx_whisper
 from tests.fixtures.synth import sine
 
 FIXTURES = Path("tests/fixtures/recorded_asr")
@@ -60,9 +58,7 @@ def test_language_is_forced_not_autodetected(
 
     # A stub injected into `sys.modules` so this test needs no mlx extra.
     spy = RecordingTranscribe()
-    stub: Any = types.ModuleType("mlx_whisper")
-    stub.transcribe = spy
-    monkeypatch.setitem(sys.modules, "mlx_whisper", stub)
+    install_mlx_whisper(monkeypatch, spy)
     mlx = MlxWhisperBackend(model_path="/nonexistent/model")
     transcript = mlx.transcribe(audio_16k, "ur")
     assert transcript == "transcript"

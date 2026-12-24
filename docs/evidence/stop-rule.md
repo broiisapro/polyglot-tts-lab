@@ -38,7 +38,7 @@ Most of this was set before the Tamil runs. Two details were settled on 24 Decem
 | fine-tuned | `2` | 0.178 (0.143 to 0.220) | 25 | 13 | 0 | 0 |
 | fine-tuned | `3` | 0.134 (0.112 to 0.160) | 15 | 4 | 0 | 0 |
 | fine-tuned | `aligned80` | 0.131 (0.107 to 0.166) | 16 | 3 | 0 | 0 |
-| fine-tuned | `3@aligned80` | PENDING | 14 | PENDING | 0 | 0 |
+| fine-tuned | `3@aligned80` | 0.123 (0.107 to 0.141) | 14 | 3 | 0 | 0 |
 
 The base model can't read Tamil, so its error rate is close to 1 with every rule. With the two aligned rules it rarely gets far enough in the text for either to stop it, and it babbles on. Its 100 clips are identical with both.
 
@@ -61,7 +61,7 @@ No rule passes the limits as they were set, and none passes the second measure e
 |---|---|---|---|
 | `3` | no, 25 to 15 | yes, 13 to 4 | no, by 0.007 |
 | `aligned80` | no, 25 to 16 | yes, 13 to 3 | no, by 0.127 |
-| `3@aligned80` | no, 25 to 14 | PENDING | no, by 0.127 |
+| `3@aligned80` | no, 25 to 14 | yes, 13 to 3 | no, by 0.127 |
 
 Rule `3` passes every line in Ukrainian. In Tamil the base model's line is the only one of the second measure that it fails.
 
@@ -72,9 +72,13 @@ How sure are these changes? The same 100 sentences were compared with rule `2`, 
 | ta | base | `3` | +0.007 | -0.047 to +0.061 |
 | ta | base | `aligned80` | +0.127 | +0.042 to +0.223 |
 | ta | fine-tuned | `3` | -0.044 | -0.078 to -0.014 |
+| ta | base | `3@aligned80` | +0.127 | +0.042 to +0.223 |
 | ta | fine-tuned | `aligned80` | -0.047 | -0.086 to -0.008 |
+| ta | fine-tuned | `3@aligned80` | -0.056 | -0.093 to -0.023 |
 | uk | base | `3` | -0.090 | -0.132 to -0.052 |
 | uk | fine-tuned | `3` | -0.110 | -0.156 to -0.068 |
+
+For the fine-tuned model in Tamil, `3@aligned80` has the lowest error rate, but its lead over rule `3` is within chance: -0.011 (-0.032 to +0.001), from 6 sentences that differ.
 
 ## The choice
 

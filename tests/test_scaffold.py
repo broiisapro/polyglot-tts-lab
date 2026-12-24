@@ -64,7 +64,7 @@ def test_test_check_fails_unless_every_test_job_passed() -> None:
 
 def test_tests_left_out_on_linux_run_on_apple_silicon() -> None:
     workflow = _workflow("ci.yml")
-    left_out = workflow["env"]["CORE_ML_TESTS"].split()
+    left_out = workflow["env"]["APPLE_TESTS"].split()
     assert left_out
     assert all((REPO_ROOT / path).is_file() for path in left_out)
     scripts = {
@@ -72,4 +72,4 @@ def test_tests_left_out_on_linux_run_on_apple_silicon() -> None:
         for name in ("test-linux", "test-mac")
     }
     assert "--ignore=" in scripts["test-linux"]
-    assert "pytest $CORE_ML_TESTS" in scripts["test-mac"]
+    assert "pytest $APPLE_TESTS" in scripts["test-mac"]

@@ -16,10 +16,13 @@ permissions:
   contents: read
 
 env:
-  # These need Core ML, so they run on Apple silicon only.
-  CORE_ML_TESTS: >-
+  # Left out on Linux: Core ML, the Apple GPU, and exact audio recorded on
+  # Apple silicon, whose floating-point results x86 does not reproduce.
+  APPLE_TESTS: >-
     tests/model/test_export.py
     tests/model/test_s3gen_export.py
+    tests/model/test_ttfa_audit.py
+    tests/model/test_vocoder_device_rng.py
     tests/serve/test_vocoder_serving.py
     tests/serve/test_vocoder_windows.py
 
@@ -54,7 +57,7 @@ jobs:
       - name: Unit tests
         run: |
           ignore=()
-          for path in $CORE_ML_TESTS; do ignore+=("--ignore=$path"); done
+          for path in $APPLE_TESTS; do ignore+=("--ignore=$path"); done
           uv run pytest -m "not model and not slow" -q -rs --durations=15 "${ignore[@]}"
       - name: Space tests
         run: uv run pytest space/tests -q
@@ -80,14 +83,14 @@ jobs:
           cache-dependency-glob: "uv.lock"
       - name: Sync dependencies
         run: uv sync --frozen --extra mlx --extra export
-      - name: Core ML export tests
+      - name: Apple-only tests
         run: |
           uv run python -c 'import coremltools'
           # shellcheck disable=SC2086 # the list is split into one argument per file
-          uv run pytest $CORE_ML_TESTS -q -rs
-      # Tests that take the Apple GPU path when there is one.
-      - name: Apple GPU tests
-        run: uv run pytest tests/model/test_vocoder_device_rng.py tests/train -m "not model and not slow" -q -rs
+          uv run pytest $APPLE_TESTS -q -rs
+      # Training takes the Apple GPU path for checkpoints and memory when there is one.
+      - name: Training tests on Apple silicon
+        run: uv run pytest tests/train -m "not model and not slow" -q -rs
 
   # The one result that has to pass, whichever machines the tests ran on.
   test:

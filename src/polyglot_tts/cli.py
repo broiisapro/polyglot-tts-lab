@@ -4,9 +4,16 @@ Every command group is defined in its own package's `cli.py` and mounted
 here. Top-level commands delegate to functions in those packages.
 """
 
+# ruff: noqa: E402  (the warning filter has to run before the imports below)
+
+import warnings
 from pathlib import Path
 
 import typer
+
+# The speech engine imports `perth`, which still uses `pkg_resources`, so every
+# command would open with a deprecation warning that nobody running it can act on.
+warnings.filterwarnings("ignore", message="pkg_resources is deprecated", category=UserWarning)
 
 from polyglot_tts.cloud import cli as cloud_cli
 from polyglot_tts.data import cli as data_cli

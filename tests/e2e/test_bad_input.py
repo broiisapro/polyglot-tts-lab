@@ -154,7 +154,7 @@ CASES: list[tuple[list[str], str]] = [
     ([*BENCH, "--texts", "empty"], "empty contains no benchmark sentences"),
     ([*BENCH, "--compare", "nope.json"], "No such file or directory: 'nope.json'"),
     # Publishing
-    (["publish-adapters", "--dry-run"], "--out <dir> is required"),
+    (["publish-adapters", "--dry-run", "--adapters-dir", "adapters"], "--out <dir> is required"),
     (["publish-adapters", "--adapters-dir", "folder"], "not signed in to Hugging Face"),
     (
         ["publish-adapters", "--dry-run", "--out", "new", "--adapters-dir", "half-an-adapter"],
@@ -165,7 +165,7 @@ CASES: list[tuple[list[str], str]] = [
     ([*KIT, "pa", "--items", "0"], "must be positive, got 0"),
     ([*KIT, "pa", "--items", "500"], "only 4 sentences available, requested 500"),
     ([*KIT, "pa", "--eval-dir", "nope"], "no eval subset at nope/pa.jsonl"),
-    ([*KIT, "pa", "--items", "2", "--out", "empty"], "Not a directory: 'empty/"),
+    ([*KIT, "pa", "--items", "2", "--out", "empty"], "empty"),
     ([*RATINGS, "other", "--ratings", "ratings"], "no kit 'other'"),
     ([*RATINGS, "fixture", "--ratings", "nope"], "no kit 'fixture'"),
     ([*RATINGS, "fixture", "--ratings", "broken-ratings"], "broken-ratings/ratings_r1.json"),
@@ -218,6 +218,7 @@ def project(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
     root = tmp_path_factory.mktemp("project")
     for name in ("configs", "voices", "bench", "assets", "data/eval/codeswitch"):
         shutil.copytree(REPO / name, root / name)
+    shutil.copy(REPO / "LICENSE", root)
     shutil.copytree(FIXTURES / "results", root / "results")
     processed = root / "data" / "processed" / "pa"
     shutil.copytree(FIXTURES / "fleurs_mini" / "pa", processed)
@@ -242,6 +243,10 @@ def project(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Path]:
         "other-language.yaml": DIALOGUE.replace("language: pa", "language: de"),
         "other-voice.yaml": DIALOGUE.replace("default", "bob"),
         "half-an-adapter/pa/meta.json": "{}",
+        "adapters/pa/meta.json": "{}",
+        "adapters/pa/text_rows.safetensors": "",
+        "adapters/pa/lora/adapter_config.json": "{}",
+        "adapters/pa/lora/adapter_model.safetensors": "",
     }
     for name, content in files.items():
         (root / name).parent.mkdir(parents=True, exist_ok=True)

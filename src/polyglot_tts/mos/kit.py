@@ -21,7 +21,7 @@ import hashlib
 import json
 import random
 import shutil
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -36,11 +36,13 @@ from polyglot_tts.schemas import (
     MosKit,
     MosKitItem,
 )
-from polyglot_tts.site.render import MP3_KBPS, build_synthesizer
+from polyglot_tts.site.render import MP3_KBPS, build_synthesizer, check_engine
 from polyglot_tts.site.sentences import (
     DEFAULT_BENCH_TEXTS,
     DEFAULT_EVAL_DIR,
     LANGUAGE_NAMES,
+    SelectedSentences,
+    check_writable,
     load_language_sentences,
     text_direction,
 )
@@ -141,6 +143,50 @@ def _render_page(
     (page_dir / "index.html").write_text(payload, encoding="utf-8")
 
 
+def _kit_id(lang: str, items: int) -> str:
+    return f"{lang}-{items:02d}"
+
+
+def _select_with_audio(
+    lang: str, items: int, eval_dir: str | Path, bench_path: str | Path
+) -> SelectedSentences:
+    """One language's kit sentences, each with its recording on disk."""
+    selected = load_language_sentences(
+        lang,
+        wanted=items,
+        eval_dir=eval_dir,
+        bench_path=bench_path,
+        allow_bench=False,
+    )
+    missing = [item.utt_id for item in selected.items if not Path(item.gt_audio_path).is_file()]
+    if missing:
+        raise FileNotFoundError(
+            f"missing gt audio for {len(missing)} of {len(selected.items)} {lang} sentences "
+            f"(first: {missing[0]}); rebuild the eval subset with `ptl data fetch-fleurs`"
+        )
+    return selected
+
+
+def check_kit_inputs(
+    *,
+    langs: Sequence[str],
+    items: int,
+    engine: str,
+    eval_dir: str | Path = DEFAULT_EVAL_DIR,
+    bench_path: str | Path = DEFAULT_BENCH_TEXTS,
+    out: str | Path = DEFAULT_KITS_DIR,
+    site_out: str | Path = DEFAULT_SITE_OUT,
+) -> None:
+    """Check every language and both output folders before making any speech."""
+    check_engine(engine)
+    if items < 1:
+        raise ValueError(f"--items must be positive, got {items}")
+    for lang in langs:
+        _select_with_audio(lang, items, eval_dir, bench_path)
+        check_writable(Path(out) / _kit_id(lang, items))
+        check_writable(Path(site_out) / _kit_id(lang, items))
+
+
 def build_kit(
     *,
     lang: str,
@@ -153,27 +199,22 @@ def build_kit(
     progress: Callable[[str], None] | None = None,
 ) -> KitReport:
     """Build one language's blind kit and its rater page."""
-    if items < 1:
-        raise ValueError(f"--items must be positive, got {items}")
-    selected = load_language_sentences(
-        lang,
-        wanted=items,
+    check_kit_inputs(
+        langs=[lang],
+        items=items,
+        engine=engine,
         eval_dir=eval_dir,
         bench_path=bench_path,
-        allow_bench=False,
+        out=out,
+        site_out=site_out,
     )
-    missing = [item.utt_id for item in selected.items if not Path(item.gt_audio_path).is_file()]
-    if missing:
-        raise FileNotFoundError(
-            f"missing gt audio for {len(missing)} of {len(selected.items)} sentences "
-            f"(first: {missing[0]}); rebuild the eval subset with `ptl data fetch-fleurs`"
-        )
+    selected = _select_with_audio(lang, items, eval_dir, bench_path)
     synthesizer = build_synthesizer(engine)
     entries: list[tuple[System, EvalItem]] = [
         (system, item) for item in selected.items for system in RATER_SYSTEMS
     ]
     random.Random(KIT_SEED).shuffle(entries)
-    kit_id = f"{lang}-{items:02d}"
+    kit_id = _kit_id(lang, items)
     kit_dir = Path(out) / kit_id
     key: dict[str, MosKeyEntry] = {}
     kit_items: list[MosKitItem] = []

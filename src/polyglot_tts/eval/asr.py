@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import gc
 import importlib
-import json
 import zlib
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
@@ -24,12 +23,14 @@ from pathlib import Path
 from typing import Any, Protocol
 
 import numpy as np
+from pydantic import BaseModel
 
 from polyglot_tts.config import (
     DEFAULT_WHISPER_REPO,
     DEFAULT_WHISPER_REVISION,
     AsrSettings,
 )
+from polyglot_tts.data.manifest import read_json
 from polyglot_tts.errors import SampleRateError
 from polyglot_tts.schemas import AsrInfo, AsrRetryInfo
 from polyglot_tts.types import Audio
@@ -292,6 +293,17 @@ def _fixture_files(path: Path) -> list[Path]:
     raise FileNotFoundError(f"no recorded ASR set at {path}")
 
 
+class _RecordedTranscript(BaseModel):
+    language: str | None = None
+    text: str
+
+
+class _RecordedSet(BaseModel):
+    backend: str = ""
+    model: str = "synthetic"
+    entries: dict[str, _RecordedTranscript] = {}
+
+
 class RecordedAsrBackend:
     """Look transcripts up in committed recorded fixture sets.
 
@@ -308,16 +320,18 @@ class RecordedAsrBackend:
         models: set[str] = set()
         for raw_path in paths:
             for file in _fixture_files(Path(raw_path)):
-                payload = json.loads(file.read_text(encoding="utf-8"))
-                if payload.get("backend") != "recorded":
+                recorded = read_json(file, _RecordedSet)
+                if recorded.backend != "recorded":
                     raise ValueError(f"{file} is not a recorded ASR set")
-                models.add(str(payload.get("model", "synthetic")))
-                for key, entry in payload["entries"].items():
+                models.add(recorded.model)
+                for key, entry in recorded.entries.items():
                     if key in self._entries:
                         raise ValueError(f"duplicate recorded transcript key {key!r}")
-                    self._entries[key] = (entry.get("language"), str(entry["text"]))
+                    self._entries[key] = (entry.language, entry.text)
         if not self._entries:
-            raise ValueError(f"no recorded transcripts found in {paths!r}")
+            raise ValueError(
+                f"no recorded transcripts found in {', '.join(str(path) for path in paths)}"
+            )
         self.model = ", ".join(sorted(models))
         self.revision = "n/a"
 
@@ -357,7 +371,10 @@ def build_asr_backend(
         return RecordedAsrBackend(
             recorded_path if recorded_path is not None else DEFAULT_RECORDED_ASR_DIR
         )
-    raise ValueError(f"unknown ASR backend {name!r}")
+    raise ValueError(
+        f"unknown ASR backend {name!r}; "
+        "expected mlx, faster-whisper, faster-whisper-cuda or recorded"
+    )
 
 
 def scored_like_now(info: AsrInfo, backend: str) -> bool:

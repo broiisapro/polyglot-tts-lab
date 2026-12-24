@@ -127,6 +127,28 @@ def compute_sample(
     )
 
 
+def cache_is_complete(
+    cache_dir: Path, rows: Sequence[ManifestRow], manifest_sha: str, base_revision: str
+) -> bool:
+    """Whether the cache was made from these rows and has a file for each."""
+    return cache_is_fresh(cache_dir, manifest_sha, base_revision, len(rows)) and all(
+        sample_path(cache_dir, row.utt_id).is_file() for row in rows
+    )
+
+
+def refuse_other_files(cache_dir: Path) -> None:
+    """Raise if the folder holds anything a cache doesn't: a rebuild deletes the folder."""
+    if not cache_dir.is_dir():
+        return
+    for path in sorted(cache_dir.iterdir()):
+        ours = path.suffix == ".npz" or path.name in (CACHE_META_FILE, ".DS_Store")
+        if path.is_dir() or not ours:
+            raise ValueError(
+                f"{cache_dir} is not a cache folder, it contains {path.name}; "
+                "rebuilding the cache would delete it"
+            )
+
+
 def precompute_language(
     bundle: PrecomputeModel,
     manifest_paths: Sequence[str | Path],
@@ -145,8 +167,7 @@ def precompute_language(
     lang = next(iter(languages))
     sha = manifest_sha256(manifest_paths)
     cache = Path(cache_dir)
-    fresh = not force and cache_is_fresh(cache, sha, base_revision, len(rows))
-    if fresh and all(sample_path(cache, row.utt_id).is_file() for row in rows):
+    if not force and cache_is_complete(cache, rows, sha, base_revision):
         return PrecomputeSummary(
             lang=lang,
             n_utts=len(rows),
@@ -157,6 +178,7 @@ def precompute_language(
         )
 
     if cache.exists():
+        refuse_other_files(cache)
         shutil.rmtree(cache)
     cache.mkdir(parents=True, exist_ok=True)
 

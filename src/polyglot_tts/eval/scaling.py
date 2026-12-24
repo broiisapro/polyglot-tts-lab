@@ -16,6 +16,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from polyglot_tts.config import LANGUAGES
+from polyglot_tts.data.manifest import read_json
 from polyglot_tts.schemas import EvalSummary
 
 PUBLISHED_HOURS = 3.0
@@ -61,7 +62,7 @@ class ScalingPoint(BaseModel):
 
 
 def _load_scaling_point(path: Path) -> ScalingPoint:
-    point = ScalingPoint.model_validate_json(path.read_text(encoding="utf-8"))
+    point = read_json(path, ScalingPoint)
     if point.language not in LANGUAGES:
         raise ValueError(f"{path.name}: unknown language {point.language!r}")
     if point.eval_summary.lang != point.language:

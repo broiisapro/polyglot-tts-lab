@@ -15,7 +15,7 @@ from polyglot_tts.config import load_model_config
 from polyglot_tts.model import loader
 from polyglot_tts.train import cli
 from polyglot_tts.train.trainer import TrainSummary
-from tests.train.helpers import make_config
+from tests.train.helpers import make_config, write_training_input
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -59,8 +59,7 @@ def test_precompute_accepts_model_config_and_selects_cuda(
 ) -> None:
     cloud_config = _cloud_config(tmp_path)
     _cuda_available(monkeypatch)
-    manifest = tmp_path / "train.jsonl"
-    manifest.write_text("{}\n", encoding="utf-8")
+    manifest = write_training_input(tmp_path, "uk")
     seen: dict[str, Any] = {}
 
     def fake_load_chatterbox(config: Any, device: str | None = None) -> Any:
@@ -129,9 +128,8 @@ def test_train_accepts_model_config_and_selects_cuda(
         return SimpleNamespace()
 
     monkeypatch.setattr(cli, "load_train_config", lambda path: train_config)
-    monkeypatch.setattr(cli, "_manifest_paths", lambda manifests, lang: [tmp_path / "train.jsonl"])
-    monkeypatch.setattr(cli, "manifest_sha256", lambda paths: "sha")
-    monkeypatch.setattr(cli, "load_manifests", lambda paths: [SimpleNamespace(split="train")])
+    manifest = write_training_input(tmp_path, "uk")
+    monkeypatch.setattr(cli, "_manifest_paths", lambda manifests, lang: [manifest])
     monkeypatch.setattr(cli, "load_samples", lambda cache, rows: [])
     monkeypatch.setattr(cli, "load_chatterbox", fake_load_chatterbox)
     monkeypatch.setattr(

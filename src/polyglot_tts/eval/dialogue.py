@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict
 
 from polyglot_tts.audio import load_audio
 from polyglot_tts.config import load_eval_config
+from polyglot_tts.data.manifest import read_json
 from polyglot_tts.eval.runner import DEFAULT_VOICES_DIR
 from polyglot_tts.eval.speaker import WavLMSimilarity, to_16k
 from polyglot_tts.model.dialogue import DialogueManifest, DialogueTurnManifest
@@ -104,7 +105,7 @@ def run_dialogue_evaluation(
     if threshold_factor <= 0.0:
         raise ValueError(f"threshold_factor must be positive, got {threshold_factor}")
     manifest_path = Path(manifest_path)
-    manifest = DialogueManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
+    manifest = read_json(manifest_path, DialogueManifest)
     base_dir = manifest_path.parent
     turn_audio: dict[int, Audio] = {}
     for turn in manifest.turns:

@@ -47,6 +47,12 @@ The hours leave out validation and saving. The Mac was in use for other work at 
 
 In every language the validation loss stopped falling between steps 750 and 1500 and then rose. With three hours of speech, more steps make the adapter fit its training clips and nothing else. Early stopping (no better loss in 4 checks, never before step 1000) was added after the Ukrainian and Romanian runs had started, so those two ended without it. The rule would have ended them within 16 steps of where they did.
 
+## What is checked first
+
+`ptl train` and `ptl train precompute` check their input before they load the speech model: the settings file, the model config, the device and every manifest line. Training also checks the tokenizer folder, that its output folders can be written to, and that there is a run to resume. Anything wrong ends the command with a message that names the option and, for a manifest, the file and line.
+
+Rebuilding the cache deletes its folder first. If that folder holds anything other than cache files, the command stops and deletes nothing.
+
 ## Why 32-bit floats
 
 16-bit training (bf16) is faster, so both were run for 300 steps on Punjabi with everything else equal.

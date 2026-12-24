@@ -34,6 +34,7 @@ import numpy as np
 
 from polyglot_tts.audio import load_audio, save_wav
 from polyglot_tts.config import BootstrapSettings
+from polyglot_tts.data.manifest import read_jsonl
 from polyglot_tts.eval.asr import AsrBackend
 from polyglot_tts.eval.bootstrap import bootstrap_corpus
 from polyglot_tts.eval.metrics import corpus_cer, corpus_wer, utterance_cer, utterance_wer
@@ -285,11 +286,7 @@ def words_audio_root(audio_root: str | Path, spell_out_numbers: bool) -> Path:
 
 def load_eval_items(path: str | Path) -> list[EvalItem]:
     """Read an eval JSONL file, one `EvalItem` per line."""
-    items: list[EvalItem] = []
-    for line in Path(path).read_text(encoding="utf-8").splitlines():
-        if line.strip():
-            items.append(EvalItem.model_validate_json(line))
-    return items
+    return read_jsonl(path, EvalItem)
 
 
 def synthesize_systems(
@@ -316,7 +313,6 @@ def synthesize_systems(
                 out = audio_path(root, item.lang, system, item.utt_id, k)
                 if out.exists():
                     continue
-                out.parent.mkdir(parents=True, exist_ok=True)
                 request = SynthRequest(
                     text=item.text,
                     language=item.lang,
@@ -324,8 +320,10 @@ def synthesize_systems(
                     system=system,
                     seed=seed,
                 )
-                note_request(out, request, getattr(synthesizer, "decoder", None))
                 result = synthesizer.synthesize(request)
+                # Noted before the clip is there: a finished clip always has its note.
+                out.parent.mkdir(parents=True, exist_ok=True)
+                note_request(out, request, getattr(synthesizer, "decoder", None))
                 # A run that is cut off here must not leave half a clip behind:
                 # the next one would take it for a finished file.
                 partial = out.with_name(f".{out.stem}.partial.wav")

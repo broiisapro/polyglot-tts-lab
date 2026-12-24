@@ -89,3 +89,10 @@ def _audio(row: dict[str, object]) -> Audio:
     if not isinstance(audio, Audio):
         raise TypeError(f"row {row.get('stem')!r}: audio must be an Audio")
     return audio
+
+
+def other_test_set(folder: Path) -> Path:
+    """A test set whose only sentence is in none of the tiny training sets."""
+    path = folder / "other-test-set.jsonl"
+    path.write_text('{"text_norm": "ਇਹ ਵਾਕ ਕਿਤੇ ਨਹੀਂ"}\n', encoding="utf-8")
+    return path

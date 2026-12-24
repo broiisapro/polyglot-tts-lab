@@ -16,7 +16,7 @@ repository's fake-engine server on an ephemeral port:
   answers with `error` code `cancelled` for the active id, and leaves the
   connection usable for the next request.
 - **Error codes and shapes:** `unknown_voice`, `unsupported_language`,
-  `text_too_long`, malformed JSON, unknown message type and an extra field
+  `text_too_long`, `nothing_to_say`, malformed JSON, unknown message type and an extra field
   return the exact error shape; the connection stays usable after an error.
 - **Busy:** a second `synthesize` while a request is active answers `error`
   code `busy` for the new id while the active request completes.

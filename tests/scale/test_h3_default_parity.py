@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from tests.data.cv_fixtures import cv_row, write_cv_archive
-from tests.data.fleurs_fixtures import write_fleurs_parquet
+from tests.data.fleurs_fixtures import other_test_set, write_fleurs_parquet
 from tests.eval.test_scaling import add_scaling, copy_fixture_results
 from tests.fixtures.synth import sine
 
@@ -52,13 +52,13 @@ def test_default_fleurs_build_matches_nested_h3_subset(tmp_path: Path) -> None:
     default = build_fleurs_manifests(
         config,
         out_dir=out_root,
-        eval_jsonl=tmp_path / "missing.jsonl",
+        eval_jsonl=other_test_set(tmp_path),
         train_parquet=parquet,
     )
     nested = build_fleurs_manifests(
         config,
         out_dir=out_root,
-        eval_jsonl=tmp_path / "missing.jsonl",
+        eval_jsonl=other_test_set(tmp_path),
         train_parquet=parquet,
         train_hours=config.train_hours,
     )

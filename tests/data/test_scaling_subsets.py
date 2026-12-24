@@ -17,7 +17,7 @@ from polyglot_tts.data.build import build_fleurs_manifests
 from polyglot_tts.data.stats import collect_available_hours
 from polyglot_tts.schemas import ManifestRow
 from tests.data.cv_fixtures import cv_row, write_cv_archive
-from tests.data.fleurs_fixtures import write_fleurs_parquet
+from tests.data.fleurs_fixtures import other_test_set, write_fleurs_parquet
 from tests.fixtures.synth import sine
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -176,7 +176,7 @@ def test_fleurs_build_reports_and_caps_at_available_hours(tmp_path: Path) -> Non
     result = build_fleurs_manifests(
         config,
         out_dir=out_dir,
-        eval_jsonl=tmp_path / "missing_eval.jsonl",
+        eval_jsonl=other_test_set(tmp_path),
         train_parquet=parquet,
         train_hours=20.0,
     )
@@ -210,7 +210,7 @@ def test_cli_stats_available(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) ->
     build_fleurs_manifests(
         config,
         out_dir=processed,
-        eval_jsonl=tmp_path / "missing_eval.jsonl",
+        eval_jsonl=other_test_set(tmp_path),
         train_parquet=parquet,
         train_hours=0.0005,
     )
@@ -255,7 +255,7 @@ def test_cli_build_train_hours_caps_at_available(
             "--out-dir",
             str(tmp_path / "out"),
             "--eval-jsonl",
-            str(tmp_path / "missing_eval.jsonl"),
+            str(other_test_set(tmp_path)),
             "--train-hours",
             "20",
         ],

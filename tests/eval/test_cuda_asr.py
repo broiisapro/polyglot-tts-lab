@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import sys
 import types
 from typing import Any
 
 import pytest
 
 from polyglot_tts.eval.asr import FasterWhisperBackend, build_asr_backend
+from tests.eval.whisper_stubs import install_faster_whisper
 from tests.fixtures.synth import sine
 
 
@@ -28,13 +28,13 @@ def test_build_cuda_faster_whisper_backend_records_backend_name(
         def __init__(self, model: str, **kwargs: Any) -> None:
             created["init"] = {"model": model, **kwargs}
 
+        def generate_with_fallback(self) -> None: ...
+
         def transcribe(self, audio: Any, **kwargs: Any) -> tuple[list[Any], object]:
             created["transcribe"] = kwargs
             return [types.SimpleNamespace(text=" привіт")], object()
 
-    module = types.ModuleType("faster_whisper")
-    module.WhisperModel = FakeWhisperModel  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "faster_whisper", module)
+    install_faster_whisper(monkeypatch, FakeWhisperModel)
     assert backend.transcribe(sine(1000.0, 0.5, sample_rate=16000), "uk") == "привіт"
     assert created["init"]["model"] == "large-v3"
     assert created["init"]["device"] == "cuda"

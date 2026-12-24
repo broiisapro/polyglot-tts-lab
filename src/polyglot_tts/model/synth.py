@@ -134,7 +134,10 @@ class StreamEmitter:
             vocoder_device = torch.device("cpu")
         self._vocoder_device = vocoder_device if vocoder_device.type in ("cuda", "mps") else None
         self._device_rng_state: torch.Tensor | None = None
+        # Every token as drawn, and the ones the vocoder has a sound for. Chunk
+        # borders are worked out from the number of spoken tokens.
         self.tokens: list[int] = []
+        self._spoken: list[int] = []
         self.emitted_tokens = 0
         self.next_emit_at = first_chunk_tokens
         self.pending = np.zeros(0, dtype=np.float32)
@@ -143,7 +146,10 @@ class StreamEmitter:
     def push_token(self, token: int) -> FloatArray | None:
         """Add one speech token; return a chunk when an emission point is hit."""
         self.tokens.append(int(token))
-        if len(self.tokens) >= self.next_emit_at:
+        if token >= generate.SPEECH_IDS:
+            return None
+        self._spoken.append(int(token))
+        if len(self._spoken) >= self.next_emit_at:
             chunk = self._emit(self.next_emit_at, final=False)
             self.next_emit_at += self.chunk_tokens
             return chunk
@@ -152,8 +158,8 @@ class StreamEmitter:
     def finish(self) -> list[FloatArray]:
         """Emit the remaining tokens and held crossfade tail, if any."""
         chunks: list[FloatArray] = []
-        if self.emitted_tokens < len(self.tokens):
-            chunks.append(self._emit(len(self.tokens), final=True))
+        if self.emitted_tokens < len(self._spoken):
+            chunks.append(self._emit(len(self._spoken), final=True))
         if len(self.pending) > 0:
             chunks.append(self._flush())
         return chunks
@@ -196,7 +202,7 @@ class StreamEmitter:
                 device_mod.set_rng_state(device_state, device)
             start = self.emitted_tokens
             context_start = max(0, start - LEFT_CONTEXT_TOKENS)
-            segment = torch.tensor(self.tokens[context_start:tokens_until], dtype=torch.int64)
+            segment = torch.tensor(self._spoken[context_start:tokens_until], dtype=torch.int64)
             wav = generate.vocode_speech_tokens(self.synth.s3gen, segment, self.gen_ref)
             if device is not None:
                 self._device_rng_state = getattr(torch, device.type).get_rng_state(device)

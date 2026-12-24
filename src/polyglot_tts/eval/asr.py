@@ -175,7 +175,7 @@ class MlxWhisperBackend:
     def transcribe(self, audio: Audio, language: str | None, *, key: str | None = None) -> str:
         require_16k(audio)
         forced = require_forced_language(language)
-        import mlx.core as mx
+        mx: Any = importlib.import_module("mlx.core")
         import mlx_whisper
 
         def draw(logits: Any, temperature: float) -> Any:

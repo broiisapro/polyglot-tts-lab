@@ -293,7 +293,9 @@ recommended GPU for this workload (the probe accepts any CUDA runtime and
 prints the device name). It is safe for several sessions running in parallel
 against one Google Drive:
 
-- clones the commit named in the `PINNED_COMMIT` cell parameter, installs with
+- clones the commit named in the `PINNED_COMMIT` cell parameter (it stays on the
+  speech code that spoke the study's other points; the newer decoder on `main`
+  hasn't been compared with it on an NVIDIA GPU), installs with
   `uv sync --frozen` (the locked Linux torch wheel includes CUDA and its NVIDIA
   dependencies), checks `torch.cuda.is_available()` and names the device;
 - mounts Google Drive and keeps `data/`, `artifacts/` (runs, checkpoints,

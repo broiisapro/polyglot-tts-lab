@@ -116,6 +116,7 @@ close the affected audio context with `TTSStoppedFrame`:
 | `unknown_voice` | The configured voice id is not on the server |
 | `unsupported_language` | The configured language is not one of the eight |
 | `text_too_long` | A request exceeded 400 characters |
+| `nothing_to_say` | No letter or digit to speak (such text is not sent) |
 | `busy` | Another request is already active on the connection |
 | `internal` | Other server-side validation or request failures |
 | `cancelled` | Expected acknowledgement of a client cancel (not an error frame) |

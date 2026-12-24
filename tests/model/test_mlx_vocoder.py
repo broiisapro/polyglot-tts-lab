@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -37,6 +38,30 @@ def test_mel_matches_pytorch(frames: int) -> None:
         actual = solver.solve(*inputs)
     assert actual.shape == expected.shape and actual.dtype == expected.dtype
     assert float((actual - expected).abs().max()) < 2e-4 * float(expected.abs().max())
+
+
+@pytest.mark.parametrize("used_before", [False, True])
+def test_a_solver_made_on_one_thread_works_on_another(used_before: bool) -> None:
+    """The server loads the model on its main thread and speaks on a worker."""
+    flow, *_ = build_tiny_s3gen()
+    solver = MlxMelSolver(SimpleNamespace(flow=flow))
+    inputs = solver_inputs(20)
+    if used_before:
+        solver.solve(*inputs)
+    results: list[torch.Tensor | Exception] = []
+
+    def speak() -> None:
+        try:
+            results.append(solver.solve(*inputs))
+        except Exception as exc:
+            results.append(exc)
+
+    worker = threading.Thread(target=speak)
+    worker.start()
+    worker.join()
+    result = results[0]
+    assert isinstance(result, torch.Tensor), result
+    assert torch.equal(result, solver.solve(*inputs))
 
 
 def test_padded_or_batched_input_goes_to_pytorch() -> None:

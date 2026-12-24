@@ -108,7 +108,7 @@ def write_watermark(results: Path) -> Path:
     return path
 
 
-def add_scaling(results: Path, lang: str, hours: float, cer: float) -> Path:
+def add_scaling(results: Path, lang: str, hours: float, cer: float, *, study: bool = False) -> Path:
     summary = json.loads((results / "eval" / f"{lang}.json").read_text(encoding="utf-8"))
     summary["systems"]["ft"]["cer"] = cer
     summary["systems"]["ft"]["cer_ci95"] = [cer * 0.9, cer * 1.1]
@@ -122,10 +122,13 @@ def add_scaling(results: Path, lang: str, hours: float, cer: float) -> Path:
         "cost_usd": 12.5,
         "eval_summary": summary,
     }
+    label = str(int(hours))
+    if study:
+        payload["variant"] = "study"
+        summary["adapter"]["sha256"] = "study-" + lang
     directory = results / "scaling"
     directory.mkdir(parents=True, exist_ok=True)
-    label = str(int(hours))
-    path = directory / f"{lang}-{label}h.json"
+    path = directory / f"{lang}-{label}h{'-study' if study else ''}.json"
     path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     return path
 
@@ -195,6 +198,7 @@ def test_scaling_chart_rendered_as_inline_svg_when_scaling_exists(
     base_audio: Path, tmp_path: Path
 ) -> None:
     results = copy_results(tmp_path)
+    add_scaling(results, "pa", 3.0, 0.15, study=True)
     add_scaling(results, "pa", 10.0, 0.12)
     add_scaling(results, "pa", 20.0, 0.10)
     dist = tmp_path / "dist"
@@ -239,13 +243,35 @@ def _rewrite(dist: Path, old: str, new: str) -> None:
 
 def test_scaling_points_cite_their_source_files(base_audio: Path, tmp_path: Path) -> None:
     results = copy_results(tmp_path)
+    add_scaling(results, "pa", 3.0, 0.15, study=True)
     add_scaling(results, "pa", 10.0, 0.12)
     dist = tmp_path / "dist"
     html = build_html(results, base_audio, dist)
-    assert 'data-source="eval/pa.json"' in html
+    assert 'data-source="scaling/pa-3h-study.json"' in html
     assert 'data-source="scaling/pa-10h.json"' in html
-    assert "eval/pa.json" in html
-    assert "scaling/pa-10h.json" in html
+    # The main evaluation scores the published model, which is not on the curve.
+    assert 'data-source="eval/pa.json"' not in html
+
+
+def test_the_published_model_is_listed_beside_the_curve(base_audio: Path, tmp_path: Path) -> None:
+    results = copy_results(tmp_path)
+    add_scaling(results, "pa", 1.0, 0.20)
+    add_scaling(results, "pa", 3.0, 0.15, study=True)
+    add_scaling(results, "pa", 3.0, 0.11)
+    html = build_html(results, base_audio, tmp_path / "dist")
+    assert 'data-source="scaling/pa-3h.json"' not in html
+    assert "1 h 0.200 → 3 h 0.150; published model 0.110 (scaling/pa-3h.json)" in html
+
+
+def test_a_language_with_only_its_published_model_gets_no_line(
+    base_audio: Path, tmp_path: Path
+) -> None:
+    results = copy_results(tmp_path)
+    add_scaling(results, "pa", 1.0, 0.20)
+    add_scaling(results, "ta", 3.0, 0.11)
+    html = build_html(results, base_audio, tmp_path / "dist")
+    assert html.count("<polyline") == 1
+    assert "no curve yet; published model 0.110 (scaling/ta-3h.json)" in html
 
 
 def test_check_rejects_an_empty_codeswitch_table(base_audio: Path, tmp_path: Path) -> None:
@@ -299,7 +325,7 @@ def test_check_rejects_a_scaling_point_without_a_source(base_audio: Path, tmp_pa
     html = index.read_text(encoding="utf-8")
     start = html.index("<circle")
     end = html.index(">", start) + 1
-    broken_circle = html[start:end].replace(' data-source="eval/pa.json"', "")
+    broken_circle = html[start:end].replace(' data-source="scaling/pa-10h.json"', "")
     index.write_text(html[:start] + broken_circle + html[end:], encoding="utf-8")
     checked = site_check.check_site(dist)
     assert not checked.ok

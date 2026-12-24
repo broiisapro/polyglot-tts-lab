@@ -30,7 +30,7 @@ SECTION_RE = re.compile(
 DIALOGUE_REFERENCE_RE = re.compile(r'src="(audio/dialogue/[^"]+\.mp3)"')
 CIRCLE_RE = re.compile(r"<circle\b[^>]*>", re.IGNORECASE)
 DATA_SOURCE_RE = re.compile(r'\bdata-source="([^"]*)"')
-SCALING_SOURCE_RE = re.compile(r"^(?:eval/[a-z]{2}\.json|scaling/[a-z]{2}-[0-9.]+h\.json)$")
+SCALING_SOURCE_RE = re.compile(r"^scaling/[a-z]{2}-[0-9.]+h(?:-study)?\.json$")
 MOS_SYSTEM_LABEL_RE = re.compile(r"\b(?:gt|base|ft)\b")
 
 

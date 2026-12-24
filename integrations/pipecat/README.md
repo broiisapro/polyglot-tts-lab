@@ -123,7 +123,8 @@ close the affected audio context with `TTSStoppedFrame`:
 A dropped connection is reopened at once or, if the server is away, by the next
 request, so a server restart does not end the session. A request cut off before
 any audio is sent once more; one cut off later is reported as an `ErrorFrame`
-and not repeated. Connection failures are reported as `ErrorFrame`s, and
+and not repeated. So is a server that sends nothing for 30 seconds, after which
+the service takes a new connection. Connection failures are reported as `ErrorFrame`s, and
 Pipecat marks a service unusable after three replies in a row without audio.
 
 ## Foundational example

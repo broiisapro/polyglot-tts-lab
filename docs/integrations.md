@@ -263,6 +263,9 @@ restarts and loads its models takes longer than that, so the service overrides
 - A request cut off after that is reported with an `ErrorFrame` ("connection
   lost before the audio ended") and the rest of that reply is dropped. It is
   not sent again, which would repeat audio.
+- A server that sends nothing for 30 s on a request is reported with an
+  `ErrorFrame`, the reply ends and the connection is replaced. (LiveKit's own
+  `APIConnectOptions.timeout`, 10 s by default, does the same there.)
 - A reply spoken while the server is away reports an error and ends. Pipecat's
   own rule still applies: three replies in a row without any audio mark the
   service unusable (`max_consecutive_zero_audio_contexts`).

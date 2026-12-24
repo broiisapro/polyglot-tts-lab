@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import uuid
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass, field
@@ -38,6 +39,8 @@ NON_RETRYABLE_CODES: frozenset[str] = frozenset(
 
 STREAM_PATH = "/v1/stream"
 CANCEL_ACK_TIMEOUT_S = 5.0
+# The longest silence from the server, between two messages of one request.
+RESPONSE_TIMEOUT_S = 30.0
 
 
 def split_text(text: str, limit: int = MAX_TEXT_CHARS) -> list[str]:
@@ -149,6 +152,7 @@ class _Request:
     cancelled: bool = False
     received_audio: bool = False
     lost: bool = False
+    heard_at: float = field(default_factory=time.monotonic)
     ack_task: asyncio.Task[None] | None = None
 
 
@@ -170,8 +174,9 @@ class PolyglotTTSService(WebsocketTTSService):
 
     A lost connection is reopened, at the latest by the next request. A request
     that was cut off before any audio arrived is sent once more; one cut off
-    after that is reported as an error, not spoken twice. Text with no letter
-    or digit, such as an emoji on its own, is not sent.
+    after that is reported as an error, not spoken twice. A server that sends
+    nothing for 30 seconds is reported too, so a reply always ends. Text with
+    no letter or digit, such as an emoji on its own, is not sent.
 
     The server's voices are preset only; text is limited to 400 characters.
 
@@ -412,6 +417,18 @@ class PolyglotTTSService(WebsocketTTSService):
         finally:
             self._finish_request(request)
 
+    async def _wait_for_response(self, request: _Request) -> bool:
+        """Wait for a request to end; False if the server went quiet instead."""
+        while not request.done.is_set():
+            remaining = request.heard_at + RESPONSE_TIMEOUT_S - time.monotonic()
+            if remaining <= 0:
+                return False
+            try:
+                await asyncio.wait_for(request.done.wait(), remaining)
+            except TimeoutError:
+                pass  # something may have arrived meanwhile
+        return True
+
     async def _wait_for_request_slot(self) -> None:
         """Wait until no other request is active on the connection."""
         while self._active_request is not None:
@@ -564,10 +581,19 @@ class PolyglotTTSService(WebsocketTTSService):
                         started = True
                         yield None
                     try:
-                        await request.done.wait()
+                        answered = await self._wait_for_response(request)
                     except asyncio.CancelledError:
                         await self._mark_request_cancelled(request)
                         raise
+                    if not answered:
+                        await self._close_context(context_id)
+                        await self.push_error(
+                            error_msg=f"{self}: no response from the server "
+                            f"for {RESPONSE_TIMEOUT_S:g}s"
+                        )
+                        # A new connection, so nothing late reaches the next reply.
+                        await self._swap_transport()
+                        return
                     if request.cancelled or not self.audio_context_available(context_id):
                         return
                     if not request.lost:
@@ -668,6 +694,7 @@ class PolyglotTTSService(WebsocketTTSService):
         request = self._active_request
         if request is None or request.cancelled:
             return
+        request.heard_at = time.monotonic()
         if not self.audio_context_available(request.context_id):
             return
         if not request.received_audio:
@@ -697,6 +724,7 @@ class PolyglotTTSService(WebsocketTTSService):
         if kind == "start":
             request = self._match_request(request_id)
             if request is not None:
+                request.heard_at = time.monotonic()
                 sample_rate = payload.get("sample_rate", SAMPLE_RATE)
                 if isinstance(sample_rate, int) and sample_rate > 0:
                     request.sample_rate = sample_rate

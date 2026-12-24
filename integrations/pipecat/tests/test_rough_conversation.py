@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
+import time
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -24,6 +25,7 @@ from pipecat.frames.frames import (
 )
 from pipecat.transcriptions.language import Language
 from pipecat_polyglot_tts import PolyglotTTSService
+from pipecat_polyglot_tts import service as pipecat_service
 
 CONFORMANCE_DIR = Path(__file__).resolve().parents[2] / "conformance"
 if str(CONFORMANCE_DIR) not in sys.path:
@@ -344,6 +346,35 @@ async def test_slow_server_cut_off_before_its_first_audio(rough_server, session)
 
     assert frame_audio_bytes(harness.downstream) == expected_pcm(server.synth.requests[-1])
     assert errors(harness) == []
+
+
+class Stuck(FakeSynthesizer):
+    """Sits on one request long enough to look hung, then carries on."""
+
+    def stream(self, req, *args, **kwargs):
+        if req.text.startswith("ਅਟਕ"):
+            time.sleep(1.6)
+        yield from super().stream(req, *args, **kwargs)
+
+
+async def test_server_that_goes_quiet_does_not_hold_the_reply_for_ever(
+    rough_server, session, monkeypatch
+) -> None:
+    monkeypatch.setattr(pipecat_service, "RESPONSE_TIMEOUT_S", 1.0, raising=False)
+    server = rough_server(Stuck(record=True))
+    harness = await session(server.url)
+
+    await turn(harness, "ਅਟਕ ਗਿਆ।")
+    await harness.wait_down(lambda frames: count(frames, LLMFullResponseEndFrame) >= 1, timeout=4.0)
+    assert any("no response" in error for error in errors(harness))
+    assert frame_audio_bytes(harness.downstream) == b""
+
+    await turn(harness, "ਦੋ।")
+    await replies_done(harness, 2)
+
+    assert frame_audio_bytes(harness.downstream) == expected_pcm(server.synth.requests[-1])
+    assert server.open_connections == 1
+    assert harness.service.is_usable
 
 
 @pytest.mark.parametrize("ending", [EndFrame, CancelFrame])

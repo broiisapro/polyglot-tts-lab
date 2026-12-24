@@ -14,6 +14,7 @@
   output mode.
 - A server restart or a dropped connection no longer ends the session: the next
   request reconnects, and a request cut off before any audio is sent again.
-- A reply cut off part way is reported as an error.
+- A reply cut off part way is reported as an error, as is a server that sends
+  nothing for 30 seconds; the reply ends either way.
 - Text with no letter or digit is no longer sent, so an emoji or a lone
   ellipsis is not an error.

@@ -80,3 +80,42 @@ Result on 24 December 2026, for the data the eight adapters were trained on:
 No test sentence is contained in a longer training sentence either, so nothing
 has to be taken off the error rates for this. Run it again for any new or larger
 training set.
+
+## Badly behaved clients
+
+`tests/e2e/test_server_attacks.py` attacks a real server on a real socket:
+clients that vanish, cancel at every stage, flood the queue, send nonsense or
+stop reading, and a server that is stopped under load. Two things have to hold
+throughout: nobody hears speech that isn't theirs, and nothing is spoken for a
+client that has left.
+
+Most cases use the fake engine. The language cases use the project's own
+tokenizer, adapter switching, decoder and batching on a tiny random model
+(`tests/e2e/tiny_server.py`). Its vocoder writes each speech token into the
+samples, so one wrong token changes the bytes. Real weights aren't used.
+
+## Do the tests notice a broken line?
+
+A test that can't fail says nothing. On 24 December 2026, 25 important lines were
+broken one at a time in a scratch copy, and the tests were run each time.
+
+| Part | Broken | Noticed | Not noticed |
+|---|---|---|---|
+| Training | 5 | 4 | the learning rate of the new letters |
+| Generation | 5 | 3 | adapter dropout left on; base text not decomposed |
+| Evaluation | 5 | 4 | a 90 % interval called 95 % |
+| Serving | 5 | 2 | a cancel meant for another request; loud samples wrapping round; queue time missing from the engine's own time to first audio |
+| Publishing | 5 | 4 | hidden files in the upload |
+
+The code itself was right in all eight cases; only a test was missing. The one
+for cancelling is in `tests/e2e/test_server_attacks.py`.
+
+The base-text line matters most for the results. The base model expects accented
+letters split into letter and accent. Without that, 12.6 % of the symbols it is
+given for the Vietnamese test sentences and 2.3 % for Romanian are unknown to it
+(0 % with it), so fine-tuning could look better than it is.
+
+To repeat this, change a line in a copy of the repository, never in a branch, and
+run the tests for that part. Check as well that a test that fails passes again on
+the unchanged code, and that the change can have an effect: one of the first 25
+couldn't, and was replaced.

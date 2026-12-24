@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -53,8 +54,10 @@ def build_scaling_point(
 def write_scaling_point(
     point: ScalingPoint, *, results_dir: str | Path = DEFAULT_RESULTS_DIR
 ) -> Path:
-    """Write the scaling point JSON and return its path."""
+    """Write the scaling point JSON in one step and return its path."""
     path = scaling_result_path(results_dir, point.language, point.train_hours)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(point.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    temporary = path.with_name(f".{path.name}.partial")
+    temporary.write_text(point.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    os.replace(temporary, path)
     return path

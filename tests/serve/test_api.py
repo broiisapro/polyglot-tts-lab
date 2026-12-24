@@ -294,10 +294,24 @@ class RecordingSynth:
             self.closed.set()
 
 
+async def _wait_until_cancelled(server: LiveServer) -> None:
+    """Wait until the server has marked the running request as cancelled."""
+    deadline = time.monotonic() + 10
+    while True:
+        jobs = list(server.engine._active_jobs)
+        if jobs and all(job.cancelled for job in jobs):
+            return
+        assert time.monotonic() < deadline, "the request was never cancelled"
+        await asyncio.sleep(0.01)
+
+
 async def test_disconnect_closes_recording_stream_generator_within_two_chunks(
     server_factory: Callable[..., LiveServer],
 ) -> None:
-    synth = RecordingSynth(total_chunks=1000, chunk_delay_s=0.01)
+    # The gate holds the second chunk back until the server knows, so the count
+    # doesn't depend on how fast the machine is.
+    gate = threading.Event()
+    synth = RecordingSynth(total_chunks=1000, gate=gate)
     server = server_factory(synthesizer=synth)
     websocket = await websockets.connect(server.ws_url)
     try:
@@ -309,6 +323,8 @@ async def test_disconnect_closes_recording_stream_generator_within_two_chunks(
     finally:
         await websocket.close()
 
+    await _wait_until_cancelled(server)
+    gate.set()
     assert await asyncio.to_thread(synth.closed.wait, 5.0)
     assert synth.chunks_yielded <= 2
 
@@ -316,7 +332,8 @@ async def test_disconnect_closes_recording_stream_generator_within_two_chunks(
 async def test_cancel_closes_recording_stream_generator_within_two_chunks(
     server_factory: Callable[..., LiveServer],
 ) -> None:
-    synth = RecordingSynth(total_chunks=1000, chunk_delay_s=0.01)
+    gate = threading.Event()
+    synth = RecordingSynth(total_chunks=1000, gate=gate)
     server = server_factory(synthesizer=synth)
     async with websockets.connect(server.ws_url) as websocket:
         await websocket.send(_synthesize_message("r1", "x" * 300))
@@ -335,6 +352,8 @@ async def test_cancel_closes_recording_stream_generator_within_two_chunks(
                 assert payload["type"] == "error"
                 assert payload["code"] == "cancelled"
                 break
+        await _wait_until_cancelled(server)
+        gate.set()
 
     assert await asyncio.to_thread(synth.closed.wait, 5.0)
     assert synth.chunks_yielded <= 2

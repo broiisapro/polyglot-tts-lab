@@ -1,63 +1,61 @@
-# Sentences the static sample grid shows (FR-1.26), validated by `SiteConfig`.
+# Sentences the static sample grid shows, validated by `SiteConfig`.
 #
 # Each entry is a FLEURS test utterance id from that language's eval subset
-# (`data/eval/fleurs100/<code>.jsonl`, the deterministic 100-utterance subset
-# built by `ptl data fetch-fleurs`). `ptl site render-audio` resolves the
-# listed ids against the eval subset; ids that do not resolve are skipped and
-# the subset's own order tops the selection up to `sentences_per_language`.
-# Without an eval subset on disk (for example before real data exists), the
-# command falls back to `bench/texts.jsonl`, whose sentences come from the
-# FLEURS validation split.
+# (`data/eval/fleurs100/<code>.jsonl`, the 100 utterances built by
+# `ptl data fetch-fleurs`). These are the first five of each subset, so no
+# sentence was chosen by how its clips sound.
 #
-# The `pending-*` ids are placeholders: the integration epic replaces them
-# with the real ids it rendered.
+# `ptl site render-audio` looks the ids up in the eval subset; ids it cannot
+# find are skipped and the subset's own order makes up the number. Without an
+# eval subset on disk it falls back to `bench/texts.jsonl`, whose sentences
+# come from the FLEURS validation split.
 sentences_per_language: 5
 sentence_ids:
   pa:
-    - pending-pa-01
-    - pending-pa-02
-    - pending-pa-03
-    - pending-pa-04
-    - pending-pa-05
+    - fleurs_pa_in_1494182730793379617
+    - fleurs_pa_in_9523318859027492348
+    - fleurs_pa_in_207638051817357205
+    - fleurs_pa_in_14138075397794291318
+    - fleurs_pa_in_12345199860656781345
   ta:
-    - pending-ta-01
-    - pending-ta-02
-    - pending-ta-03
-    - pending-ta-04
-    - pending-ta-05
+    - fleurs_ta_in_14870711765460443534
+    - fleurs_ta_in_13310902700975163218
+    - fleurs_ta_in_507137323251733337
+    - fleurs_ta_in_5168814581281946692
+    - fleurs_ta_in_10942678977586923754
   bn:
-    - pending-bn-01
-    - pending-bn-02
-    - pending-bn-03
-    - pending-bn-04
-    - pending-bn-05
+    - fleurs_bn_in_2407197134150876438
+    - fleurs_bn_in_13042190724426949001
+    - fleurs_bn_in_15896478135931934000
+    - fleurs_bn_in_12115029700017744919
+    - fleurs_bn_in_1319589709574490865
   ur:
-    - pending-ur-01
-    - pending-ur-02
-    - pending-ur-03
-    - pending-ur-04
-    - pending-ur-05
+    - fleurs_ur_pk_16266308329229766642
+    - fleurs_ur_pk_3650456342732200113
+    - fleurs_ur_pk_2166506049323143090
+    - fleurs_ur_pk_13398234966737553341
+    - fleurs_ur_pk_14407880984976582447
   fa:
-    - pending-fa-01
-    - pending-fa-02
-    - pending-fa-03
-    - pending-fa-04
-    - pending-fa-05
+    - fleurs_fa_ir_5654348335172859734
+    - fleurs_fa_ir_13218673399477936617
+    - fleurs_fa_ir_3582052263785839215
+    - fleurs_fa_ir_12015234085047654356
+    - fleurs_fa_ir_11976195163810780883
   uk:
-    - pending-uk-01
-    - pending-uk-02
-    - pending-uk-03
-    - pending-uk-04
-    - pending-uk-05
+    - fleurs_uk_ua_13962309543499641415
+    - fleurs_uk_ua_15993340421362512426
+    - fleurs_uk_ua_4398178435552829478
+    - fleurs_uk_ua_15163528561505172365
+    - fleurs_uk_ua_10707359163990548051
   vi:
-    - pending-vi-01
-    - pending-vi-02
-    - pending-vi-03
-    - pending-vi-04
-    - pending-vi-05
+    - fleurs_vi_vn_12426748956553466325
+    - fleurs_vi_vn_18427498331999622260
+    - fleurs_vi_vn_2725896975287179101
+    - fleurs_vi_vn_11139384777781065720
+    - fleurs_vi_vn_4919689050276881690
   ro:
-    - pending-ro-01
-    - pending-ro-02
-    - pending-ro-03
-    - pending-ro-04
-    - pending-ro-05
+    - fleurs_ro_ro_16603264256749879853
+    - fleurs_ro_ro_11552568736867565729
+    - fleurs_ro_ro_15973211328060421720
+    - fleurs_ro_ro_11770714381617186882
+    - fleurs_ro_ro_10598833683879951525

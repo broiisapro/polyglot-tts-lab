@@ -6,11 +6,12 @@ import logging
 from pathlib import Path
 from typing import Any, Literal, cast
 
+import numpy as np
 import pytest
 import torch
 from pydantic import ValidationError
 
-from polyglot_tts.config import ModelConfig
+from polyglot_tts.config import DEFAULT_REPETITION_STOP, ModelConfig, load_model_config
 from polyglot_tts.model import generate
 from polyglot_tts.model.alignment import GuardedAlignmentStreamAnalyzer, new_unhooked_analyzer
 from polyglot_tts.model.batch import BatchedDecoder
@@ -19,6 +20,7 @@ from polyglot_tts.model.repetition import (
     normalize_repetition_stop,
     parse_repetition_stop,
 )
+from polyglot_tts.schemas import BenchReport, EvalSummary
 from polyglot_tts.types import SynthRequest
 from tests.model.test_early_repetition_eos import (
     ScriptedSpeechHead,
@@ -40,7 +42,10 @@ def _argmax_multinomial(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_parse_repetition_stop_rules_and_canonical_values() -> None:
-    assert parse_repetition_stop(None) == RepetitionStopRule(repeats=2)
+    assert DEFAULT_REPETITION_STOP == 3
+    assert parse_repetition_stop(None) == RepetitionStopRule(repeats=3)
+    assert parse_repetition_stop("default") == RepetitionStopRule(repeats=3)
+    assert parse_repetition_stop("upstream") == RepetitionStopRule(repeats=2)
     assert parse_repetition_stop(2).canonical() == 2
     assert parse_repetition_stop(3).canonical() == 3
     assert parse_repetition_stop("4") == RepetitionStopRule(repeats=4)
@@ -64,11 +69,24 @@ def test_repetition_rule_repeat_and_alignment_helpers() -> None:
 
 
 def test_model_config_repetition_stop_default_override_and_validation() -> None:
-    assert ModelConfig(files=["x"]).repetition_stop == 2
-    assert ModelConfig(files=["x"], repetition_stop=3).repetition_stop == 3
+    assert ModelConfig(files=["x"]).repetition_stop == 3
+    assert ModelConfig(files=["x"], repetition_stop=2).repetition_stop == 2
     assert ModelConfig(files=["x"], repetition_stop="aligned80").repetition_stop == "aligned80"
     with pytest.raises(ValidationError):
         ModelConfig(files=["x"], repetition_stop="nonsense")
+
+
+@pytest.mark.parametrize("config", ["configs/model.yaml", "space/configs/model.yaml"])
+def test_the_shipped_settings_use_the_default(config: str) -> None:
+    """Server, `ptl say`, evaluation, site audio and demo all read one of these."""
+    path = Path(__file__).resolve().parents[2] / config
+    assert load_model_config(path).repetition_stop == DEFAULT_REPETITION_STOP
+
+
+def test_results_without_a_recorded_rule_were_made_with_the_upstream_one() -> None:
+    """Older files lack the field; a new default must not relabel them."""
+    assert EvalSummary.model_fields["repetition_stop"].default == 2
+    assert BenchReport.model_fields["repetition_stop"].default == 2
 
 
 def _scripted_plan() -> tuple[list[int], list[int], list[int]]:
@@ -79,21 +97,34 @@ def _scripted_plan() -> tuple[list[int], list[int], list[int]]:
     return warmup, plan, warmup + [warmup[-1], warmup[-1]]
 
 
-@pytest.mark.parametrize("path", ["offline", "stream", "batch"])
+@pytest.mark.parametrize("path", ["offline", "stream", "batch", "generate"])
 @pytest.mark.parametrize("system", ["base", "ft"])
+@pytest.mark.parametrize("rule", [None, 3])
 def test_three_consecutive_repeat_rule_allows_second_repeat(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    path: Literal["offline", "stream", "batch"],
+    path: Literal["offline", "stream", "batch", "generate"],
     system: Literal["base", "ft"],
+    rule: int | None,
 ) -> None:
     _, plan, expected = _scripted_plan()
     monkeypatch.setattr(generate, "MAX_NEW_TOKENS", 30)
-    synth = _make_multilingual_synth(tmp_path, repetition_stop=3)
+    synth = _make_multilingual_synth(tmp_path, repetition_stop=rule)
     assert synth.repetition_stop == 3
     synth.t3.speech_head = ScriptedSpeechHead(plan)
     req = SynthRequest(text="ਸਤ ਸ੍ਰੀ", language="pa", system=system, seed=1)
     if path == "offline":
+        spoken: list[list[int]] = []
+
+        def vocode(s3gen: Any, tokens: torch.Tensor, ref: Any) -> Any:
+            del s3gen, ref
+            spoken.append(tokens.tolist())
+            return np.zeros(2400, dtype=np.float32)
+
+        monkeypatch.setattr(generate, "vocode_speech_tokens", vocode)
+        synth.synthesize(req)
+        assert spoken == [expected]
+    elif path == "generate":  # The sample clips written during training.
         text_tokens = synth._text_tokens(req)
         cond = synth._fresh_cond(synth._bundle.conds.t3)
         tokens = generate.generate_speech_tokens(
@@ -102,7 +133,7 @@ def test_three_consecutive_repeat_rule_allows_second_repeat(
             cond,
             seed=1,
             greedy=True,
-            repetition_stop=synth.repetition_stop,
+            repetition_stop=rule,
         )
         assert tokens.tolist() == expected
     elif path == "stream":
@@ -114,9 +145,9 @@ def test_three_consecutive_repeat_rule_allows_second_repeat(
         assert decoder.decode_all() == [expected]
 
 
-def test_default_rule_still_stops_on_second_repeat(tmp_path: Path) -> None:
+def test_the_upstream_rule_can_still_be_chosen(tmp_path: Path) -> None:
     warmup, plan, _ = _scripted_plan()
-    synth = _make_multilingual_synth(tmp_path)
+    synth = _make_multilingual_synth(tmp_path, repetition_stop=2)
     assert synth.repetition_stop == 2
     synth.t3.speech_head = ScriptedSpeechHead(plan)
     req = SynthRequest(text="ਸਤ ਸ੍ਰੀ", language="pa", system="ft", seed=1)

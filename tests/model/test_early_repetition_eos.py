@@ -176,4 +176,5 @@ def test_repeated_token_after_warmup_still_forces_eos(
     stream = synth.stream(req, first_chunk_tokens=5, chunk_tokens=5)
     list(stream)
     tokens = [int(token) for token in cast(Any, stream)._tokens]
-    assert tokens == warmup + [warmup[-1]]
+    # Three in a row end the clip; the first of them closes the warm-up.
+    assert tokens == warmup + [warmup[-1]] * 2

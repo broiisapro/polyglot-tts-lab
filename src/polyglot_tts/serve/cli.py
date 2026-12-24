@@ -136,7 +136,7 @@ def serve(
     repetition_stop: str | None = typer.Option(
         None,
         "--repetition-stop",
-        help="Repetition stop rule: 2 (upstream), N>=3, aligned80, or N@alignedP.",
+        help="Repetition stop rule: 3 (default), 2 (upstream), N, aligned80, or N@alignedP.",
     ),
 ) -> None:
     """Start the streaming TTS API server."""

@@ -546,11 +546,13 @@ sentences average roughly 250 tokens.
 
 ### Configurable repetition rule
 
-`ChatterboxSynth` and `ModelConfig` accept `repetition_stop` (default `2` when
-omitted from `configs/model.yaml`):
+`ChatterboxSynth` and `ModelConfig` accept `repetition_stop`. The default is `3`,
+set once in `polyglot_tts/config.py` and used when `configs/model.yaml` doesn't
+name a rule:
 
-- `2` (or `"upstream"`/`"default"`): upstream behaviour — stop on two
-  consecutive identical speech tokens after the 15-token warm-up guard.
+- `3` (or `"default"`): stop on three consecutive identical speech tokens after
+  the 15-token warm-up guard.
+- `2` (or `"upstream"`): upstream behaviour, stop on two.
 - an integer `N >= 2` (or `"N"`/`"Nx"`): stop only after `N` consecutive
   identical speech tokens.
 - `"aligned80"` (general `"alignedP"`, 1–100 %): honour the upstream
@@ -558,11 +560,34 @@ omitted from `configs/model.yaml`):
   of the text tokens.
 - `"N@alignedP"`: combine both gates.
 
-The same rule is wired through offline synthesis, streaming, batching and
-validation generation for base and ft. `ptl eval --repetition-stop ...`
-overrides the model config for an evaluation run, keys non-default eval audio
-caches by rule, and records the resolved value in `results/eval/<lang>.json`
-(and code-switch results); `/healthz` and `results/bench/<chip>.json` record
-it for serving and benchmarks. The default remains `2` until the
-comparison on Ukrainian and Tamil decides whether a stricter rule cuts
-truncation without increasing runaways.
+The same rule is wired through offline synthesis, streaming, batching and the
+sample clips written during training, for base and ft. The server, `ptl say`,
+`ptl eval`, the site's clips and the demo read the default from the settings.
+`--repetition-stop 2` on `ptl serve` and `ptl eval`, or `repetition_stop: 2` in
+`configs/model.yaml`, brings the old rule back.
+
+`ptl eval` keeps the audio of every rule but `2` in a folder of its own and
+records the rule in `results/eval/<lang>.json` (and code-switch results);
+`/healthz` and `results/bench/<chip>.json` record it for serving and benchmarks.
+A result file that names no rule was made with `2`.
+
+### Why three
+
+With two, many sentences were cut off. 100 fine-tuned sentences each, same seeds.
+"Cut off" means under 60% of the real recording's length with a character error
+rate above 0.25; the ranges are 95% intervals.
+
+| | Rule 2 | Rule 3 |
+|---|---:|---:|
+| Ukrainian, error rate | 0.181 | 0.071 (0.044 to 0.108) |
+| Ukrainian, cut off | 24 | 4 |
+| Tamil, error rate | 0.178 (0.143 to 0.220) | 0.134 (0.112 to 0.160) |
+| Tamil, cut off | 13 | 4 |
+
+No fine-tuned clip ran on to more than twice the real length. Rule 3 missed limits
+that were set before the comparison. In Tamil, 15 of 100 clips are still under 60%
+of the real length, and the limit was 12; every rule missed that one. The base
+model's Tamil error rate went from 0.952 to 0.959, and the limit was no increase.
+That change is within chance (95% interval of the difference -0.047 to +0.061), so
+rule 3 was chosen although it misses the limit as written. Rules that wait for 80%
+of the text made the base model clearly worse in Tamil and were ruled out.

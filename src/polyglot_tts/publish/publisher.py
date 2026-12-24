@@ -13,11 +13,14 @@ from huggingface_hub import CommitOperationAdd, HfApi, get_token
 
 from polyglot_tts.publish.card import (
     DEFAULT_LANGUAGES_DIR,
+    DEFAULT_LICENCE_PATH,
     DEFAULT_MODEL_CONFIG,
     generate_card,
+    render_licence,
 )
 from polyglot_tts.publish.plan import (
     CARD_FILENAME,
+    LICENCE_FILENAME,
     PublishError,
     UploadPlan,
     build_plan,
@@ -73,14 +76,15 @@ def publish_adapters(
     out: Path | None = None,
     model_config_path: Path = DEFAULT_MODEL_CONFIG,
     languages_dir: Path = DEFAULT_LANGUAGES_DIR,
+    licence_path: Path = DEFAULT_LICENCE_PATH,
 ) -> PublishResult:
-    """Build the plan and card; upload them unless ``dry_run`` is set.
+    """Build the plan, card and licence; upload them unless ``dry_run`` is set.
 
     The token is ``HF_TOKEN`` from the environment, else the login saved by
     ``hf auth login``; ``.env`` files are never opened here, and the token is
     never printed or written. Without ``repo_id`` or ``HF_USER`` the repository
-    goes under the signed-in account. A dry run writes ``README.md`` and
-    ``upload-plan.json`` into ``out`` and uploads nothing; its only request is
+    goes under the signed-in account. A dry run writes ``README.md``, ``LICENSE``
+    and ``upload-plan.json`` into ``out`` and uploads nothing; its only request is
     that account lookup, and only when it needs the name.
     """
     token, token_source = find_token()
@@ -121,6 +125,7 @@ def publish_adapters(
             model_config_path=model_config_path,
             languages_dir=languages_dir,
         )
+        licence = render_licence(Path(licence_path).read_text(encoding="utf-8"))
     except FileNotFoundError as error:
         raise PublishError(f"could not build the model card: {error}") from error
 
@@ -130,7 +135,11 @@ def publish_adapters(
         out = Path(out)
         out.mkdir(parents=True, exist_ok=True)
         (out / CARD_FILENAME).write_text(card, encoding="utf-8")
-        payload = plan.to_json(card_source=str(out / CARD_FILENAME))
+        (out / LICENCE_FILENAME).write_text(licence, encoding="utf-8")
+        payload = plan.to_json(
+            card_source=str(out / CARD_FILENAME),
+            licence_source=str(out / LICENCE_FILENAME),
+        )
         (out / "upload-plan.json").write_text(
             json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
@@ -153,11 +162,14 @@ def publish_adapters(
     operations.append(
         CommitOperationAdd(path_in_repo=CARD_FILENAME, path_or_fileobj=card.encode("utf-8"))
     )
+    operations.append(
+        CommitOperationAdd(path_in_repo=LICENCE_FILENAME, path_or_fileobj=licence.encode("utf-8"))
+    )
     api.create_commit(
         repo_id=resolved_repo,
         repo_type="model",
         operations=operations,
-        commit_message="Publish adapters, tokenizer and model card",
+        commit_message="Publish adapters, tokenizer, model card and licence",
     )
     return PublishResult(
         repo_id=resolved_repo,

@@ -17,12 +17,50 @@ from polyglot_tts.schemas import EvalSummary
 DEFAULT_MODEL_CONFIG = Path("configs/model.yaml")
 DEFAULT_LANGUAGES_DIR = Path("configs/languages")
 DEFAULT_RESULTS_DIR = Path("results")
+DEFAULT_LICENCE_PATH = Path("LICENSE")
 SUSPICIOUS = "suspicious"
 
 TRAINING_SOURCES: dict[str, tuple[str, str]] = {
     "fleurs": ("FLEURS train", "CC-BY-4.0"),
     "cv": ("Common Voice Scripted Speech v27.0", "CC0-1.0 (not redistributed)"),
 }
+
+# The base model's own notice. The tokenizer published here is an extended copy of
+# its tokenizer and the new text rows were started from its weights, and MIT asks
+# for the notice to travel with such copies.
+CHATTERBOX_NOTICE = """\
+MIT License
+
+Copyright (c) 2025 Resemble AI
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+"""
+
+
+def render_licence(own_licence: str) -> str:
+    """The ``LICENSE`` file of the adapters repository: ours, then the base model's."""
+    return (
+        f"{own_licence.rstrip()}\n\n---\n\n"
+        "The files in tokenizer/ and each text_rows.safetensors are derived from\n"
+        "Chatterbox (https://github.com/resemble-ai/chatterbox), which carries this notice:\n\n"
+        f"{CHATTERBOX_NOTICE}"
+    )
 
 
 def _fmt(value: float | None, digits: int = 3) -> str:
@@ -181,6 +219,45 @@ def _training_licences(language_configs: Mapping[str, LanguageConfig]) -> str:
     return "; ".join(parts) if parts else "none"
 
 
+def _credits(language_configs: Mapping[str, LanguageConfig]) -> list[str]:
+    """Who to credit, in the form each licence asks for."""
+    codes = ordered_languages(list(language_configs))
+    fleurs = [code for code in codes if language_configs[code].train_source == "fleurs"]
+    common_voice = [code for code in codes if language_configs[code].train_source == "cv"]
+    fleurs_use = "test clips for the evaluation above, in every language"
+    if fleurs:
+        fleurs_use = (
+            f"training data for {', '.join(f'`{code}`' for code in fleurs)}, and {fleurs_use}"
+        )
+    lines = [
+        "- **Chatterbox-Multilingual V3** by Resemble AI "
+        "(<https://github.com/resemble-ai/chatterbox>), MIT: the base model. Its notice is in "
+        "`LICENSE`. Citation: Resemble AI (2025), *Chatterbox-TTS*, GitHub repository.",
+        "- **FLEURS** by Google (<https://huggingface.co/datasets/google/fleurs>), licensed "
+        "under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/): "
+        f"{fleurs_use}. Conneau, A., Ma, M., Khanuja, S., Zhang, Y., Axelrod, V., Dalmia, S., "
+        "Riesa, J., Rivera, C. and Bapna, A. (2022), *FLEURS: Few-shot Learning Evaluation of "
+        "Universal Representations of Speech*, <https://arxiv.org/abs/2205.12446>. "
+        "Changes made: a subset of clips was selected by length and saved as WAV; sentences "
+        "of the evaluation subset were kept out of training. No FLEURS audio is included "
+        "here. FLEURS is offered without warranties (section 5 of the licence), and Google "
+        "does not endorse these adapters.",
+        "- **FLoRes-101** by Meta (<https://huggingface.co/datasets/facebook/flores>), "
+        "CC-BY-SA-4.0: the source of the sentences read in FLEURS.",
+    ]
+    if common_voice:
+        lines.append(
+            "- **Common Voice Scripted Speech v27.0** by Mozilla Common Voice contributors "
+            "(<https://mozilladatacollective.com>), "
+            "[CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/): training data for "
+            f"{', '.join(f'`{code}`' for code in common_voice)}. The audio is not "
+            "redistributed and no attempt is made to identify speakers. Ardila, R. et al. "
+            "(2020), *Common Voice: A Massively-Multilingual Speech Corpus*, "
+            "<https://aclanthology.org/2020.lrec-1.520/>."
+        )
+    return lines
+
+
 def render_model_card(
     *,
     repo_id: str,
@@ -201,6 +278,8 @@ def render_model_card(
         "license: mit",
         f"base_model: {model_config.repo}",
         "library_name: peft",
+        "datasets:",
+        "  - google/fleurs",
         "language:",
         *language_lines,
         "---",
@@ -271,18 +350,24 @@ def render_model_card(
         f"`hf://{repo_id}/pa@<revision>`. In Python, "
         f'`ChatterboxSynth.from_config(adapter_dir="hf://{repo_id}/pa")` loads the same source.',
         "",
+        "## Credits",
+        "",
+        *_credits(language_configs),
+        "",
         "## Voice policy and watermark",
         "",
-        "Preset voices only. The adapters are trained against the bundled preset "
-        "voice in `voices/registry.yaml`; the project accepts no reference audio and "
-        "has no voice-cloning input. Every synthesised clip, including fine-tuned "
-        "output, carries the Perth implicit watermark.",
+        "Preset voices only: speech is made with the preset in `voices/registry.yaml`, "
+        "which ships with the base model (`conds.pt`), and the project accepts no "
+        "reference audio and has no voice-cloning input. In training, each clip was "
+        "conditioned on the voice of the speaker in that recording, or in another one "
+        "by the same speaker. Every synthesised clip, including fine-tuned output, "
+        "carries the Perth implicit watermark.",
         "",
         "## Licence",
         "",
         "Adapters and this repository are released under the MIT Licence, derived "
-        "from the MIT-licensed Chatterbox-Multilingual V3 base model. Training data "
-        f"licences: {_training_licences(language_configs)}.",
+        "from the MIT-licensed Chatterbox-Multilingual V3 base model; `LICENSE` holds "
+        f"both notices. Training data licences: {_training_licences(language_configs)}.",
         "",
     ]
     return "\n".join(lines)

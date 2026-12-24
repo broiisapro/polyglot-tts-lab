@@ -3,6 +3,7 @@
 Repository layout (shared with the Hub loader):
 
 - ``README.md``: the generated model card.
+- ``LICENSE``: this project's MIT notice and the base model's.
 - ``<lang>/``: every file under ``artifacts/adapters/<lang>/`` (``meta.json``,
   ``text_rows.safetensors`` and ``lora/adapter_config.json`` plus
   ``lora/adapter_model.safetensors``).
@@ -21,6 +22,7 @@ from polyglot_tts.config import LANGUAGES
 
 DEFAULT_REPO_NAME = "polyglot-tts-lab-adapters"
 CARD_FILENAME = "README.md"
+LICENCE_FILENAME = "LICENSE"
 TOKENIZER_PREFIX = "tokenizer"
 META_FILE = "meta.json"
 REQUIRED_ADAPTER_FILES = (
@@ -57,7 +59,9 @@ class UploadPlan:
         prefix = f"{TOKENIZER_PREFIX}/"
         return tuple(item for item in self.items if item.repo_path.startswith(prefix))
 
-    def to_json(self, *, card_source: str | None = None) -> dict[str, object]:
+    def to_json(
+        self, *, card_source: str | None = None, licence_source: str | None = None
+    ) -> dict[str, object]:
         payload: dict[str, object] = {
             "repo_id": self.repo_id,
             "repo_type": "model",
@@ -66,6 +70,8 @@ class UploadPlan:
         }
         if card_source is not None:
             payload["card"] = {"source": card_source, "path": CARD_FILENAME}
+        if licence_source is not None:
+            payload["licence"] = {"source": licence_source, "path": LICENCE_FILENAME}
         return payload
 
 

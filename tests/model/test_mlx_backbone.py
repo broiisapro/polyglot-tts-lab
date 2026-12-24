@@ -114,6 +114,64 @@ def test_an_adapter_changed_by_training_is_copied_again(tmp_path: Path) -> None:
     assert not torch.allclose(before.logits, after.logits, atol=1e-3)
 
 
+HALF_TOLERANCE = 2e-2
+
+
+def test_half_precision_stays_close_with_and_without_an_adapter(tmp_path: Path) -> None:
+    synth = _make_multilingual_synth(tmp_path)
+    synth._select_system(SynthRequest(text="ਸਤ", language="pa", system="ft"))
+    embeds = torch.randn(2, 9, 64, generator=torch.Generator().manual_seed(1))
+    exact, half = MlxWeights(synth.t3), MlxWeights(synth.t3, half=True)
+    outputs = {}
+    for adapter in (None, "pa"):
+        theirs, ours = MlxBackbone(exact, adapter), MlxBackbone(half, adapter)
+        for step in range(6):
+            expected = theirs.step(40 + step, step) if step else theirs.prefill(embeds)
+            actual = ours.step(40 + step, step) if step else ours.prefill(embeds)
+            assert actual.logits.dtype == torch.float32
+            assert torch.allclose(actual.logits, expected.logits, atol=HALF_TOLERANCE, rtol=0)
+            assert actual.alignment is not None and expected.alignment is not None
+            for mine, other in zip(actual.alignment, expected.alignment, strict=True):
+                assert mine.dtype == torch.float32
+                assert torch.allclose(mine, other, atol=HALF_TOLERANCE, rtol=0)
+        outputs[adapter] = expected.logits
+    difference = (outputs[None] - outputs["pa"]).abs().max()
+    assert difference > 5 * HALF_TOLERANCE, "the adapter must matter for this test to say anything"
+
+
+def test_merged_weights_follow_training_and_only_a_few_are_kept(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    synth = _make_multilingual_synth(tmp_path)
+    synth._select_system(SynthRequest(text="ਸਤ", language="pa", system="ft"))
+    weights = MlxWeights(synth.t3, half=True)
+    first = weights.layers_with("pa")
+    assert weights.layers_with("pa") is first
+    with torch.no_grad():
+        for parameter in synth._controller().adapter_parameters():
+            parameter.mul_(2.0)
+    assert weights.layers_with("pa") is not first
+
+    parts = weights.adapter("pa")
+    monkeypatch.setattr(weights, "adapter", lambda name: parts)
+    for name in ("ta", "uk", "ta", "bn"):
+        weights.layers_with(name)
+    assert list(weights._merged) == ["ta", "bn"]
+
+
+def test_half_precision_speaks_end_to_end_and_is_only_used_when_asked(tmp_path: Path) -> None:
+    synth = _make_multilingual_synth(tmp_path)
+    assert synth._choose_decoder("mlx") == "mlx"
+    assert synth._mlx_weights.half is False
+    synth.decoder = synth._choose_decoder("mlx16")
+    assert synth.decoder == "mlx16" and synth._mlx_weights.half is True
+    request = SynthRequest(text="ਸਤ ਸ੍ਰੀ", language="pa", system="ft", seed=3)
+    first, second = synth.synthesize(request), synth.synthesize(request)
+    assert first.n_speech_tokens > 5
+    assert np.array_equal(first.audio.samples, second.audio.samples)
+    assert list(synth.stream(request))
+
+
 def test_requests_do_not_share_state() -> None:
     weights = MlxWeights(build_tiny_multilingual_t3().eval())
     embeds = torch.randn(2, 9, 64, generator=torch.Generator().manual_seed(1))

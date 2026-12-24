@@ -125,7 +125,7 @@ def main() -> None:
     parser.add_argument("--lang", default="pa")
     parser.add_argument("--text", required=True)
     parser.add_argument("--system", choices=("base", "ft"), default="ft")
-    parser.add_argument("--decoder", choices=("auto", "mlx", "torch"), default="auto")
+    parser.add_argument("--decoder", choices=("auto", "mlx", "mlx16", "torch"), default="auto")
     parser.add_argument("--seed", type=int, default=1337)
     args = parser.parse_args()
     system: Literal["base", "ft"] = args.system

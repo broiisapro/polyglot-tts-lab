@@ -9,6 +9,10 @@ model does not change: `check_precision` refuses to run where MLX would round
 more coarsely than PyTorch, and `tests/model/test_mlx_backbone.py` compares the
 two. The base weights are copied once; each language's LoRA matrices are kept
 apart from them, so switching language copies nothing.
+
+With `half=True` everything is computed in 16 bits instead, with the LoRA matrices
+added into the weights. That is about 1.6 times as fast and changes which tokens a
+seed gives.
 """
 
 from __future__ import annotations
@@ -25,6 +29,8 @@ from polyglot_tts.model.decode import StepOutput, aligned_heads
 
 CACHE_BLOCK = 256
 MAX_MATMUL_ERROR = 1e-5
+# Languages whose 16-bit weights stay ready, about 250 MB each.
+MERGED_ADAPTERS = 2
 # MLX keeps freed buffers for reuse. Every sentence has its own lengths, so few
 # are reused: without a limit the process grew by about 1 GB per sentence.
 BUFFER_CACHE_BYTES = 512 * 1024**2
@@ -82,8 +88,10 @@ class MlxWeights:
 
     PROJECTIONS = ("q_proj", "k_proj", "v_proj", "o_proj")
 
-    def __init__(self, t3: Any) -> None:
+    def __init__(self, t3: Any, *, half: bool = False) -> None:
         self.mx = load_mlx()
+        self.half = half
+        self.dtype = self.mx.float16 if half else self.mx.float32
         tfmr = t3.tfmr
         config = tfmr.config
         if int(config.num_key_value_heads) != int(config.num_attention_heads):
@@ -101,24 +109,49 @@ class MlxWeights:
         for layer in tfmr.layers:
             attn, mlp = layer.self_attn, layer.mlp
             weights = {
-                "attn_norm": self._array(layer.input_layernorm.weight),
-                "mlp_norm": self._array(layer.post_attention_layernorm.weight),
+                "attn_norm": self._weight(layer.input_layernorm.weight),
+                "mlp_norm": self._weight(layer.post_attention_layernorm.weight),
             }
             for name in self.PROJECTIONS:
-                weights[name] = self._array(_base(getattr(attn, name)).weight).T
+                weights[name] = self._weight(_base(getattr(attn, name)).weight).T
             for name in ("gate_proj", "up_proj", "down_proj"):
-                weights[name] = self._array(getattr(mlp, name).weight).T
+                weights[name] = self._weight(getattr(mlp, name).weight).T
             self.layers.append(weights)
-        self.norm = self._array(tfmr.norm.weight)
-        self.speech_head = self._array(t3.speech_head.weight).T
-        self.speech_emb = self._array(t3.speech_emb.weight)
-        self.speech_pos_emb = self._array(t3.speech_pos_emb.emb.weight)
+        self.norm = self._weight(tfmr.norm.weight)
+        self.speech_head = self._weight(t3.speech_head.weight).T
+        self.speech_emb = self._weight(t3.speech_emb.weight)
+        self.speech_pos_emb = self._weight(t3.speech_pos_emb.emb.weight)
         self.mx.eval(self.layers, self.norm, self.speech_head, self.speech_emb)
         self.mx.eval(self.speech_pos_emb, self.wavelengths)
         self._adapters: dict[str, tuple[tuple[int, ...], list[dict[str, _Lora]]]] = {}
+        self._merged: dict[str, tuple[list[dict[str, _Lora]], list[dict[str, Any]]]] = {}
 
     def _array(self, tensor: torch.Tensor) -> Any:
         return self.mx.array(tensor.detach().to("cpu", torch.float32).numpy())
+
+    def _weight(self, tensor: torch.Tensor) -> Any:
+        return self._array(tensor).astype(self.dtype)
+
+    def layers_with(self, adapter: str) -> list[dict[str, Any]]:
+        """The layers' weights with one language's LoRA matrices added in."""
+        parts = self.adapter(adapter)
+        cached = self._merged.pop(adapter, None)
+        if cached is None or cached[0] is not parts:
+            full = self.mx.float32
+            layers = [
+                layer
+                | {
+                    name: (layer[name].astype(full) + lora.down @ lora.up).astype(self.dtype)
+                    for name, lora in loras.items()
+                }
+                for layer, loras in zip(self.layers, parts, strict=True)
+            ]
+            self.mx.eval(layers)
+            cached = (parts, layers)
+        self._merged[adapter] = cached
+        while len(self._merged) > MERGED_ADAPTERS:
+            del self._merged[next(iter(self._merged))]
+        return cached[1]
 
     def adapter(self, name: str) -> list[dict[str, _Lora]]:
         """One language's LoRA matrices, copied again if training changed them."""
@@ -150,14 +183,19 @@ class MlxBackbone:
 
     def __init__(self, weights: MlxWeights, adapter: str | None = None) -> None:
         self._w = weights
-        self._lora = weights.adapter(adapter) if adapter is not None else None
+        self._layers = weights.layers
+        self._lora = None
+        if adapter is not None and weights.half:
+            self._layers = weights.layers_with(adapter)
+        elif adapter is not None:
+            self._lora = weights.adapter(adapter)
         self._cache: list[tuple[Any, Any]] = []
         self._length = 0
 
     def prefill(self, embeds: torch.Tensor) -> StepOutput:
         if self._length:
             raise RuntimeError("this backbone has already read its prompt")
-        return self._forward(self._w._array(embeds))
+        return self._forward(self._w._weight(embeds))
 
     def step(self, token: int, position: int) -> StepOutput:
         w = self._w
@@ -165,7 +203,7 @@ class MlxBackbone:
         return self._forward(w.mx.broadcast_to(embed, (2, 1, embed.shape[0])))
 
     def _project(self, x: Any, layer: int, name: str) -> Any:
-        y = x @ self._w.layers[layer][name]
+        y = x @ self._layers[layer][name]
         lora = self._lora[layer].get(name) if self._lora is not None else None
         return y if lora is None else y + (x @ lora.down) @ lora.up
 
@@ -208,7 +246,7 @@ class MlxBackbone:
                 freqs=w.wavelengths,
             )
 
-        for index, layer in enumerate(w.layers):
+        for index, layer in enumerate(self._layers):
             h = mx.fast.rms_norm(x, layer["attn_norm"], w.eps)
             queries = rotate(split(self._project(h, index, "q_proj")))
             keys = rotate(split(self._project(h, index, "k_proj")))
@@ -216,7 +254,7 @@ class MlxBackbone:
             keys, values = self._append(index, keys, values, end)
             for aligned_layer, head in w.aligned:
                 if aligned_layer == index:
-                    scores = (queries[0, head] @ keys[0, head].T) * w.scale
+                    scores = (queries[0, head] @ keys[0, head].T).astype(mx.float32) * w.scale
                     if count > 1:
                         scores = scores + mx.triu(mx.full(scores.shape, -mx.inf), 1)
                     attention[(aligned_layer, head)] = mx.softmax(scores, axis=-1)
@@ -229,7 +267,7 @@ class MlxBackbone:
             gate = h @ layer["gate_proj"]
             x = x + (gate * mx.sigmoid(gate) * (h @ layer["up_proj"])) @ layer["down_proj"]
         self._length = end
-        logits = mx.fast.rms_norm(x[:, -1], w.norm, w.eps) @ w.speech_head
+        logits = (mx.fast.rms_norm(x[:, -1], w.norm, w.eps) @ w.speech_head).astype(mx.float32)
         rows = [attention[pair] for pair in w.aligned]
         mx.eval(logits, rows)
         return StepOutput(

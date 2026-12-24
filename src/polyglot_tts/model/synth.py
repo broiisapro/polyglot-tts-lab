@@ -425,24 +425,24 @@ class ChatterboxSynth:
 
             self._watermarker = perth.PerthImplicitWatermarker()
 
-    def _choose_decoder(self, choice: DecoderChoice) -> Literal["mlx", "torch"]:
+    def _choose_decoder(self, choice: DecoderChoice) -> Literal["mlx", "mlx16", "torch"]:
         """Pick what runs the speech transformer and copy its weights if needed."""
         if choice == "torch" or (choice == "auto" and self.device != "mps"):
             return "torch"
         from polyglot_tts.model.mlx_backbone import MlxUnavailableError, MlxWeights
 
         try:
-            self._mlx_weights = MlxWeights(self.t3)
+            self._mlx_weights = MlxWeights(self.t3, half=choice == "mlx16")
         except MlxUnavailableError as exc:
-            if choice == "mlx":
+            if choice != "auto":
                 raise
             logger.warning("decoding speech with PyTorch, which is slower: %s", exc)
             return "torch"
-        return "mlx"
+        return "mlx16" if choice == "mlx16" else "mlx"
 
     def _choose_mel_solver(self) -> Any:
         """MLX for the vocoder's diffusion steps, wherever it runs the decoder."""
-        if self.decoder != "mlx" or not hasattr(self.s3gen, "flow"):
+        if self.decoder == "torch" or not hasattr(self.s3gen, "flow"):
             return None
         from polyglot_tts.model.mlx_backbone import MlxUnavailableError
         from polyglot_tts.model.mlx_vocoder import MlxMelSolver
@@ -933,7 +933,7 @@ class ChatterboxSynth:
 
     def _backbone(self, adapter: str | None) -> AbstractContextManager[decode.Backbone]:
         """A fresh transformer pass for one request, on the fastest engine here."""
-        if self.decoder == "mlx":
+        if self.decoder != "torch":
             from polyglot_tts.model.mlx_backbone import MlxBackbone
 
             return contextlib.nullcontext(MlxBackbone(self._mlx_weights, adapter))

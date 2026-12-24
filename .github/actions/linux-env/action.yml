@@ -1,0 +1,33 @@
+name: Linux environment
+description: Sync the locked environment with the CPU build of PyTorch.
+
+inputs:
+  extras:
+    description: Arguments that pick the extras, such as "--extra export".
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@v10.3.0
+      with:
+        enable-cache: true
+        cache-dependency-glob: "uv.lock"
+        cache-suffix: cpu
+    # The runners have no GPU. The locked Linux wheels of PyTorch pull about
+    # 3 GB of CUDA libraries, so install the CPU build of the same version.
+    - name: Sync dependencies
+      shell: bash
+      env:
+        EXTRAS: ${{ inputs.extras }}
+      run: |
+        skip=$(grep -oE '^name = "(torch|torchaudio|triton|nvidia-[^"]+)"' uv.lock |
+          cut -d'"' -f2 | sed 's/^/--no-install-package /')
+        uv sync --frozen $EXTRAS $skip
+        uv export --frozen --no-hashes --no-emit-project $EXTRAS |
+          grep -E '^(torch|torchaudio)==' > "$RUNNER_TEMP/torch-cpu.txt"
+        cat "$RUNNER_TEMP/torch-cpu.txt"
+        uv pip install --no-deps --index-url https://download.pytorch.org/whl/cpu \
+          -r "$RUNNER_TEMP/torch-cpu.txt"
+        # A later "uv run" would otherwise put the locked CUDA build back.
+        echo "UV_NO_SYNC=1" >> "$GITHUB_ENV"

@@ -22,6 +22,7 @@ from __future__ import annotations
 import gc
 import hashlib
 import json
+import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -244,7 +245,11 @@ def synthesize_systems(
                     seed=seed,
                 )
                 result = synthesizer.synthesize(request)
-                save_wav(result.audio, out)
+                # A run that is cut off here must not leave half a clip behind:
+                # the next one would take it for a finished file.
+                partial = out.with_name(f".{out.stem}.partial.wav")
+                save_wav(result.audio, partial)
+                os.replace(partial, out)
                 written.append(out)
     return written
 

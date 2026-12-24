@@ -22,7 +22,14 @@ from polyglot_tts.data.fleurs import (
     fetch_fleurs_full,
     fetch_fleurs_subset,
 )
-from polyglot_tts.data.leakage import check_sources, load_fixture_sources, load_sources
+from polyglot_tts.data.leakage import (
+    check_sources,
+    load_eval_source,
+    load_fixture_sources,
+    load_sources,
+)
+from polyglot_tts.data.nested import nest_training_set
+from polyglot_tts.data.prepared import DataKind, why_incomplete, write_stamp
 from polyglot_tts.data.stats import collect_available_hours, collect_stats
 from polyglot_tts.types import Audio
 
@@ -52,6 +59,26 @@ def _eval_config() -> EvalConfig:
     return EvalConfig()
 
 
+SKIP_COMPLETE_HELP = "Do nothing when this data is already complete and current."
+
+
+def _already_prepared(
+    kind: DataKind,
+    config: LanguageConfig,
+    out_dir: Path,
+    *,
+    eval_config: EvalConfig | None = None,
+    train_hours: float | None = None,
+) -> bool:
+    """Say whether a prepared set can be used as it is, and why not if it can't."""
+    reason = why_incomplete(kind, config, out_dir, eval_config=eval_config, train_hours=train_hours)
+    if reason is None:
+        typer.echo(f"DATA {config.code} {kind}: complete, nothing to do")
+        return True
+    typer.echo(f"DATA {config.code} {kind}: preparing, because {reason}")
+    return False
+
+
 @app.command("fetch-fleurs")
 def fetch_fleurs(
     lang: str = typer.Option(..., "--lang", help="Language code."),
@@ -69,23 +96,32 @@ def fetch_fleurs(
         help="Directory for the JSONL and WAVs (default data/eval/fleurs100, "
         "or data/eval/fleurs_full with --full).",
     ),
+    skip_complete: bool = typer.Option(False, "--skip-complete", help=SKIP_COMPLETE_HELP),
 ) -> None:
     """Fetch and subset the FLEURS test split for one language (FR-1.1, FR-3.2)."""
+    config = _language_config(lang)
     if full:
         full_out = out_dir if out_dir is not None else Path("data/eval/fleurs_full")
-        full_result = fetch_fleurs_full(_language_config(lang), out_dir=full_out, keep_raw=keep_raw)
+        if skip_complete and _already_prepared("full", config, full_out):
+            return
+        full_result = fetch_fleurs_full(config, out_dir=full_out, keep_raw=keep_raw)
+        write_stamp("full", config, full_out)
         typer.echo(
             f"FLEURS full {lang}: {len(full_result.items)} items -> "
             f"{full_result.jsonl_path} sha256={full_result.sha256}"
         )
         return
     subset_out = out_dir if out_dir is not None else Path("data/eval/fleurs100")
+    eval_config = _eval_config()
+    if skip_complete and _already_prepared("eval", config, subset_out, eval_config=eval_config):
+        return
     result = fetch_fleurs_subset(
-        _language_config(lang),
+        config,
         out_dir=subset_out,
-        eval_config=_eval_config(),
+        eval_config=eval_config,
         keep_raw=keep_raw,
     )
+    write_stamp("eval", config, subset_out, eval_config=eval_config)
     typer.echo(
         f"FLEURS {lang}: {len(result.items)} items -> {result.jsonl_path} sha256={result.sha256}"
     )
@@ -172,6 +208,7 @@ def build(
         "--train-hours",
         help="Training budget in hours, capped at the available FLEURS train hours.",
     ),
+    skip_complete: bool = typer.Option(False, "--skip-complete", help=SKIP_COMPLETE_HELP),
 ) -> None:
     """Build the train and val manifests for one language (FR-1.3)."""
     config = _language_config(lang)
@@ -179,6 +216,8 @@ def build(
         raise typer.BadParameter(
             f"{lang} trains from Common Voice; run `ptl data prep-cv --lang {lang} --archive ...`"
         )
+    if skip_complete and _already_prepared("train", config, out_dir, train_hours=train_hours):
+        return
     try:
         result = build_fleurs_manifests(
             config,
@@ -190,12 +229,49 @@ def build(
     except ValueError as error:
         typer.echo(f"error: {error}", err=True)
         raise typer.Exit(code=2) from error
+    write_stamp("train", config, out_dir, train_hours=train_hours)
     rejected = " ".join(f"{reason}={count}" for reason, count in result.rejected.items())
     typer.echo(
         f"FLEURS train {lang}: train={len(result.train_rows)} val={len(result.val_rows)} "
         f"hours={result.train_hours:.2f} available_hours={result.available_hours:.4f}"
     )
     typer.echo(f"excluded: {rejected or 'none'}")
+
+
+@app.command("nest")
+def nest(
+    lang: str = typer.Option(..., "--lang", help="Language code."),
+    train_hours: float = typer.Option(
+        ..., "--train-hours", help="Hours of the smaller set, for example 1."
+    ),
+    out_dir: Path = typer.Option(
+        Path("data/processed"), "--out-dir", help="Directory holding the built manifests."
+    ),
+    seed: int = typer.Option(1337, "--seed", help="Seed of the clip order."),
+) -> None:
+    """Take a smaller training set out of the one that is already built."""
+    config = _language_config(lang)
+    test_sets = [
+        Path("data/eval") / name / f"{lang}.jsonl" for name in ("fleurs100", "fleurs_full")
+    ]
+    test_texts = {
+        text for path in test_sets if path.is_file() for text in load_eval_source(path).text_norms
+    }
+    if not test_texts:
+        typer.echo(f"error: no test sentences at {test_sets[0]} to check against", err=True)
+        raise typer.Exit(code=2)
+    try:
+        result = nest_training_set(
+            config, train_hours=train_hours, out_dir=out_dir, test_texts=test_texts, seed=seed
+        )
+    except (OSError, ValueError) as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(code=2) from error
+    typer.echo(
+        f"NESTED {lang}: train={len(result.train_rows)} val={len(result.val_rows)} "
+        f"hours={result.train_hours:.2f} of {result.source_hours:.2f} "
+        f"speakers={len({row.speaker_id for row in result.train_rows})} -> {result.out_dir}"
+    )
 
 
 @app.command("leakage-check")

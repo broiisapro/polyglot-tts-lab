@@ -168,13 +168,13 @@ def rescore_command(
             old = entry.previous.eval_summary
             before = f" (was {old.systems['ft'].cer:.4f} with rule {old.repetition_stop})"
         typer.echo(
-            f"RESCORED {lang} {format_hours(entry.hours)}h rule={result.repetition_stop} "
+            f"RESCORED {lang} {entry.label} rule={result.repetition_stop} "
             f"ft_cer={entry.point.eval_summary.systems['ft'].cer:.4f}{before} -> {entry.path}"
         )
-    for hours in result.skipped:
-        typer.echo(f"SKIPPED {lang} {format_hours(hours)}h: already scored with this rule")
-    for hours in result.unfinished:
-        typer.echo(f"UNFINISHED {lang} {format_hours(hours)}h: no point file from its training run")
+    for label in result.skipped:
+        typer.echo(f"SKIPPED {lang} {label}: already scored with this rule")
+    for label in result.unfinished:
+        typer.echo(f"UNFINISHED {lang} {label}: no point file from its training run")
     typer.echo(
         f"SCALE RESCORE {lang} rule={result.repetition_stop} scored={len(result.scored)} "
         f"skipped={len(result.skipped)} unfinished={len(result.unfinished)}"

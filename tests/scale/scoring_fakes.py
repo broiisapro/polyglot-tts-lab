@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from polyglot_tts.cloud.results import build_scaling_point, write_scaling_point
 from polyglot_tts.eval.asr import whisper_retry_settings
@@ -51,7 +51,15 @@ def summary_for(
     return EvalSummary.model_validate(payload)
 
 
-def write_old_point(results: Path, lang: str, hours: float, adapter: Path, *, steps: int) -> Path:
+def write_old_point(
+    results: Path,
+    lang: str,
+    hours: float,
+    adapter: Path,
+    *,
+    steps: int,
+    variant: Literal["study"] | None = None,
+) -> Path:
     """A point as the first sessions wrote it, without a recorded stop rule."""
     point = build_scaling_point(
         lang,
@@ -61,6 +69,7 @@ def write_old_point(results: Path, lang: str, hours: float, adapter: Path, *, st
         gpu="cuda",
         cost_usd=0.0,
         eval_summary=summary_for(lang, adapter, rule=None, ft_cer=0.4),
+        variant=variant,
     )
     path = write_scaling_point(point, results_dir=results)
     payload = json.loads(path.read_text(encoding="utf-8"))

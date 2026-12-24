@@ -130,7 +130,15 @@ def test_end_message_round_trips() -> None:
 
 @pytest.mark.parametrize(
     "code",
-    ["unknown_voice", "unsupported_language", "text_too_long", "busy", "cancelled", "internal"],
+    [
+        "unknown_voice",
+        "unsupported_language",
+        "text_too_long",
+        "nothing_to_say",
+        "busy",
+        "cancelled",
+        "internal",
+    ],
 )
 def test_error_codes_are_the_documented_set(code: ErrorCode) -> None:
     payload = dump_server_message(ErrorMessage(request_id="r1", code=code, message="m"))

@@ -28,6 +28,7 @@ from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from polyglot_tts.errors import (
+    NothingToSayError,
     PolyglotTTSError,
     TextTooLongError,
     UnknownVoiceError,
@@ -195,6 +196,8 @@ def error_code_for(exc: BaseException) -> ErrorCode:
         return "unsupported_language"
     if isinstance(exc, TextTooLongError):
         return "text_too_long"
+    if isinstance(exc, NothingToSayError):
+        return "nothing_to_say"
     if isinstance(exc, BusyError):
         return "busy"
     return "internal"
@@ -206,6 +209,8 @@ def _validation_error_code(exc: ValidationError | RequestValidationError) -> Err
         location = [str(part) for part in error.get("loc", ())]
         if error.get("type") == "string_too_long" and "text" in location:
             return "text_too_long"
+        if error.get("type") in ("string_too_short", "nothing_to_say") and "text" in location:
+            return "nothing_to_say"
     for error in errors:
         location = [str(part) for part in error.get("loc", ())]
         if "voice_id" in location:

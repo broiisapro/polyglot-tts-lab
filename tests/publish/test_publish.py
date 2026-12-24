@@ -469,3 +469,14 @@ def test_dry_run_still_writes_its_files_when_the_account_lookup_fails(
     assert result.exit_code == 0, result.output
     assert "account=<hf-user>" in result.output
     assert (tmp_path / "out" / "upload-plan.json").is_file()
+
+
+def test_hidden_files_are_not_uploaded(tmp_path: Path) -> None:
+    adapters, tokenizer = workspace(tmp_path)
+    for hidden in (adapters / "pa" / ".DS_Store", tokenizer / ".cache" / "notes.txt"):
+        hidden.parent.mkdir(exist_ok=True)
+        hidden.write_text("private", encoding="utf-8")
+    plan = publish_plan.build_plan(repo_id=REPO_ID, adapters_dir=adapters, tokenizer_dir=tokenizer)
+    paths = [item.repo_path for item in plan.items]
+    assert "pa/meta.json" in paths
+    assert not [path for path in paths if "/." in path]

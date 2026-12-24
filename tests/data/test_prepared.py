@@ -100,6 +100,7 @@ def _remove_available_hours() -> None:
     "damage", [_cut_off_a_clip, _remove_a_clip, _change_the_manifest, _remove_available_hours]
 )
 def test_damaged_data_is_built_again(downloads: list[str], damage: Callable[[], None]) -> None:
+    _run(FETCH)
     _run(BUILD)
     damage()
     before = len(downloads)

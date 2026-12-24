@@ -10,7 +10,6 @@ speaker keeps to the share of the smaller set that the language config allows.
 
 from __future__ import annotations
 
-import json
 import random
 from collections import Counter
 from collections.abc import Collection
@@ -19,7 +18,7 @@ from math import ceil, floor
 from pathlib import Path
 
 from polyglot_tts.config import LanguageConfig
-from polyglot_tts.data.manifest import write_manifest_rows
+from polyglot_tts.data.manifest import read_jsonl, write_manifest_rows
 from polyglot_tts.schemas import ManifestRow
 from polyglot_tts.text.normalize import normalize_for_eval
 
@@ -44,11 +43,7 @@ def _hours(rows: Collection[ManifestRow]) -> float:
 
 
 def _read_manifest(path: Path) -> list[ManifestRow]:
-    return [
-        ManifestRow.model_validate(json.loads(line))
-        for line in path.read_text(encoding="utf-8").splitlines()
-        if line.strip()
-    ]
+    return read_jsonl(path, ManifestRow)
 
 
 def select_nested_rows(

@@ -25,6 +25,7 @@ import numpy as np
 import pyarrow.parquet as pq
 import soundfile as sf
 from huggingface_hub import hf_hub_download
+from huggingface_hub.errors import LocalEntryNotFoundError, OfflineModeIsEnabled
 from pydantic import BaseModel
 
 from polyglot_tts.audio import save_wav
@@ -85,13 +86,20 @@ def download_fleurs_parquet(
     cache_dir: str | Path | None = None,
 ) -> Path:
     """Download one FLEURS parquet file from the pinned revision."""
-    path = hf_hub_download(
-        repo_id=repo,
-        filename=fleurs_parquet_filename(config, split),
-        repo_type="dataset",
-        revision=revision,
-        cache_dir=cache_dir,
-    )
+    filename = fleurs_parquet_filename(config, split)
+    try:
+        path = hf_hub_download(
+            repo_id=repo,
+            filename=filename,
+            repo_type="dataset",
+            revision=revision,
+            cache_dir=cache_dir,
+        )
+    except (LocalEntryNotFoundError, OfflineModeIsEnabled) as error:
+        raise ConnectionError(
+            f"could not get {filename} of {repo} from Hugging Face; "
+            "check the internet connection and try again"
+        ) from error
     return Path(str(path))
 
 

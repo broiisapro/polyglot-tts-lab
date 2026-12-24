@@ -13,6 +13,8 @@ import os
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 
+from pydantic import BaseModel, ValidationError
+
 from polyglot_tts.audio import save_wav
 from polyglot_tts.schemas import ManifestRow
 from polyglot_tts.text.normalize import normalize_for_eval, normalize_source_text
@@ -21,6 +23,27 @@ from polyglot_tts.types import Audio
 SPEAKER_SALT_ENV = "PTL_SPEAKER_SALT"
 DEFAULT_CV_SPEAKER_SALT = "polyglot-tts-lab/cv/v1"
 FLEURS_SPEAKER_SALT = "polyglot-tts-lab/fleurs/v1"
+
+
+def read_jsonl[Row: BaseModel](path: str | Path, row_type: type[Row]) -> list[Row]:
+    """The rows of a JSONL file; a broken one is named with its file and line."""
+    path = Path(path)
+    try:
+        lines = path.read_text(encoding="utf-8").split("\n")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"{path} is not a UTF-8 text file") from error
+    rows: list[Row] = []
+    for number, line in enumerate(lines, start=1):
+        if not line.strip():
+            continue
+        try:
+            rows.append(row_type.model_validate_json(line))
+        except ValidationError as error:
+            first = error.errors(include_url=False)[0]
+            field = ".".join(str(part) for part in first["loc"])
+            reason = f"{field}: {first['msg']}" if field else first["msg"]
+            raise ValueError(f"{path}, line {number}: {reason}") from error
+    return rows
 
 
 def resolve_speaker_salt(environ: Mapping[str, str] | None = None) -> str:

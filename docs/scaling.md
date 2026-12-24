@@ -387,6 +387,10 @@ The zip also holds the sentences of the full sets. After unpacking it on the
 machine with the training manifests, `ptl data leakage-check` shows that no test
 sentence was trained on.
 
+The check says how many clips and test sentences it compared. It fails when there
+is no training data, or no test sentences for a language that has training data.
+`ptl data build` also stops when it has no test sentences to leave out.
+
 ### Data that is already prepared
 
 `ptl data fetch-fleurs --skip-complete` and `ptl data build --skip-complete` do

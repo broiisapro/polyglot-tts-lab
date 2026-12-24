@@ -158,7 +158,11 @@ the local machine (M5/MPS or CPU) without spend approval:
    device policy;
 3. precomputes into the per-budget cache `data/cache/<lang>/h<h>/`;
 4. trains the adapter into `artifacts/adapters/scale/<lang>-<h>h/` (never
-   overwriting a shipped `artifacts/adapters/<lang>/` adapter);
+   overwriting a shipped `artifacts/adapters/<lang>/` adapter). When that
+   adapter is already complete, it isn't trained again: it was trained on the
+   same manifests, it is its run's best checkpoint, and the run's
+   `metrics.jsonl` shows that it reached its last step or stopped early. So a
+   run that failed while scoring carries on with the scoring;
 5. evaluates base and fine-tuned systems and writes the summary under
    `artifacts/eval/scaling/`, then the `ScalingPoint` to
    `results/scaling/<lang>-<h>h.json` with `provider="local"`, the selected
@@ -258,10 +262,14 @@ against one Google Drive:
   The shared lock refuses a language another session is already running, and
   the session prints the `measured_s_per_step_100` timing after the first 100
   training steps;
+- `MODE = "full"` and `MODE = "seeds"` score the 8 main adapters on every test
+  sentence, or on 100 sentences with three seeds (see below);
+- when a point or a language fails, `scaling`, `rescore`, `full` and `seeds` go
+  on with the next one. The zip is still written, and the last cell names what
+  isn't finished and why. Running all cells again does only that;
 - `MODE = "rescore"` runs `ptl scale rescore` for all eight languages with the
   main adapters from `main-adapters.zip`. After a disconnect run all cells
-  again. When a language fails or another session is on it, the cell goes on
-  with the others and names it at the end; running the cell again finishes it;
+  again. A language that another session is scoring counts as not finished;
 - `MODE = "main3h"` extracts `MyDrive/polyglot-tts-lab/main-adapters.zip`
   (the 8 main adapters plus tokenizer packed after the M5 run), evaluates each
   adapter with `gt,base,ft` on the same `faster-whisper-cuda` backend and
@@ -274,6 +282,36 @@ against one Google Drive:
   `downloads/polyglot-tts-lab-results-<SESSION_ID>.zip` containing that
   session's result JSON, logs, `metrics.jsonl` (and optionally its adapters).
   Temporary zip files are session-specific, so parallel sessions never collide.
+
+### Full test sets and the seed check
+
+| | `MODE = "full"` | `MODE = "seeds"` |
+| --- | --- | --- |
+| Sentences | every FLEURS test recording | the 100 of the main evaluation |
+| Systems | `gt`, `base`, `ft` | `base`, `ft` with three seeds each |
+| Results | `results/eval_full/<lang>.json` | `results/eval_seeds/<lang>.json` |
+
+In the first cell set `MODE`, `REPETITION_STOP` and a `SESSION_ID`, and run all
+cells. Both need `main-adapters.zip` on Drive. `ptl scale study-plan` first
+prints, for every language, the clips and scores that are left, and then
+`EXPECTED full: about <h> h and <n> units`. The time per clip is the median gap
+between the clips that earlier sessions left on Drive; without enough of those
+it is a guess, and the line says so. The time to score a clip is always a guess.
+`UNITS_PER_HOUR` is the rate used for the units: 1.7 is what others measured
+for an L4 in 2026, not a price from Google. To stop after reading the estimate,
+interrupt the cell.
+
+`ptl scale study` then scores one language after another. After a disconnect
+run all cells again:
+
+- a language whose summary has this rule, recogniser, adapter and number of
+  sentences is skipped;
+- in the middle of a language, clips that exist are not made again, and scores
+  are kept clip by clip in `<lang>.partial.jsonl` until the language is done.
+
+The zip also holds the sentences of the full sets. After unpacking it on the
+machine with the training manifests, `ptl data leakage-check` shows that no test
+sentence was trained on.
 
 ### Data that is already prepared
 

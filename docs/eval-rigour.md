@@ -337,6 +337,27 @@ deviation across seeds and the CER change column, per-language average, README
 block and quality gate all use that same per-seed mean (falling back to the
 pooled CER for single-seed summaries), so no derived number mixes both.
 
+`results/eval_seeds/<lang>.json` holds the seed check that was made on a cloud
+GPU. The report shows it in a table of its own, because the main table uses
+another recogniser, and refuses it when its languages were scored with different
+recognisers or stop rules.
+
+### Comparing the full test set with the 100 sentences
+
+The report says whether the error rate on the 100 sentences lies inside the
+interval of the full set. It only does so for two scorings of the same adapter
+with the same recogniser, stop rule and voice. The full sets are scored with
+`faster-whisper-cuda`, so the main result (`mlx`) usually doesn't qualify; the
+scaling study's 3 h point does. Without a match the table says what differs.
+
+### Carrying on after an interruption
+
+While a language is being scored, every clip's transcript and scores are added
+to `<out>.partial.jsonl`. A later run takes them over when the clip, the
+recogniser with its settings, the other scorers and the voice's anchor clip are
+unchanged; a clip whose scoring failed is scored again. The file is removed when
+the results are written, and the summary is written last and in one step.
+
 ### Scoring failures, stale references and report details
 
 An ASR exception is caught per utterance like a scorer failure: the row keeps an

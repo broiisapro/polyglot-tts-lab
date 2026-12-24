@@ -7,12 +7,15 @@ largest cost of a streamed sentence on an M5. Here one pass is compiled and all
 ten are submitted together. The rest of the vocoder stays in PyTorch, and so
 does the random noise, so a seed keeps its voice.
 
-The result isn't bit-identical to PyTorch's: rounding differs in the last
-places. `tests/model/test_mlx_vocoder.py` bounds the difference.
+The network computes in half precision, which nearly halves its time. The steps
+between its passes and everything else stay in full precision. The result isn't
+bit-identical to PyTorch's; `tests/model/test_mlx_vocoder.py` bounds the
+difference, and `docs/latency.md` says what it does to real speech.
 """
 
 from __future__ import annotations
 
+import logging
 import math
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -23,19 +26,25 @@ import torch
 
 from polyglot_tts.model.mlx_backbone import MlxUnavailableError, load_mlx
 
+logger = logging.getLogger(__name__)
+
 
 class MlxMelSolver:
     """`CausalConditionalCFM.solve_euler` for one loaded S3Gen."""
 
-    def __init__(self, s3gen: Any) -> None:
+    def __init__(self, s3gen: Any, *, half: bool = True) -> None:
         self.mx = load_mlx()
+        self._dtype = self.mx.float16 if half else self.mx.float32
         cfm = s3gen.flow.decoder
         net = cfm.estimator
         if net.meanflow or not net.causal or len(net.down_blocks) != 1 or net.static_chunk_size:
             raise MlxUnavailableError("this vocoder's diffusion network has another layout")
         self._cfm = cfm
         self._rate = float(cfm.inference_cfg_rate)
-        self._time = (self._linear(net.time_mlp.linear_1), self._linear(net.time_mlp.linear_2))
+        self._time = tuple(
+            (self._array(layer.weight).T, self._array(layer.bias))
+            for layer in (net.time_mlp.linear_1, net.time_mlp.linear_2)
+        )
         self._time_dim = int(net.in_channels)
         down_resnet, down_blocks, down_conv = net.down_blocks[0]
         up_resnet, up_blocks, up_conv = net.up_blocks[0]
@@ -56,15 +65,18 @@ class MlxMelSolver:
     def _array(self, tensor: torch.Tensor) -> Any:
         return self.mx.array(tensor.detach().to("cpu", torch.float32).numpy())
 
+    def _weight(self, tensor: torch.Tensor) -> Any:
+        return self._array(tensor).astype(self._dtype)
+
     def _linear(self, module: Any) -> tuple[Any, Any]:
-        bias = None if module.bias is None else self._array(module.bias)
-        return self._array(module.weight).T, bias
+        bias = None if module.bias is None else self._weight(module.bias)
+        return self._weight(module.weight).T, bias
 
     def _conv(self, module: Any) -> tuple[Any, Any]:
-        return self._array(module.weight).transpose(0, 2, 1), self._array(module.bias)
+        return self._weight(module.weight).transpose(0, 2, 1), self._weight(module.bias)
 
     def _norm(self, module: Any) -> tuple[Any, Any, float]:
-        return self._array(module.weight), self._array(module.bias), float(module.eps)
+        return self._weight(module.weight), self._weight(module.bias), float(module.eps)
 
     def _conv_norm(self, block: Any) -> tuple[Any, Any]:
         return self._conv(block.block[0]), self._norm(block.block[2])
@@ -143,6 +155,7 @@ class MlxMelSolver:
     def _network(self, x: Any, inputs: Any, time: Any) -> Any:
         """The guided velocity for `x`, `(1, frames, mels)`."""
         mx = self.mx
+        x, inputs, time = (value.astype(self._dtype) for value in (x, inputs, time))
         h = mx.concatenate([mx.concatenate([x, x], axis=0), inputs], axis=-1)
         skip = self._apply_stage(h, time, self._down)
         h = self._apply_conv(skip, self._down_conv)
@@ -150,7 +163,7 @@ class MlxMelSolver:
             h = self._apply_stage(h, time, stage)
         h = self._apply_stage(mx.concatenate([h, skip], axis=-1), time, self._up)
         h = self._apply_conv_norm(self._apply_conv(h, self._up_conv), self._final)
-        h = self._apply_conv(h, self._final_proj)
+        h = self._apply_conv(h, self._final_proj).astype(mx.float32)
         return (1.0 + self._rate) * h[:1] - self._rate * h[1:]
 
     def _time_embeddings(self, times: Any) -> Any:
@@ -175,11 +188,15 @@ class MlxMelSolver:
         meanflow: bool = False,
     ) -> torch.Tensor:
         """Upstream's Euler loop; same arguments, layout and result."""
-        if meanflow or x.size(0) != 1 or not bool(mask.all()):
-            original: torch.Tensor = type(self._cfm).solve_euler(
+
+        def upstream() -> torch.Tensor:
+            result: torch.Tensor = type(self._cfm).solve_euler(
                 self._cfm, x, t_span, mu, mask, spks, cond, meanflow
             )
-            return original
+            return result
+
+        if meanflow or x.size(0) != 1 or not bool(mask.all()):
+            return upstream()
         mx = self.mx
         frames = x.size(2)
         speaker = spks.unsqueeze(-1).expand(-1, -1, frames)
@@ -193,7 +210,12 @@ class MlxMelSolver:
         for index in range(times.shape[0] - 1):
             velocity = self._velocity(state, inputs, embeddings[index])
             state = state + (times[index + 1] - times[index]) * velocity
-        result = torch.from_numpy(np.array(state)).transpose(1, 2).contiguous()
+        mel = np.array(state)
+        if not np.isfinite(mel).all():
+            # Half precision ends at 65504.
+            logger.warning("the MLX vocoder overflowed; this part is done again in PyTorch")
+            return upstream()
+        result = torch.from_numpy(mel).transpose(1, 2).contiguous()
         return result.to(device=x.device, dtype=x.dtype)
 
     @contextmanager

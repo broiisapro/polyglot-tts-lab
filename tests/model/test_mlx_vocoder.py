@@ -27,16 +27,29 @@ def solver_inputs(
     return x, times, mu, torch.ones(1, 1, frames), spks, cond
 
 
+@pytest.mark.parametrize(("half", "tolerance"), [(False, 2e-4), (True, 5e-3)])
 @pytest.mark.parametrize("frames", [1, 2, 37, 90])
-def test_mel_matches_pytorch(frames: int) -> None:
+def test_mel_matches_pytorch(frames: int, half: bool, tolerance: float) -> None:
     flow, *_ = build_tiny_s3gen()
-    solver = MlxMelSolver(SimpleNamespace(flow=flow))
+    solver = MlxMelSolver(SimpleNamespace(flow=flow), half=half)
     inputs = solver_inputs(frames)
     with torch.inference_mode():
         expected = flow.decoder.solve_euler(*inputs)
         actual = solver.solve(*inputs)
     assert actual.shape == expected.shape and actual.dtype == expected.dtype
-    assert float((actual - expected).abs().max()) < 2e-4 * float(expected.abs().max())
+    assert float((actual - expected).abs().max()) < tolerance * float(expected.abs().max())
+
+
+def test_an_overflow_in_half_precision_is_done_again_in_pytorch() -> None:
+    flow, *_ = build_tiny_s3gen()
+    with torch.no_grad():
+        flow.decoder.estimator.final_proj.weight.mul_(1e6)
+    solver = MlxMelSolver(SimpleNamespace(flow=flow))
+    inputs = solver_inputs(12)
+    with torch.inference_mode():
+        expected = flow.decoder.solve_euler(*inputs)
+        assert expected.isfinite().all()
+        assert torch.equal(solver.solve(*inputs), expected)
 
 
 def test_padded_or_batched_input_goes_to_pytorch() -> None:
@@ -51,7 +64,7 @@ def test_padded_or_batched_input_goes_to_pytorch() -> None:
 
 def test_the_whole_flow_uses_mlx_only_while_installed(monkeypatch: pytest.MonkeyPatch) -> None:
     flow, _, _, ref = build_tiny_s3gen()
-    solver = MlxMelSolver(SimpleNamespace(flow=flow))
+    solver = MlxMelSolver(SimpleNamespace(flow=flow), half=False)
     calls: list[int] = []
     original = solver.solve
 

@@ -20,10 +20,9 @@ from pathlib import Path
 import httpx
 import numpy as np
 import websockets
-from pydantic import ValidationError
 
 from polyglot_tts.model.repetition import normalize_repetition_stop
-from polyglot_tts.reading import describe, read_json_lines
+from polyglot_tts.reading import read_json, read_json_lines
 from polyglot_tts.schemas import BenchLevel, BenchReport, Percentiles
 from polyglot_tts.serve import client, sysinfo
 from polyglot_tts.serve.client import SynthSystem
@@ -391,10 +390,7 @@ async def run_bench(
 
 def load_report(path: str | Path) -> BenchReport:
     """Load a bench report JSON, for example a ``--compare`` baseline."""
-    try:
-        return BenchReport.model_validate_json(Path(path).read_bytes())
-    except ValidationError as error:
-        raise ValueError(f"{path}: {describe(error)}") from error
+    return read_json(path, BenchReport)
 
 
 def _ratio(current: float, baseline: float) -> float:

@@ -91,8 +91,14 @@ sound went from 1.60 to 1.29 s (load average 11 to 19).
 
 For the same tokens and noise, the sound differs from 32 bits by 22 to 33 dB below
 the speech in ten clips, or 0.06 to 0.13 dB in a log-mel spectrum. Another seed
-changes that spectrum by 3.3 dB. Nobody has compared the two by ear yet. If a value
-overflows 16 bits, that part is done again in PyTorch.
+changes that spectrum by 3.3 dB. If a value overflows 16 bits, that part is done
+again in PyTorch.
+
+A speech recogniser hears the same words. 20 fine-tuned clips each in Ukrainian and
+Tamil were made twice from the same tokens and noise. All 20 Ukrainian transcripts
+are identical (character error rate 10.82%). So are 18 of the 20 Tamil ones; the
+other two are slightly worse in 16 bits, which moves the rate from 14.59 to 14.74%.
+That rules out a clear loss, not a small one. Nobody has compared the two by ear yet.
 
 ### What is left
 

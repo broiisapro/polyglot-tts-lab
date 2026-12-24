@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 import uuid
+import weakref
 from collections.abc import AsyncIterator, Callable
 from contextlib import AsyncExitStack, asynccontextmanager, suppress
+from dataclasses import dataclass, replace
 from typing import Any, Literal, cast
 
 from livekit.agents import (
@@ -38,6 +40,43 @@ MAX_TEXT_CHARS = 400
 STREAM_PATH = "/v1/stream"
 
 NON_RETRYABLE_CODES = frozenset({"unknown_voice", "unsupported_language", "text_too_long"})
+
+# 10 ms, for a reply with nothing to say: the framework treats a reply that
+# produced no audio at all as a failure.
+_SILENCE = bytes(SAMPLE_RATE // 100 * 2 * NUM_CHANNELS)
+
+
+@dataclass(frozen=True)
+class _Options:
+    """How to speak. Each stream keeps the options it was created with."""
+
+    language: str
+    voice_id: str
+    system: Literal["base", "ft"]
+    seed: int
+
+    def __post_init__(self) -> None:
+        if self.system not in ("base", "ft"):
+            raise ValueError(f"system must be 'base' or 'ft', got {self.system!r}")
+        if isinstance(self.seed, bool) or not isinstance(self.seed, int):
+            raise ValueError(f"seed must be an integer, got {self.seed!r}")
+        if not isinstance(self.voice_id, str) or not self.voice_id.strip():
+            raise ValueError("voice_id must be a non-empty string")
+        if not isinstance(self.language, str) or not self.language.strip():
+            raise ValueError("language must be a non-empty string")
+
+
+class _CutBeforeAudio(APIConnectionError):
+    """The connection went away before any audio for the request arrived."""
+
+
+def _has_words(text: str) -> bool:
+    """Whether there is a letter or digit to speak; the server refuses text without."""
+    return any(char.isalnum() for char in text)
+
+
+def _speakable_pieces(text: str) -> list[str]:
+    return [piece for piece in split_text(text) if _has_words(piece)]
 
 
 def _websocket_url(url: str) -> str:
@@ -139,7 +178,10 @@ class TTS(tts.TTS):
     reply is still being generated. Input longer than the server's
     400-character limit is split into sequential requests. Cancellation
     (closing the chunked or synthesize stream) cancels the active server
-    request and closes its connection.
+    request and closes its connection, and ``aclose()`` on the plugin
+    closes every stream still open. A connection that goes away between two
+    sentences of a reply is reopened. Text with no letter or digit, such as an
+    emoji on its own, is not sent.
 
     The server uses preset voices only, has no audio input, and returns no word
     timestamps (``capabilities.aligned_transcript`` is ``False``).
@@ -192,19 +234,14 @@ class TTS(tts.TTS):
             sample_rate=SAMPLE_RATE,
             num_channels=NUM_CHANNELS,
         )
-        if system not in ("base", "ft"):
-            raise ValueError(f"system must be 'base' or 'ft', got {system!r}")
-        if isinstance(seed, bool) or not isinstance(seed, int):
-            raise ValueError(f"seed must be an integer, got {seed!r}")
-        if not isinstance(voice_id, str) or not voice_id.strip():
-            raise ValueError("voice_id must be a non-empty string")
-        if not isinstance(language, str) or not language.strip():
-            raise ValueError("language must be a non-empty string")
         self._ws_url = _websocket_url(url)
-        self._language = _server_language(language)
-        self._voice_id = voice_id.strip()
-        self._system = system
-        self._seed = seed
+        options = _Options(language=language, voice_id=voice_id, system=system, seed=seed)
+        self._options = replace(
+            options,
+            language=_server_language(language),
+            voice_id=voice_id.strip(),
+        )
+        self._streams: weakref.WeakSet[tts.ChunkedStream | tts.SynthesizeStream] = weakref.WeakSet()
         self._sentence_tokenizer = tokenize.blingfire.SentenceTokenizer(retain_format=True)
 
     @property
@@ -217,16 +254,56 @@ class TTS(tts.TTS):
         """Provider name reported in metrics and traces."""
         return DEFAULT_PROVIDER
 
-    def _payload(self, request_id: str, text: str) -> dict[str, object]:
+    def update_options(
+        self,
+        *,
+        language: str | None = None,
+        voice_id: str | None = None,
+        system: Literal["base", "ft"] | None = None,
+        seed: int | None = None,
+    ) -> None:
+        """Change how the following streams speak, within one session.
+
+        A stream that already exists keeps the options it was created with, so
+        a reply never changes language halfway.
+
+        Args:
+            language: Target language code or regional tag.
+            voice_id: Preset voice id served by the server.
+            system: ``"ft"`` or ``"base"``.
+            seed: Sampling seed forwarded to the server.
+
+        Raises:
+            ValueError: If a value is not allowed; nothing is changed then.
+        """
+        current = self._options
+        options = _Options(
+            language=current.language if language is None else language,
+            voice_id=current.voice_id if voice_id is None else voice_id,
+            system=current.system if system is None else system,
+            seed=current.seed if seed is None else seed,
+        )
+        self._options = replace(
+            options,
+            language=_server_language(options.language),
+            voice_id=options.voice_id.strip(),
+        )
+
+    async def aclose(self) -> None:
+        """Close every stream that is still open, and with it its connection."""
+        for stream in list(self._streams):
+            await stream.aclose()
+
+    def _payload(self, request_id: str, text: str, options: _Options) -> dict[str, object]:
         """Build the ``synthesize`` message for the current settings."""
         return {
             "type": "synthesize",
             "request_id": request_id,
             "text": text,
-            "language": self._language,
-            "voice_id": self._voice_id,
-            "system": self._system,
-            "seed": self._seed,
+            "language": options.language,
+            "voice_id": options.voice_id,
+            "system": options.system,
+            "seed": options.seed,
         }
 
     @asynccontextmanager
@@ -254,21 +331,21 @@ class TTS(tts.TTS):
         websocket: ClientConnection,
         text: str,
         *,
+        options: _Options,
         conn_options: APIConnectOptions,
         on_audio: Callable[[bytes], None],
     ) -> None:
         """Send one request on an open connection and feed audio to ``on_audio``."""
         request_id = uuid.uuid4().hex
-        request_payload = self._payload(request_id, text)
+        request_payload = self._payload(request_id, text, options)
         active = False
+        heard = False
         try:
             try:
                 await websocket.send(json.dumps(request_payload))
                 active = True
             except Exception as exc:
-                raise APIConnectionError(
-                    f"failed to send request to {self._ws_url}: {exc}"
-                ) from exc
+                raise _CutBeforeAudio(f"failed to send request to {self._ws_url}: {exc}") from exc
 
             while True:
                 try:
@@ -276,12 +353,14 @@ class TTS(tts.TTS):
                 except TimeoutError as exc:
                     raise APITimeoutError("timed out waiting for the Polyglot TTS server") from exc
                 except ConnectionClosed as exc:
-                    raise APIConnectionError(f"Polyglot TTS connection closed: {exc}") from exc
+                    error = APIConnectionError if heard else _CutBeforeAudio
+                    raise error(f"Polyglot TTS connection closed: {exc}") from exc
                 except Exception as exc:
                     raise APIConnectionError(f"Polyglot TTS receive error: {exc}") from exc
 
                 if isinstance(raw, bytes):
                     if raw:
+                        heard = True
                         on_audio(raw)
                     continue
 
@@ -329,19 +408,6 @@ class TTS(tts.TTS):
                         timeout=0.5,
                     )
 
-    async def _stream_text(
-        self,
-        text: str,
-        *,
-        conn_options: APIConnectOptions,
-        on_audio: Callable[[bytes], None],
-    ) -> None:
-        """Send one request on its own connection and feed chunks to ``on_audio``."""
-        async with self._open_websocket(conn_options) as websocket:
-            await self._request_on_websocket(
-                websocket, text, conn_options=conn_options, on_audio=on_audio
-            )
-
     def synthesize(
         self,
         text: str,
@@ -357,7 +423,9 @@ class TTS(tts.TTS):
         Returns:
             A :class:`~livekit.agents.tts.ChunkedStream` yielding frames.
         """
-        return _PolyglotChunkedStream(tts=self, input_text=text, conn_options=conn_options)
+        chunked = _PolyglotChunkedStream(tts=self, input_text=text, conn_options=conn_options)
+        self._streams.add(chunked)
+        return chunked
 
     def stream(
         self,
@@ -375,11 +443,17 @@ class TTS(tts.TTS):
         Returns:
             A :class:`~livekit.agents.tts.SynthesizeStream` yielding frames.
         """
-        return _PolyglotSynthesizeStream(tts=self, conn_options=conn_options)
+        stream = _PolyglotSynthesizeStream(tts=self, conn_options=conn_options)
+        self._streams.add(stream)
+        return stream
 
 
 class _PolyglotChunkedStream(tts.ChunkedStream):
     """Non-streamed synthesis: one or more sequential requests on one connection."""
+
+    def __init__(self, *, tts: TTS, input_text: str, conn_options: APIConnectOptions) -> None:
+        self._options = tts._options
+        super().__init__(tts=tts, input_text=input_text, conn_options=conn_options)
 
     async def _run(self, output_emitter: tts.AudioEmitter) -> None:
         polyglot = cast(TTS, self._tts)
@@ -390,14 +464,17 @@ class _PolyglotChunkedStream(tts.ChunkedStream):
             mime_type="audio/pcm",
             stream=False,
         )
-        pieces = split_text(self._input_text)
+        pieces = _speakable_pieces(self._input_text)
         if not pieces:
+            if self._input_text.strip():
+                output_emitter.push(_SILENCE)
             return
         async with polyglot._open_websocket(self._conn_options) as websocket:
             for piece in pieces:
                 await polyglot._request_on_websocket(
                     websocket,
                     piece,
+                    options=self._options,
                     conn_options=self._conn_options,
                     on_audio=output_emitter.push,
                 )
@@ -405,6 +482,10 @@ class _PolyglotChunkedStream(tts.ChunkedStream):
 
 class _PolyglotSynthesizeStream(tts.SynthesizeStream):
     """Streaming synthesis: sentence segmentation with in-order streaming."""
+
+    def __init__(self, *, tts: TTS, conn_options: APIConnectOptions) -> None:
+        self._options = tts._options
+        super().__init__(tts=tts, conn_options=conn_options)
 
     async def _pump_input(self, sent_stream: tokenize.SentenceStream) -> None:
         """Forward input tokens into the sentence stream until the channel closes."""
@@ -437,24 +518,40 @@ class _PolyglotSynthesizeStream(tts.SynthesizeStream):
             async with AsyncExitStack() as stack:
                 websocket: ClientConnection | None = None
                 started = False
+                said_nothing = False
                 async for token_data in sent_stream:
-                    pieces = split_text(token_data.token)
+                    pieces = _speakable_pieces(token_data.token)
                     if not pieces:
+                        said_nothing = said_nothing or bool(token_data.token.strip())
                         continue
                     if not started:
                         self._mark_started()
-                        started = True
-                    if websocket is None:
-                        websocket = await stack.enter_async_context(
-                            polyglot._open_websocket(self._conn_options)
-                        )
                     for piece in pieces:
-                        await polyglot._request_on_websocket(
-                            websocket,
-                            piece,
-                            conn_options=self._conn_options,
-                            on_audio=output_emitter.push,
-                        )
+                        # A connection kept from the sentence before may have
+                        # gone since, while the reply was still being written.
+                        kept = websocket is not None
+                        while True:
+                            if websocket is None:
+                                websocket = await stack.enter_async_context(
+                                    polyglot._open_websocket(self._conn_options)
+                                )
+                            try:
+                                await polyglot._request_on_websocket(
+                                    websocket,
+                                    piece,
+                                    options=self._options,
+                                    conn_options=self._conn_options,
+                                    on_audio=output_emitter.push,
+                                )
+                                break
+                            except _CutBeforeAudio:
+                                if not kept:
+                                    raise
+                                kept = False
+                                websocket = None
+                    started = True
+                if said_nothing and not started:
+                    output_emitter.push(_SILENCE)
         finally:
             if not pump_task.done():
                 pump_task.cancel()

@@ -58,6 +58,10 @@ class MlxMelSolver:
         self._up_conv = self._conv(up_conv)
         self._final = self._conv_norm(net.final_block)
         self._final_proj = self._conv(net.final_proj)
+        # MLX computes lazily, and only on the thread that asked. The server loads
+        # the model on one thread and speaks on another, so nothing may be left open.
+        self.mx.eval(self._time, self._down, self._down_conv, self._mid)
+        self.mx.eval(self._up, self._up_conv, self._final, self._final_proj)
         self._velocity = self.mx.compile(self._network)
 
     # --- weights, laid out for `x @ w` and channels-last convolutions ---

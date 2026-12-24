@@ -517,9 +517,7 @@ def test_the_box_follows_the_language_and_keeps_typed_text() -> None:
 def test_changing_the_language_updates_the_box() -> None:
     demo, _ = make_demo()
     language, textbox = language_and_textbox(demo)
-    handlers = [
-        fn for fn in demo.fns.values() if textbox in fn.outputs and language in fn.inputs
-    ]
+    handlers = [fn for fn in demo.fns.values() if textbox in fn.outputs and language in fn.inputs]
     assert len(handlers) == 1
     update = handlers[0].fn("ur", space.EXAMPLES["pa"])
     assert update["value"] == space.EXAMPLES["ur"]

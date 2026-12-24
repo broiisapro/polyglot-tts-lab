@@ -95,6 +95,12 @@ Every clip starts from seed 1337. Two properties of the libraries needed work:
   needed a retry, so a run that carries on after an interruption gives the same
   transcripts as one that wasn't interrupted.
 
+Each row also has the `seed` and `text_sha256` of the request that made the
+clip, so the results show that base and fine-tuned got the same seed and text.
+They are noted in `requests.jsonl` beside the clips when a clip is made, not
+worked out afterwards. They are null for recordings, for clips from before this
+was noted and in older result files.
+
 ## Code-switching evaluation (FR-2.4)
 
 ### Set format

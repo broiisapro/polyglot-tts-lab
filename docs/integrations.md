@@ -1,7 +1,7 @@
 # Integrations: research and interface notes
 
-This document records the interface research behind FR-2.1 (Pipecat) and FR-2.2
-(LiveKit Agents), the parts of the `/v1/stream` protocol each integration relies
+This document records the interface research behind the Pipecat and LiveKit
+Agents integrations, the parts of the `/v1/stream` protocol each integration relies
 on, and the pieces the protocol does not provide. It is the reference for
 `integrations/pipecat/`, `integrations/livekit/`, and the shared conformance
 suite in `integrations/conformance/`.
@@ -85,7 +85,7 @@ Server to client:
 - **Watermark.** Every real-engine output is watermarked before it reaches the
   server; `end.watermarked` reports it. Clients do not watermark again.
 
-## Pipecat (FR-2.1)
+## Pipecat
 
 ### Packaging and community requirements
 
@@ -106,7 +106,7 @@ licence text.
 ### Base classes
 
 `pipecat.services.tts_service.WebsocketTTSService(TTSService, WebsocketService)`
-is the base named by FR-2.1. It combines:
+is the base the service builds on. It combines:
 
 - `TTSService` (`pipecat/services/tts_service.py`): text aggregation, audio
   contexts, frame emission, metrics, settings (`TTSSettings`), lifecycle.
@@ -248,7 +248,7 @@ Errors found on the receive loop are reported upstream with
 the affected context with `TTSStoppedFrame` so the pipeline does not stall
 waiting for audio.
 
-## LiveKit Agents (FR-2.2)
+## LiveKit Agents
 
 ### Packaging
 
@@ -374,18 +374,17 @@ output path; the plugin does not resample.
 |---|---|---|---|
 | Sample-rate negotiation | No request field; `start` announces `sample_rate: 24000` | Pipecat's `TTSService` resamples each `TTSAudioRawFrame` from the announced rate to the pipeline rate; LiveKit declares 24 kHz and lets the agent audio path resample | None |
 | PCM16 vs float32 | Fixed `pcm_s16le`, mono, announced in `start` | Both frameworks consume 16-bit signed LE PCM directly; no conversion in the plugin | None |
-| Alignment / word timestamps | None; no timestamps in `end` or separate events | Pipecat works without word timestamps (no `add_word_timestamps`); LiveKit advertises `aligned_transcript=False`. Interruption is handled by cancel plus dropping in-flight audio | None for FR-2.1/FR-2.2; a future alignment message would require an alignment source in the model layer |
+| Alignment / word timestamps | None; no timestamps in `end` or separate events | Pipecat works without word timestamps (no `add_word_timestamps`); LiveKit advertises `aligned_transcript=False`. Interruption is handled by cancel plus dropping in-flight audio | None for either integration; a future alignment message would require an alignment source in the model layer |
 | Concurrent requests | One active request per connection; `busy` otherwise, and `busy` when the server queue is full | Serialize requests per connection or use one connection per active context/request; treat `busy` as transient | None |
 | Cancellation acknowledgement | Server sends `error` code `cancelled` and keeps the connection open | Treated as expected completion of a cancel; late chunks for the cancelled id are dropped | None |
 | Errors before `start` | Validation and admission errors arrive before any `start` frame | Clients accept `error` as a complete response to `synthesize` | None |
 | Text length | 400-character maximum, `text_too_long` | Both integrations split longer input into sequential requests before sending (LiveKit chunked/stream, Pipecat `run_tts`); a returned `text_too_long` maps to a non-retryable framework error | None |
 
-No server-side protocol change is required for FR-2.1, FR-2.2 or the shared
-conformance suite, so no request was filed for the serving workstream. If a
-future change adds alignment timestamps or a sample-rate field, it should be
-added as new optional fields/messages so existing clients keep working.
+No server-side protocol change is required for either integration or the shared
+conformance suite. If a future change adds alignment timestamps or a
+sample-rate field, it should be added as new optional fields/messages so existing clients keep working.
 
-## Shared conformance suite plan (integrations/conformance)
+## Shared conformance suite (integrations/conformance)
 
 A small pytest suite, imported and run by both plugin test commands against a
 fake-engine server on an ephemeral port, pins the contract above:

@@ -39,20 +39,23 @@ from polyglot_tts.serve.protocol import (
     MAX_LANGUAGE_CHARS,
     MAX_REQUEST_BYTES,
     MAX_REQUEST_ID_CHARS,
-    MAX_TEXT_CHARS,
     MAX_VOICE_ID_CHARS,
     MAX_WS_MESSAGE_BYTES,
     VOICE_ID_PATTERN,
+    CfgWeight,
     EndMessage,
     ErrorCode,
     ErrorMessage,
+    Seed,
+    SpokenText,
     StartMessage,
     SynthesizeMessage,
+    Temperature,
     dump_server_message,
     parse_client_message,
 )
 from polyglot_tts.serve.streaming import float32_to_pcm16le
-from polyglot_tts.types import SynthRequest
+from polyglot_tts.types import SynthRequest, SynthResult
 
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 # Starlette's TrustedHostMiddleware splits the Host header on the first colon,
@@ -71,6 +74,7 @@ def _origin_is_local(origin: str | None) -> bool:
 
 
 DEFAULT_WS_IDLE_TIMEOUT_S = 60.0
+CLIENT_CLOSED_REQUEST = 499
 MAX_ERROR_FIELD_CHARS = 64
 MAX_ERROR_MESSAGE_CHARS = 200
 MAX_ERROR_TOTAL_CHARS = 240
@@ -81,15 +85,15 @@ class SynthBody(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    text: str = Field(min_length=1, max_length=MAX_TEXT_CHARS)
+    text: SpokenText
     language: str = Field(max_length=MAX_LANGUAGE_CHARS)
     voice_id: str = Field(
         default="default", max_length=MAX_VOICE_ID_CHARS, pattern=VOICE_ID_PATTERN
     )
     system: Literal["base", "ft"] = "ft"
-    seed: int = 1337
-    temperature: float = 0.8
-    cfg_weight: float = 0.5
+    seed: Seed = 1337
+    temperature: Temperature = 0.8
+    cfg_weight: CfgWeight = 0.5
 
 
 class BodySizeLimitMiddleware:
@@ -235,7 +239,10 @@ def _validation_error_message(exc: ValidationError | RequestValidationError) -> 
 
 def _request_id(message: dict[str, Any]) -> str:
     value = message.get("request_id")
-    return value[:MAX_REQUEST_ID_CHARS] if isinstance(value, str) else ""
+    if not isinstance(value, str):
+        return ""
+    # Half a surrogate pair can't be sent back; "?" stands in for it.
+    return value[:MAX_REQUEST_ID_CHARS].encode("utf-8", "replace").decode("utf-8")
 
 
 def _wav_bytes(pcm16le: bytes, sample_rate: int) -> bytes:
@@ -284,13 +291,15 @@ async def _read_messages(websocket: WebSocket, inbox: asyncio.Queue[dict[str, An
                 break
             text = message.get("text")
             if text is None:
+                await inbox.put({"type": "_invalid_json"})
                 continue
             if len(text) > MAX_WS_MESSAGE_BYTES or len(text.encode("utf-8")) > MAX_WS_MESSAGE_BYTES:
                 await inbox.put({"type": "_too_large"})
                 continue
             try:
                 payload = json.loads(text)
-            except json.JSONDecodeError:
+            except (ValueError, RecursionError):
+                # Also numbers with thousands of digits and very deep nesting.
                 payload = None
             if isinstance(payload, dict):
                 await inbox.put(payload)
@@ -440,6 +449,32 @@ async def _serve_request(
     return True
 
 
+async def _synthesize_while_connected(
+    engine: Engine, request: SynthRequest, http_request: Request
+) -> SynthResult | None:
+    """Synthesise offline, or return None as soon as the client has left.
+
+    A request still in the queue is then dropped. One that is already being
+    spoken runs to its end, because offline synthesis can't be interrupted.
+    """
+
+    async def client_left() -> None:
+        while (await http_request.receive())["type"] != "http.disconnect":
+            pass
+
+    job = engine.submit_offline(request)
+    result = asyncio.ensure_future(job.result())
+    left = asyncio.ensure_future(client_left())
+    try:
+        await asyncio.wait({result, left}, return_when=asyncio.FIRST_COMPLETED)
+        return result.result() if result.done() else None
+    finally:
+        job.cancel()
+        for task in (result, left):
+            task.cancel()
+        await asyncio.gather(result, left, return_exceptions=True)
+
+
 def create_app(
     engine: Engine,
     *,
@@ -522,7 +557,7 @@ def create_app(
         return {"languages": engine.languages()}
 
     @app.post("/v1/tts")
-    async def tts(body: SynthBody) -> Response:
+    async def tts(body: SynthBody, http_request: Request) -> Response:
         request = SynthRequest(
             text=body.text,
             language=body.language,
@@ -533,7 +568,9 @@ def create_app(
             cfg_weight=body.cfg_weight,
         )
         try:
-            result = await engine.synthesize(request)
+            result = await _synthesize_while_connected(engine, request, http_request)
+            if result is None:
+                return Response(status_code=CLIENT_CLOSED_REQUEST)
             pcm = float32_to_pcm16le(result.audio.samples)
             return Response(
                 content=_wav_bytes(pcm, result.audio.sample_rate), media_type="audio/wav"

@@ -1,4 +1,4 @@
-"""Optional Phase 2 and 3 sections of the static site."""
+"""Optional sections of the static site."""
 
 from __future__ import annotations
 

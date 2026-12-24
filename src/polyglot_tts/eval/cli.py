@@ -156,9 +156,9 @@ def build_adapter_info(
     """Adapter metadata for the summary; fake runs are clearly synthetic.
 
     A real-engine run that scores only `gt` and `base` does not need the adapter
-    on disk (a base-only seam run happens before the integration epic produces
-    adapters); it records the planned path with `sha256="n/a"`. A run that scores
-    `ft` requires `meta.json` and fails loudly without it.
+    on disk (base can be scored before any adapter is trained); it records the
+    planned path with `sha256="n/a"`. A run that scores `ft` requires
+    `meta.json` and fails loudly without it.
     """
     train_source = TRAIN_SOURCE_NAMES.get(language.train_source, language.train_source)
     path = adapter_path if adapter_path is not None else adapters_dir / language.code

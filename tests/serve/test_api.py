@@ -17,6 +17,7 @@ from websockets.asyncio.client import ClientConnection
 
 from polyglot_tts.config import LANGUAGES
 from polyglot_tts.fakes import FakeSynthesizer
+from polyglot_tts.serve.batch_fake import BatchingFakeSynthesizer
 from polyglot_tts.serve.streaming import float32_to_pcm16le
 from polyglot_tts.types import FloatArray, SynthRequest
 from tests.serve.conftest import LiveServer
@@ -55,6 +56,18 @@ def test_healthz_reports_the_selected_vocoder_and_batching(
     payload = httpx.get(f"{server.http_url}/healthz").json()
     assert payload["vocoder"] == "coreml"
     assert payload["batching"] == 4
+
+
+def test_healthz_reports_what_runs_the_speech_model(
+    server_factory: Callable[..., LiveServer],
+) -> None:
+    synth = BatchingFakeSynthesizer()
+    synth.decoder = "mlx"  # type: ignore[attr-defined]
+    alone = server_factory(synthesizer=synth)
+    assert httpx.get(f"{alone.http_url}/healthz").json()["decoder"] == "mlx"
+    # Batches don't use MLX, so the server must not say they do.
+    batched = server_factory(synthesizer=synth, batching=4)
+    assert httpx.get(f"{batched.http_url}/healthz").json()["decoder"] == "torch"
 
 
 def test_voice_and_language_endpoints(live_server: LiveServer) -> None:

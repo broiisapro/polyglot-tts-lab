@@ -317,6 +317,13 @@ class Engine:
         return cast(int | str, getattr(self._synth, "repetition_stop", 2))
 
     @property
+    def decoder(self) -> str:
+        """What runs the speech transformer; batches always use PyTorch."""
+        if self._batching > 1 and self._start_batch is not None:
+            return "torch"
+        return str(getattr(self._synth, "decoder", "torch"))
+
+    @property
     def queue_depth(self) -> int:
         """Maximum number of queued (not running) requests."""
         return self._queue_depth

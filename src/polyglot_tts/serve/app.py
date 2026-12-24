@@ -506,6 +506,7 @@ def create_app(
             "languages": engine.languages(),
             "voices": engine.voices(),
             "engine": engine_name,
+            "decoder": engine.decoder,
             "vocoder": vocoder,
             "batching": batching,
             "repetition_stop": engine.repetition_stop,

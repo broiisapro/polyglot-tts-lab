@@ -40,8 +40,9 @@ def stub_chatterbox_eval(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, obje
         model_config_path: Path,
         adapter: str | None = None,
         repetition_stop: int | str | None = None,
+        spell_out_numbers: bool | None = None,
     ) -> object:
-        del repetition_stop
+        del repetition_stop, spell_out_numbers
         calls.append(
             {
                 "engine": engine,

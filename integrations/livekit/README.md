@@ -79,6 +79,10 @@ async with service.stream(conn_options=APIConnectOptions()) as stream:
 | `system` | `ft` | `ft` for the fine-tuned adapters, `base` for the base model |
 | `seed` | `1337` | Sampling seed |
 
+`tts.update_options(language=..., voice_id=..., system=..., seed=...)` changes
+these within a session, for the streams created afterwards. A reply already
+being spoken does not change halfway.
+
 Properties: `sample_rate == 24000`, `num_channels == 1`,
 `capabilities.streaming is True`, `capabilities.aligned_transcript is False`,
 `model == "polyglot-tts-lab"`, `provider == "polyglot"`.
@@ -95,6 +99,12 @@ has finished, and a `streaming=True` service bypasses LiveKit's sentence
 `StreamAdapter`. The emitted audio stays a single stream segment with
 `is_final=True` on the last frame.
 
+If the connection has gone by the next sentence of a reply (the server
+restarted, or closed it as idle), the plugin opens another and sends that
+sentence. Audio already played is never requested again. Text with no letter or
+digit, such as an emoji on its own, is not sent; a reply made only of such text
+plays 10 ms of silence.
+
 ### Audio format
 
 The server streams 24 kHz mono signed 16-bit little-endian PCM. The plugin
@@ -110,7 +120,8 @@ word timestamps or aligned transcripts.
 Closing a `ChunkedStream` or `SynthesizeStream` cancels its task. The plugin
 sends `{"type": "cancel", "request_id": ...}` for the active request when one
 is in flight, closes its WebSocket, and treats the server's `cancelled`
-acknowledgement as a clean stop rather than an error.
+acknowledgement as a clean stop rather than an error. `await tts.aclose()`
+closes every stream that is still open.
 
 ### Errors
 

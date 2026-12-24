@@ -44,8 +44,9 @@ def test_retrained_default_adapter_resynthesises_ft_audio(
         model_config_path: Path,
         adapter: str | None = None,
         repetition_stop: int | str | None = None,
+        spell_out_numbers: bool | None = None,
     ) -> object:
-        del engine, model_config_path, adapter, repetition_stop
+        del engine, model_config_path, adapter, repetition_stop, spell_out_numbers
         synth = FakeSynthesizer(record=True)
         synths.append(synth)
         return lambda: synth

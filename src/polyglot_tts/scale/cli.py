@@ -199,10 +199,14 @@ def study_plan_command(
     if study not in studies_mod.STUDIES:
         typer.echo(f"error: unknown study {study!r}", err=True)
         raise typer.Exit(code=USAGE_EXIT)
+    chosen = [lang.strip() for lang in languages.split(",") if lang.strip()]
+    if not chosen:
+        typer.echo("error: --languages must list at least one language", err=True)
+        raise typer.Exit(code=USAGE_EXIT)
     try:
         plan = studies_mod.plan_study(
             study,
-            [lang.strip() for lang in languages.split(",") if lang.strip()],
+            chosen,
             repetition_stop,
             main_adapters=main_adapters,
             units_per_hour=units_per_hour,

@@ -12,8 +12,9 @@ import json
 import os
 from collections.abc import Iterable, Mapping
 from pathlib import Path
+from typing import Any
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
 from polyglot_tts.audio import save_wav
 from polyglot_tts.schemas import ManifestRow
@@ -25,24 +26,50 @@ DEFAULT_CV_SPEAKER_SALT = "polyglot-tts-lab/cv/v1"
 FLEURS_SPEAKER_SALT = "polyglot-tts-lab/fleurs/v1"
 
 
+class AnyObject(BaseModel):
+    """A JSON object with any fields; they are in `fields`."""
+
+    model_config = ConfigDict(extra="allow")
+
+    @property
+    def fields(self) -> dict[str, Any]:
+        return self.model_extra or {}
+
+
+def first_problem(error: ValidationError) -> str:
+    """The first thing that is wrong, in one line."""
+    first = error.errors(include_url=False)[0]
+    field = ".".join(str(part) for part in first["loc"])
+    return f"{field}: {first['msg']}" if field else first["msg"]
+
+
+def _read_text(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as error:
+        raise ValueError(f"{path} is not a UTF-8 text file") from error
+
+
+def read_json[Document: BaseModel](path: str | Path, document_type: type[Document]) -> Document:
+    """One JSON file; when it is broken, the message names it."""
+    path = Path(path)
+    try:
+        return document_type.model_validate_json(_read_text(path))
+    except ValidationError as error:
+        raise ValueError(f"{path}: {first_problem(error)}") from error
+
+
 def read_jsonl[Row: BaseModel](path: str | Path, row_type: type[Row]) -> list[Row]:
     """The rows of a JSONL file; a broken one is named with its file and line."""
     path = Path(path)
-    try:
-        lines = path.read_text(encoding="utf-8").split("\n")
-    except UnicodeDecodeError as error:
-        raise ValueError(f"{path} is not a UTF-8 text file") from error
     rows: list[Row] = []
-    for number, line in enumerate(lines, start=1):
+    for number, line in enumerate(_read_text(path).split("\n"), start=1):
         if not line.strip():
             continue
         try:
             rows.append(row_type.model_validate_json(line))
         except ValidationError as error:
-            first = error.errors(include_url=False)[0]
-            field = ".".join(str(part) for part in first["loc"])
-            reason = f"{field}: {first['msg']}" if field else first["msg"]
-            raise ValueError(f"{path}, line {number}: {reason}") from error
+            raise ValueError(f"{path}, line {number}: {first_problem(error)}") from error
     return rows
 
 

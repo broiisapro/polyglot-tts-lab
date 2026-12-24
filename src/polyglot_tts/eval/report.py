@@ -8,12 +8,14 @@ in at least 6 languages and a mean relative CER change of at least -30 %.
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
+
 from polyglot_tts.config import LANGUAGES, EvalConfig, load_eval_config
+from polyglot_tts.data.manifest import AnyObject, first_problem, read_json, read_jsonl
 from polyglot_tts.eval.codeswitch import CodeSwitchResult
 from polyglot_tts.eval.comparable import differences, recogniser
 from polyglot_tts.eval.dialogue import DialogueResult
@@ -96,7 +98,7 @@ def load_summaries(results_dir: Path) -> dict[str, EvalSummary]:
     summaries: dict[str, EvalSummary] = {}
     files = sorted(directory.glob("*.json")) if directory.is_dir() else []
     for path in files:
-        summary = EvalSummary.model_validate_json(path.read_text(encoding="utf-8"))
+        summary = read_json(path, EvalSummary)
         if path.stem != summary.lang:
             raise ValueError(f"{path.name} declares language {summary.lang!r}")
         summaries[summary.lang] = summary
@@ -117,9 +119,12 @@ def load_bench_reports(results_dir: Path) -> list[tuple[BenchReport, dict[str, o
     reports: list[tuple[BenchReport, dict[str, object]]] = []
     files = sorted(directory.glob("*.json")) if directory.is_dir() else []
     for path in files:
-        raw: dict[str, object] = json.loads(path.read_text(encoding="utf-8"))
+        raw: dict[str, object] = read_json(path, AnyObject).fields
         known = {key: value for key, value in raw.items() if key in BenchReport.model_fields}
-        reports.append((BenchReport.model_validate(known), raw))
+        try:
+            reports.append((BenchReport.model_validate(known), raw))
+        except ValidationError as error:
+            raise ValueError(f"{path}: {first_problem(error)}") from error
     return reports
 
 
@@ -129,7 +134,7 @@ def load_codeswitch_results(results_dir: Path) -> dict[str, CodeSwitchResult]:
     results: dict[str, CodeSwitchResult] = {}
     files = sorted(directory.glob("*.json")) if directory.is_dir() else []
     for path in files:
-        result = CodeSwitchResult.model_validate_json(path.read_text(encoding="utf-8"))
+        result = read_json(path, CodeSwitchResult)
         if path.stem != result.lang:
             raise ValueError(f"{path.name} declares language {result.lang!r}")
         results[result.lang] = result
@@ -142,7 +147,7 @@ def load_study_summaries(results_dir: Path, folder: str) -> dict[str, EvalSummar
     summaries: dict[str, EvalSummary] = {}
     files = sorted(directory.glob("*.json")) if directory.is_dir() else []
     for path in files:
-        summary = EvalSummary.model_validate_json(path.read_text(encoding="utf-8"))
+        summary = read_json(path, EvalSummary)
         if path.stem != summary.lang:
             raise ValueError(f"{path.name} declares language {summary.lang!r}")
         summaries[summary.lang] = summary
@@ -154,7 +159,7 @@ def load_watermark_result(results_dir: Path) -> WatermarkResult | None:
     path = Path(results_dir) / "watermark.json"
     if not path.is_file():
         return None
-    return WatermarkResult.model_validate_json(path.read_text(encoding="utf-8"))
+    return read_json(path, WatermarkResult)
 
 
 def _watermark_table(result: WatermarkResult) -> list[str]:
@@ -200,7 +205,7 @@ def load_dialogue_result(results_dir: Path) -> DialogueResult | None:
     path = Path(results_dir) / "dialogue.json"
     if not path.is_file():
         return None
-    return DialogueResult.model_validate_json(path.read_text(encoding="utf-8"))
+    return read_json(path, DialogueResult)
 
 
 def _dialogue_table(result: DialogueResult) -> list[str]:
@@ -223,7 +228,7 @@ def load_mos_results(results_dir: Path) -> dict[str, MosResult]:
     results: dict[str, MosResult] = {}
     files = sorted(directory.glob("*.json")) if directory.is_dir() else []
     for path in files:
-        result = MosResult.model_validate_json(path.read_text(encoding="utf-8"))
+        result = read_json(path, MosResult)
         results[result.lang] = result
     return results
 
@@ -973,10 +978,8 @@ def _short_output_section(results_dir: Path, summaries: dict[str, EvalSummary]) 
         if not path.is_file():
             continue
         counts = {"gt": 0, "base": 0, "ft": 0}
-        for line in path.read_text(encoding="utf-8").splitlines():
-            if not line.strip():
-                continue
-            row = json.loads(line)
+        for entry in read_jsonl(path, AnyObject):
+            row = entry.fields
             system = row.get("system")
             if row.get("short_output") is True and system in counts:
                 counts[str(system)] += 1
@@ -1195,6 +1198,7 @@ def write_report(
     """Render and write `REPORT.md`; returns its path."""
     results_dir = Path(results_dir)
     path = results_dir / "REPORT.md"
+    text = render_report(results_dir, scaling=scaling)
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(render_report(results_dir, scaling=scaling), encoding="utf-8")
+    path.write_text(text, encoding="utf-8")
     return path

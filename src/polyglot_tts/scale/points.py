@@ -9,6 +9,7 @@ from pathlib import Path
 
 from polyglot_tts.cloud.results import build_scaling_point, scaling_result_path, write_scaling_point
 from polyglot_tts.config import LANGUAGES
+from polyglot_tts.data.manifest import read_json
 from polyglot_tts.eval.scaling import ScalingPoint
 from polyglot_tts.model.repetition import normalize_repetition_stop
 from polyglot_tts.schemas import EvalSummary
@@ -67,7 +68,7 @@ def record_eval_point(
         raise ValueError(f"unknown language {lang!r}")
     if not math.isfinite(float(hours)) or float(hours) <= 0.0:
         raise ValueError(f"hours must be finite and positive, got {hours}")
-    summary = EvalSummary.model_validate_json(Path(eval_summary_path).read_text(encoding="utf-8"))
+    summary = read_json(eval_summary_path, EvalSummary)
     point = build_scaling_point(
         lang,
         float(hours),

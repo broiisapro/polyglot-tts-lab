@@ -326,7 +326,7 @@ def test_cloud_plan_rejects_budgets_capping_to_same_effective_hours(tmp_path: Pa
     assert "effective" in result.output
 
 
-def test_report_scaling_has_three_distinct_points_per_language(tmp_path: Path) -> None:
+def test_report_scaling_has_two_points_and_the_published_model_per_language(tmp_path: Path) -> None:
     results = tmp_path / "results"
     shutil.copytree(FIXTURE_RESULTS, results)
     scaling = results / "scaling"
@@ -359,6 +359,6 @@ def test_report_scaling_has_three_distinct_points_per_language(tmp_path: Path) -
         assert len(rows) == 3, (lang, rows)
         assert [row.split("|")[2].strip() for row in rows] == ["1", "3", "6"]
         curve = next(line for line in section.splitlines() if line.startswith(f"- {lang}:"))
-        assert curve.count(" h ") == 3
-        assert "main run" in curve
+        assert curve.count(" h ") == 2
+        assert "; published model " in curve
         assert "not nested" not in curve

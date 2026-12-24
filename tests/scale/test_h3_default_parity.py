@@ -115,9 +115,9 @@ def test_report_scaling_has_no_not_nested_label(tmp_path: Path) -> None:
     report = render_report(results, scaling=True)
     section = report.split("## CER vs training hours", 1)[1].split("## Benchmarks", 1)[0]
     assert "not nested" not in section
-    assert "main run" in section
+    assert "published model" in section
     pa_curve = next(line for line in section.splitlines() if line.startswith("- pa:"))
-    assert "3 h 0.160 (main run)" in pa_curve
+    assert pa_curve == "- pa: 10 h 0.120; published model 0.160"
 
 
 def test_report_scaling_records_the_evaluation_asr_backend(tmp_path: Path) -> None:

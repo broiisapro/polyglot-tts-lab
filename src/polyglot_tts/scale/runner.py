@@ -11,6 +11,7 @@ from pathlib import Path
 from polyglot_tts.cloud import results as cloud_results
 from polyglot_tts.cloud import scale as cloud_scale
 from polyglot_tts.config import (
+    LanguageConfig,
     ModelConfig,
     TrainConfig,
     load_language_config,
@@ -19,11 +20,12 @@ from polyglot_tts.config import (
 )
 from polyglot_tts.data import build as data_build
 from polyglot_tts.data import cv as data_cv
+from polyglot_tts.data import prepared as data_prepared
 from polyglot_tts.eval import cli as eval_cli
-from polyglot_tts.eval.scaling import ScalingPoint
+from polyglot_tts.eval.scaling import ScalingPoint, point_label, trained_variant
 from polyglot_tts.model import loader as model_loader
 from polyglot_tts.model.repetition import normalize_repetition_stop
-from polyglot_tts.scale.finished import finished_steps
+from polyglot_tts.scale.finished import finished_steps, note_settings, run_to_continue
 from polyglot_tts.scale.session import language_lock
 from polyglot_tts.train import dataset as train_dataset
 from polyglot_tts.train import precompute as train_precompute
@@ -211,7 +213,19 @@ def _train_adapter(
     train_samples = train_dataset.load_samples(cache_dir, train_rows)
     val_samples = train_dataset.load_samples(cache_dir, val_rows)
     model = train_trainer.build_trainable_model(train_config, model_config, bundle, tokenizer_dir)
-    run_dir = train_trainer.new_run_dir(runs_dir, lang)
+    cut_off = run_to_continue(
+        adapter_dir,
+        runs_dir / lang,
+        manifest_sha256=manifest_sha,
+        config=train_config,
+        max_steps=steps,
+    )
+    if cut_off is not None:
+        run_dir = cut_off
+        print(f"CONTINUING {run_dir} from its last checkpoint", flush=True)
+    else:
+        run_dir = train_trainer.new_run_dir(runs_dir, lang)
+        note_settings(run_dir, manifest_sha256=manifest_sha, config=train_config, max_steps=steps)
     trainer = train_trainer.Trainer(
         model,
         train_config,
@@ -230,12 +244,29 @@ def _train_adapter(
     )
     watcher.start()
     try:
-        train_result = trainer.train(train_samples, val_samples)
+        if cut_off is not None:
+            train_result = trainer.train(train_samples, val_samples, resume=True)
+        else:
+            train_result = trainer.train(train_samples, val_samples)
     finally:
         stop_watch.set()
         watcher.join(timeout=1.0)
     _print_first_100_if_ready(metrics_path, printed_timing)
     return int(getattr(train_result, "steps", steps) or steps)
+
+
+def _default_set_fits(config: LanguageConfig, hours: float, seed: int, processed: Path) -> bool:
+    """Whether the language's default training set is this budget and is all there.
+
+    The default build selects the same clips as an explicit budget of its size,
+    and it is the set the published model was trained on.
+    """
+    if hours != float(config.train_hours) or seed != 1337:
+        return False
+    if config.train_source == "fleurs":
+        return data_prepared.why_incomplete("train", config, processed) is None
+    folder = processed / config.code
+    return all((folder / name).is_file() for name in ("train.jsonl", "val.jsonl"))
 
 
 def _run_local_scale_unlocked(
@@ -268,7 +299,11 @@ def _run_local_scale_unlocked(
     )
     manifest_dir = data_root / "processed" / lang / f"h{cloud_scale.format_hours(requested)}"
     effective = requested
-    if language_config.train_source == "fleurs":
+    if archive is None and _default_set_fits(
+        language_config, requested, seed, data_root / "processed"
+    ):
+        manifest_dir = data_root / "processed" / lang
+    elif language_config.train_source == "fleurs":
         build_result = data_build.build_fleurs_manifests(
             language_config,
             out_dir=data_root / "processed",
@@ -314,9 +349,9 @@ def _run_local_scale_unlocked(
     train_config = load_train_config(scale_config)
     manifest_paths = [manifest_dir / "train.jsonl", manifest_dir / "val.jsonl"]
     cache_dir = data_root / "cache" / lang / f"h{cloud_scale.format_hours(requested)}"
-    adapter_dir = (
-        artifacts_root / "adapters" / "scale" / f"{lang}-{cloud_scale.format_hours(effective)}h"
-    )
+    variant = trained_variant(effective)
+    point_name = f"{lang}-{point_label(effective, variant)}"
+    adapter_dir = artifacts_root / "adapters" / "scale" / point_name
 
     manifest_sha = train_dataset.manifest_sha256(manifest_paths)
     result_steps = finished_steps(
@@ -343,9 +378,7 @@ def _run_local_scale_unlocked(
             tokenizer_dir=tokenizer_dir,
         )
 
-    summary_path = (
-        artifacts_root / "eval" / "scaling" / f"{lang}-{cloud_scale.format_hours(effective)}h.json"
-    )
+    summary_path = artifacts_root / "eval" / "scaling" / f"{point_name}.json"
     eval_kwargs: dict[str, object] = {
         "lang": lang,
         "systems": "base,ft",
@@ -374,6 +407,7 @@ def _run_local_scale_unlocked(
         gpu=selected_device,
         cost_usd=0.0,
         eval_summary=summary,
+        variant=variant,
     )
     result_path = cloud_results.write_scaling_point(point, results_dir=results_root)
     return LocalScaleResult(

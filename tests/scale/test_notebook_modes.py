@@ -108,12 +108,8 @@ def test_scaling_mode_survives_four_sessions_and_prepares_data_once(colab: Colab
     assert not (colab.drive / "data/eval/codeswitch").exists()
 
 
-def test_ukrainian_scaling_uses_the_exported_bundle(
-    colab: Colab,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    capsys: pytest.CaptureFixture[str],
-) -> None:
+def _upload_uk_bundle(colab: Colab, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """What the Mac makes and uploads: the 3 h set and the 1 h set inside it."""
     mac = tmp_path / "mac"
     write_uk_set(mac)
     (mac / "configs").symlink_to(REPO_ROOT / "configs")
@@ -125,6 +121,16 @@ def test_ukrainian_scaling_uses_the_exported_bundle(
         ):
             result = CliRunner().invoke(root_app, command)
             assert result.exit_code == 0, result.output
+    return mac
+
+
+def test_ukrainian_scaling_uses_the_exported_bundle(
+    colab: Colab,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mac = _upload_uk_bundle(colab, tmp_path, monkeypatch)
     colab.run(MODE="scaling", REPETITION_STOP=3, LANGUAGES=["uk"])
     assert colab.trained == ["uk-1h"]
     for name in ("train.jsonl", "h1/train.jsonl", "h1/val.jsonl"):
@@ -235,3 +241,54 @@ def test_scaling_goes_on_with_the_next_point_when_one_fails(
     with pytest.raises(RuntimeError, match="not finished: pa 1h"):
         colab.run(MODE="scaling", REPETITION_STOP=3, LANGUAGES=["pa", "ta"])
     assert len(colab.trained) == 3 and "pa-1h" not in colab.trained
+
+
+def test_scaling3h_trains_a_point_of_its_own_for_every_language(
+    colab: Colab,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _upload_uk_bundle(colab, tmp_path, monkeypatch)
+    colab.run(MODE="main3h", REPETITION_STOP=3)
+    scaling = colab.drive / "results" / "scaling"
+    published = {path.name: path.read_bytes() for path in scaling.iterdir()}
+    capsys.readouterr()
+
+    train = scale_cli.run_local_scale
+
+    class Disconnect(BaseException):
+        """Nothing catches it, so no later cell or language runs."""
+
+    def disconnect(lang: str, hours: float, **kwargs: Any) -> Any:
+        if lang == "bn":
+            raise Disconnect
+        return train(lang, hours, **kwargs)
+
+    # LANGUAGES is left as it was: this mode covers all eight.
+    settings = {"MODE": "scaling3h", "REPETITION_STOP": 3, "SESSION_ID": "h3", "LANGUAGES": ["pa"]}
+    monkeypatch.setattr(scale_cli, "run_local_scale", disconnect)
+    with pytest.raises(Disconnect):
+        colab.run(**settings)
+    assert colab.trained == ["pa-3h-study", "ta-3h-study"]
+    assert "EXPECTED scaling3h: 8 points, about 10.0 h and 17 units" in capsys.readouterr().out
+
+    monkeypatch.setattr(scale_cli, "run_local_scale", train)
+    colab.new_machine()
+    colab.run(**settings)
+    assert "EXPECTED scaling3h: 6 points" in capsys.readouterr().out
+    assert colab.trained == [f"{lang}-3h-study" for lang in LANGUAGES]
+    assert {path.name: path.read_bytes() for path in scaling.iterdir()} == {
+        **published,
+        **{f"{n}.json": (scaling / f"{n}.json").read_bytes() for n in colab.trained},
+    }
+    for command in colab.ptl("scale", "run"):
+        assert command[command.index("--hours") + 1] == "3"
+        assert command[command.index("--device") + 1] == "cuda"
+    names = _zip_names(colab.drive / "downloads/polyglot-tts-lab-results-h3.zip")
+    assert {f"results/scaling/{lang}-3h-study.json" for lang in LANGUAGES} <= names
+
+    trained, downloads = list(colab.trained), list(colab.downloads)
+    colab.new_machine()
+    colab.run(**settings)
+    assert colab.trained == trained and colab.downloads == downloads

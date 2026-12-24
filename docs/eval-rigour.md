@@ -358,7 +358,8 @@ The report says whether the error rate on the 100 sentences lies inside the
 interval of the full set. It only does so for two scorings of the same adapter
 with the same recogniser, stop rule and voice. The full sets are scored with
 `faster-whisper-cuda`, so the main result (`mlx`) usually doesn't qualify; the
-scaling study's 3 h point does. Without a match the table says what differs.
+published model's file in the scaling study (`results/scaling/<lang>-3h.json`)
+does. Without a match the table says what differs.
 
 ### Carrying on after an interruption
 

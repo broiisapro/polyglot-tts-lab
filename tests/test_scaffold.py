@@ -89,6 +89,15 @@ def test_tests_guarded_on_the_apple_gpu_also_run_on_apple_silicon() -> None:
     assert 'git grep -lE "$APPLE_GUARD"' in script
 
 
+def test_a_failed_test_is_named_in_the_summary() -> None:
+    # -r replaces pytest's default list, so failures and errors have to be asked for.
+    jobs = _workflow("ci.yml")["jobs"]
+    scripts = [step.get("run", "") for job in jobs.values() for step in job["steps"]]
+    flags = [flag for script in scripts for flag in re.findall(r"\s-r([A-Za-z]+)", script)]
+    assert flags
+    assert all({"f", "E", "s"} <= set(flag) for flag in flags), flags
+
+
 def test_readme_stops_every_server_it_starts() -> None:
     """A server left running keeps port 8000 taken for whatever is run next."""
     readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")

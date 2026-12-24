@@ -34,7 +34,14 @@ def write_adapter(root: Path, lang: str = "pa", *, steps: int = 432) -> Path:
 def stub_chatterbox_eval(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, object]]:
     calls: list[dict[str, object]] = []
 
-    def fake_factory(engine: str, *, model_config_path: Path, adapter: str | None = None) -> object:
+    def fake_factory(
+        engine: str,
+        *,
+        model_config_path: Path,
+        adapter: str | None = None,
+        repetition_stop: int | str | None = None,
+    ) -> object:
+        del repetition_stop
         calls.append(
             {
                 "engine": engine,

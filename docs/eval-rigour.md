@@ -103,6 +103,11 @@ They are noted in `requests.jsonl` beside the clips when a clip is made, not
 worked out afterwards. They are null for recordings, for clips from before this
 was noted and in older result files.
 
+The summary's `decoder` comes from the same notes: `mlx` or `torch` when that ran
+the speech transformer for every clip, `mixed` when both did, and null when it
+isn't known for a clip. So it stays right when a later run scores clips that an
+earlier one made.
+
 ## Code-switching evaluation (FR-2.4)
 
 ### Set format
@@ -324,8 +329,8 @@ With `ptl eval --seeds K`, the per-utterance seed for seed index `k` is the
 original single-seed value for `k = 0` and `sha256(f"{utt_id}:{k}")[:8] % 2**31`
 for `k > 0`; base and ft share text, voice and seed for each `k`. Clips are
 kept per seed (`<utt_id>.wav` for seed 0, `<utt_id>.seed<k>.wav` for seed `k`),
-under `artifacts/eval_audio/`, in `repetition-<rule>/` for every stop rule but the
-default, and for fine-tuned clips in a folder named after the adapter's checksum.
+under `artifacts/eval_audio/`, in `repetition-<rule>/` for every stop rule but 2,
+and for fine-tuned clips in a folder named after the adapter's checksum.
 The ASR fixture lookup key follows the same rule:
 `{system}/{utt_id}` for `k = 0` and `{system}/{utt_id}.seed{k}` for `k > 0`, so
 recorded backends can supply a different transcript per seed.

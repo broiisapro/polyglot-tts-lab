@@ -178,9 +178,14 @@ def text_sha256(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def note_request(clip: Path, request: SynthRequest) -> None:
-    """Note the seed and text a clip is made with, in one file per folder."""
-    note = {"clip": clip.name, "seed": request.seed, "text_sha256": text_sha256(request.text)}
+def note_request(clip: Path, request: SynthRequest, decoder: str | None = None) -> None:
+    """Note the seed, text and decoder a clip is made with, in one file per folder."""
+    note = {
+        "clip": clip.name,
+        "seed": request.seed,
+        "text_sha256": text_sha256(request.text),
+        "decoder": decoder,
+    }
     with (clip.parent / REQUESTS_NAME).open("a", encoding="utf-8") as handle:
         handle.write(json.dumps(note) + "\n")
 
@@ -197,10 +202,40 @@ def read_requests(folder: Path) -> dict[str, dict[str, Any]]:
             notes[str(note["clip"])] = {
                 "seed": int(note["seed"]),
                 "text_sha256": str(note["text_sha256"]),
+                "decoder": note.get("decoder"),
             }
         except (KeyError, TypeError, ValueError):
             continue  # a line that was cut off
     return notes
+
+
+def clips_decoder(
+    items: Sequence[EvalItem],
+    systems: Sequence[System],
+    *,
+    audio_root: Path,
+    ft_audio_root: Path | None = None,
+    seeds: int = 1,
+) -> str | None:
+    """What decoded the scored clips: its name, "mixed", or None when any is unknown.
+
+    Taken from the notes beside the clips, because an earlier run may have made them.
+    """
+    found: set[str | None] = set()
+    folders: dict[Path, dict[str, dict[str, Any]]] = {}
+    for system in systems:
+        if system == "gt":
+            continue
+        root = ft_audio_root if system == "ft" and ft_audio_root is not None else audio_root
+        for item in items:
+            for k in range(seeds):
+                clip = audio_path(root, item.lang, system, item.utt_id, k)
+                if clip.parent not in folders:
+                    folders[clip.parent] = read_requests(clip.parent)
+                found.add(folders[clip.parent].get(clip.name, {}).get("decoder"))
+    if not found or None in found:
+        return None
+    return str(found.pop()) if len(found) == 1 else "mixed"
 
 
 def adapter_audio_root(
@@ -282,7 +317,7 @@ def synthesize_systems(
                     system=system,
                     seed=seed,
                 )
-                note_request(out, request)
+                note_request(out, request, getattr(synthesizer, "decoder", None))
                 result = synthesizer.synthesize(request)
                 # A run that is cut off here must not leave half a clip behind:
                 # the next one would take it for a finished file.
@@ -712,6 +747,9 @@ def run_evaluation(
         adapter=context.adapter,
         base_model=context.base_model,
         repetition_stop=normalize_repetition_stop(context.repetition_stop),
+        decoder=clips_decoder(
+            items, systems, audio_root=audio_root, ft_audio_root=ft_audio_root, seeds=seeds
+        ),
         git_sha=context.git_sha,
         created_at=context.created_at if context.created_at is not None else utc_now(),
     )

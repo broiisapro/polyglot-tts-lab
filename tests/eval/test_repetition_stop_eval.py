@@ -9,9 +9,11 @@ import pytest
 from typer.testing import CliRunner
 
 from polyglot_tts.audio import save_wav
+from polyglot_tts.config import DEFAULT_REPETITION_STOP
+from polyglot_tts.eval import cli as eval_cli
 from polyglot_tts.eval.cli import DEFAULT_RECORDED_ASR, evaluate_language
 from polyglot_tts.eval.cli import app as eval_app
-from polyglot_tts.eval.runner import run_evaluation
+from polyglot_tts.eval.runner import repetition_audio_root, run_evaluation
 from polyglot_tts.fakes import FakeSynthesizer
 from polyglot_tts.schemas import EvalSummary
 from polyglot_tts.types import Audio
@@ -74,8 +76,66 @@ def test_evaluate_language_records_and_isolates_repetition_audio(tmp_path: Path)
     )
     assert code == 0
     default_summary = EvalSummary.model_validate_json(default_out.read_text(encoding="utf-8"))
-    assert default_summary.repetition_stop == 2
-    assert (default_root / "pa" / "base").is_dir()
+    assert default_summary.repetition_stop == DEFAULT_REPETITION_STOP
+    cached = repetition_audio_root(default_root, DEFAULT_REPETITION_STOP)
+    assert (cached / "pa" / "base").is_dir()
+
+
+@pytest.mark.parametrize("asked", [2, 3, None])
+def test_the_synthesizer_gets_the_rule_that_is_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asked: int | None
+) -> None:
+    """Left out, the synthesizer would use its own default under another rule's name."""
+    given: list[object] = []
+
+    def factory(engine: str, **kwargs: object) -> object:
+        del engine
+        given.append(kwargs.get("repetition_stop"))
+        return lambda: FakeSynthesizer()
+
+    monkeypatch.setattr(eval_cli, "build_synthesizer_factory", factory)
+    out = tmp_path / "pa.json"
+    code = evaluate_language(
+        lang="pa",
+        systems="base",
+        asr="recorded",
+        items=PA_ITEMS,
+        out=out,
+        engine="fake",
+        recorded_asr=DEFAULT_RECORDED_ASR,
+        audio_root=tmp_path / "audio",
+        repetition_stop=asked,
+    )
+    assert code == 0
+    summary = EvalSummary.model_validate_json(out.read_text(encoding="utf-8"))
+    assert given == [summary.repetition_stop] == [asked or DEFAULT_REPETITION_STOP]
+
+
+def test_the_summary_names_the_decoder_that_made_the_clips(tmp_path: Path) -> None:
+    items = load_fixture_items()[:2]
+
+    def decoder(name: str | None, folder: str, count: int = 2) -> str | None:
+        synthesizer = FakeSynthesizer()
+        if name is not None:
+            synthesizer.decoder = name  # type: ignore[attr-defined]
+        summary, _rows = run_evaluation(
+            items[:count],
+            context=make_context(),
+            synthesizer_factory=lambda: synthesizer,
+            scorers=make_scorers()[0],
+            systems=("base", "ft"),
+            audio_root=tmp_path / folder,
+            anchor=sine(220.0, 1.0, sample_rate=16000),
+        )
+        return summary.decoder
+
+    assert decoder("mlx", "a", count=1) == "mlx"
+    # Finished clips keep the decoder that made them, whatever scores them later.
+    assert decoder("torch", "a", count=1) == "mlx"
+    assert decoder("torch", "a") == "mixed"
+    # Clips from before the note, or a synthesizer that doesn't say.
+    assert decoder(None, "b") is None
+    assert decoder("mlx", "b") is None
 
 
 def test_eval_cli_repetition_stop_option_and_validation(tmp_path: Path) -> None:

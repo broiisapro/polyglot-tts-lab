@@ -16,6 +16,7 @@ from typer.testing import CliRunner
 from polyglot_tts.audio import load_audio
 from polyglot_tts.eval import cli as eval_cli
 from polyglot_tts.eval.cli import app as eval_app
+from polyglot_tts.eval.runner import repetition_audio_root
 from polyglot_tts.schemas import EvalSummary
 
 PA_ITEMS = Path("tests/fixtures/fleurs_mini/pa/eval.jsonl")
@@ -64,7 +65,10 @@ def test_chatterbox_base_only_eval_writes_a_valid_summary(
     assert summary.systems["base"].sim_ecapa is not None
     assert summary.systems["base"].utmos is not None
 
-    wavs = sorted((tmp_path / "audio" / "pa" / "base").glob("*.wav"))
+    assert summary.decoder in ("mlx", "torch")
+
+    audio_root = repetition_audio_root(tmp_path / "audio", summary.repetition_stop)
+    wavs = sorted((audio_root / "pa" / "base").glob("*.wav"))
     assert len(wavs) == summary.n_utts
     for wav in wavs:
         assert load_audio(wav).sample_rate == 24000

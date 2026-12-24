@@ -14,6 +14,7 @@ test run stays offline.
 
 from __future__ import annotations
 
+import gc
 import importlib
 import json
 import zlib
@@ -229,6 +230,8 @@ class FasterWhisperBackend:
         if self._sampled:
             self._model = None
             self._sampled = False
+            # The model refers to itself, so only the collector frees its memory.
+            gc.collect()
         if self._model is None:
             from faster_whisper import WhisperModel
 

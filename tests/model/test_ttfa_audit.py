@@ -15,8 +15,21 @@ from polyglot_tts.types import SynthRequest
 from tests.model.test_batched_decode import make_synth as make_multilingual_synth
 from tests.model.test_synth import make_synth
 
-AUDIO_SHA256 = "72755c44c4984b23ce2d65ea0daa7fdab3a17be18d1be091e9fd0c657ab36262"
-CHUNK_LENGTHS = [4320, 4800, 2400]
+# The tiny model's weights are random, so it also draws ids from 6561 up, which
+# have no sound. The tokens below are as drawn. Chunk lengths and audio hashes
+# were made by the baseline's own code from the tokens under 6561 alone.
+FT_AUDIO = (
+    [4320, 4800, 480],
+    "419f1abda670b28761fb1c25bd390c98be70804a6120233515dc6fcd93f52f45",
+)
+BASE_AUDIO = (
+    [4320, 4800, 1440],
+    "f5e8072ef5aef358858555abfa1309bb1e29880d89f63899764bd851550ca551",
+)
+MULTILINGUAL_AUDIO = (
+    [4320, 4320],
+    "890370cdb377944d72cd7337e842bef75f939750cec476ab619399f157dbd3f4",
+)
 
 
 def _consume(synth: Any, req: SynthRequest) -> tuple[list[int], list[Any]]:
@@ -34,25 +47,27 @@ def test_streaming_outputs_are_bit_identical_to_baseline(
     tmp_path: Path,
 ) -> None:
     synth, _, _ = make_synth(tmp_path / "mono")
-    cases: list[tuple[Literal["base", "ft"], int, list[int]]] = [
+    cases: list[tuple[Literal["base", "ft"], int, list[int], tuple[list[int], str]]] = [
         (
             "ft",
             7,
             [4583, 2713, 7726, 5922, 1758, 6089, 7189, 5251, 2075, 5145, 5527, 3979],
+            FT_AUDIO,
         ),
         (
             "base",
             11,
             [2979, 2660, 2546, 6646, 1022, 1166, 2109, 617, 1499, 2485, 4703, 1271],
+            BASE_AUDIO,
         ),
     ]
-    for system, seed, expected_tokens in cases:
+    for system, seed, expected_tokens, (lengths, sha256) in cases:
         req = SynthRequest(text="ਸਤ ਸ੍ਰੀ ਅਕਾਲ ਜੀ", language="pa", system=system, seed=seed)
         tokens, chunks = _consume(synth, req)
         assert tokens == expected_tokens
-        assert [len(chunk) for chunk in chunks] == CHUNK_LENGTHS
+        assert [len(chunk) for chunk in chunks] == lengths
         samples = np.concatenate(chunks).astype(np.float32)
-        assert hashlib.sha256(samples.tobytes()).hexdigest() == AUDIO_SHA256
+        assert hashlib.sha256(samples.tobytes()).hexdigest() == sha256
 
 
 def test_multilingual_streaming_output_is_bit_identical_to_baseline(
@@ -62,9 +77,10 @@ def test_multilingual_streaming_output_is_bit_identical_to_baseline(
     req = SynthRequest(text="hello world", language="pa", system="base", seed=13)
     tokens, chunks = _consume(synth, req)
     assert tokens == [3416, 3962, 1644, 4085, 1680, 4020, 3850, 7261, 1521, 7725, 2216, 7244]
-    assert [len(chunk) for chunk in chunks] == CHUNK_LENGTHS
+    lengths, sha256 = MULTILINGUAL_AUDIO
+    assert [len(chunk) for chunk in chunks] == lengths
     samples = np.concatenate(chunks).astype(np.float32)
-    assert hashlib.sha256(samples.tobytes()).hexdigest() == AUDIO_SHA256
+    assert hashlib.sha256(samples.tobytes()).hexdigest() == sha256
 
 
 def test_repeated_text_is_tokenized_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

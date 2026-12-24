@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import shutil
+from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import pytest
 from typer.testing import CliRunner
 
+from polyglot_tts.cloud.results import build_scaling_point, write_scaling_point
 from polyglot_tts.eval.cli import app as eval_app
 from polyglot_tts.eval.cli import evaluate_language
 from polyglot_tts.eval.report import check_report, render_report, write_report
@@ -149,3 +152,66 @@ def test_report_full_set_handles_missing_subset_or_system(tmp_path: Path) -> Non
     (results / "eval_full" / "pa.json").write_text(json.dumps(payload) + "\n", encoding="utf-8")
     report = render_report(results)
     assert "| pa | n/a | 350 | n/a | n/a | n/a |" in report
+
+
+def _edit(path: Path, change: Callable[[dict[str, Any]], None]) -> None:
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    change(payload)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(payload) + "\n", encoding="utf-8")
+
+
+def test_report_compares_the_full_set_only_with_the_same_recogniser_and_rule(
+    tmp_path: Path,
+) -> None:
+    results = copy_fixture_results(tmp_path)
+    write_full_summary(results, "pa", ft_cer=0.155, ft_ci=(0.140, 0.170))
+    write_full_summary(results, "ta", ft_cer=0.155, ft_ci=(0.140, 0.180))
+    for lang in ("pa", "ta"):
+        _edit(
+            results / "eval_full" / f"{lang}.json",
+            lambda p: p["asr"].update({"backend": "faster-whisper-cuda"}),
+        )
+    _edit(results / "eval_full/ta.json", lambda p: p.update({"repetition_stop": 3}))
+    report = render_report(results, scaling=False)
+    assert (
+        "| pa | n/a | 350 | n/a | 0.155 (0.140\u20130.170) | not comparable: other recogniser |"
+        in (report)
+    )
+    assert "not comparable: other recogniser, stop rule |" in report
+
+    # The same adapter scored on the subset by the scaling study can be compared.
+    summary = json.loads((results / "eval_full/pa.json").read_text(encoding="utf-8"))
+    summary["n_utts"] = 100
+    summary["systems"]["ft"]["cer"] = 0.165
+    write_scaling_point(
+        build_scaling_point(
+            "pa", 3.0, steps=1, provider="local", gpu="cuda", cost_usd=0, eval_summary=summary
+        ),
+        results_dir=results,
+    )
+    report = render_report(results, scaling=False)
+    assert "| pa | 100 | 350 | 0.165 | 0.155 (0.140\u20130.170) | yes |" in report
+
+
+def _seed_summary(results: Path, lang: str, **changes: Any) -> None:
+    payload = json.loads((results / "eval" / f"{lang}.json").read_text(encoding="utf-8"))
+    payload.update({"n_rows": 600, **changes})
+    payload["systems"].pop("gt", None)
+    for system, mean, std in (("base", 0.5, 0.02), ("ft", 0.2, 0.01)):
+        payload["systems"][system].update({"cer_seed_mean": mean, "cer_seed_std": std})
+    path = results / "eval_seeds" / f"{lang}.json"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_report_shows_the_seed_check_and_refuses_a_mix_of_rules(tmp_path: Path) -> None:
+    results = copy_fixture_results(tmp_path)
+    assert "## Seed check" not in render_report(results)
+    _seed_summary(results, "pa")
+    _seed_summary(results, "ta")
+    report = render_report(results)
+    assert "| pa | 100 | 3 | 0.500 \u00b1 0.020 | 0.200 \u00b1 0.010 | 0.300 |" in report
+    _seed_summary(results, "ta", repetition_stop=3)
+    with pytest.raises(ValueError, match="seed check mixes"):
+        render_report(results)

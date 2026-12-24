@@ -158,7 +158,11 @@ the local machine (M5/MPS or CPU) without spend approval:
    device policy;
 3. precomputes into the per-budget cache `data/cache/<lang>/h<h>/`;
 4. trains the adapter into `artifacts/adapters/scale/<lang>-<h>h/` (never
-   overwriting a shipped `artifacts/adapters/<lang>/` adapter);
+   overwriting a shipped `artifacts/adapters/<lang>/` adapter). When that
+   adapter is already complete, it isn't trained again: it was trained on the
+   same manifests, it is its run's best checkpoint, and the run's
+   `metrics.jsonl` shows that it reached its last step or stopped early. So a
+   run that failed while scoring carries on with the scoring;
 5. evaluates base and fine-tuned systems and writes the summary under
    `artifacts/eval/scaling/`, then the `ScalingPoint` to
    `results/scaling/<lang>-<h>h.json` with `provider="local"`, the selected
@@ -207,7 +211,8 @@ uv run ptl scale rescore --lang pa --repetition-stop 3 --main-adapters <folder>
 - The new point replaces `results/scaling/<lang>-<hours>h.json` in one step. The
   old file is kept in `results/scaling-rule-<old rule>/`; steps, provider, GPU
   and cost are carried over from it.
-- A point that already has this rule, recogniser and adapter is skipped. Clips
+- A point that already has this rule, recogniser (with its retry settings) and
+  adapter is skipped. Clips
   are kept per rule in `artifacts/eval_audio/repetition-<rule>/` and are written
   in one step, so a run that was cut off continues with the next clip.
 - `--lock-dir` and `--session-id` work as for `ptl scale run`, but the locks are
@@ -246,8 +251,8 @@ against one Google Drive:
   stops before doing anything when it isn't set;
 - fetches FLEURS eval subsets (and builds FLEURS train manifests for requested
   non-`uk` languages) from the Hub, skipping data that is already complete (see
-  below); optionally unpacks the `uk` bundle from
-  Drive for confirm mode;
+  below); unpacks the files of the `uk` bundle that
+  aren't on Drive yet when `uk` is trained;
 - `MODE = "confirm"` (optional; uk was confirmed on the M5) trains one
   language with the main config on `--device cuda` and evaluates `gt,base,ft`
   with `--asr faster-whisper-cuda`, printing `short_outputs`, the `forcing EOS
@@ -258,10 +263,14 @@ against one Google Drive:
   The shared lock refuses a language another session is already running, and
   the session prints the `measured_s_per_step_100` timing after the first 100
   training steps;
+- `MODE = "full"` and `MODE = "seeds"` score the 8 main adapters on every test
+  sentence, or on 100 sentences with three seeds (see below);
+- when a point or a language fails, `scaling`, `rescore`, `full` and `seeds` go
+  on with the next one. The zip is still written, and the last cell names what
+  isn't finished and why. Running all cells again does only that;
 - `MODE = "rescore"` runs `ptl scale rescore` for all eight languages with the
   main adapters from `main-adapters.zip`. After a disconnect run all cells
-  again. When a language fails or another session is on it, the cell goes on
-  with the others and names it at the end; running the cell again finishes it;
+  again. A language that another session is scoring counts as not finished;
 - `MODE = "main3h"` extracts `MyDrive/polyglot-tts-lab/main-adapters.zip`
   (the 8 main adapters plus tokenizer packed after the M5 run), evaluates each
   adapter with `gt,base,ft` on the same `faster-whisper-cuda` backend and
@@ -274,6 +283,37 @@ against one Google Drive:
   `downloads/polyglot-tts-lab-results-<SESSION_ID>.zip` containing that
   session's result JSON, logs, `metrics.jsonl` (and optionally its adapters).
   Temporary zip files are session-specific, so parallel sessions never collide.
+
+### Full test sets and the seed check
+
+| | `MODE = "full"` | `MODE = "seeds"` |
+| --- | --- | --- |
+| Sentences | every FLEURS test recording | the 100 of the main evaluation |
+| Systems | `gt`, `base`, `ft` | `base`, `ft` with three seeds each |
+| Results | `results/eval_full/<lang>.json` | `results/eval_seeds/<lang>.json` |
+
+In the first cell set `MODE`, `REPETITION_STOP` and a `SESSION_ID`, and run all
+cells. Both need `main-adapters.zip` on Drive. `ptl scale study-plan` first
+prints, for every language, the clips and scores that are left, and then
+`EXPECTED full: about <h> h and <n> units`. The time per clip is the median gap
+between the clips that earlier sessions left on Drive; without enough of those
+it is a guess, and the line says so. The time to score a clip is always a guess.
+`UNITS_PER_HOUR` is the rate used for the units: 1.7 is what others measured
+for an L4 in 2026, not a price from Google. To stop after reading the estimate,
+interrupt the cell. Keep the same `SESSION_ID` after a disconnect: the lost
+session's lock on its language only opens for that name, or after a day.
+
+`ptl scale study` then scores one language after another. After a disconnect
+run all cells again:
+
+- a language whose summary has this rule, recogniser, adapter and number of
+  sentences is skipped;
+- in the middle of a language, clips that exist are not made again, and scores
+  are kept clip by clip in `<lang>.partial.jsonl` until the language is done.
+
+The zip also holds the sentences of the full sets. After unpacking it on the
+machine with the training manifests, `ptl data leakage-check` shows that no test
+sentence was trained on.
 
 ### Data that is already prepared
 
@@ -292,23 +332,38 @@ uv run ptl scale export-data --lang uk --out ~/Desktop/uk-data.zip
 ```
 
 `ptl scale export-data --lang uk --out <zip>` packs every
-`data/processed/uk/**/*.jsonl` manifest (default and every nested budget such
-as `h1/` and `h<max>/` that is present), sidecar files and every audio file
-those manifests reference, using repo-relative archive paths
-(`data/processed/uk/...`). On the current Mac `data/processed/uk` has only the
-default `train.jsonl`/`val.jsonl` (and WAVs), so a bundle exported now does
-**not** contain nested `h1`/`hmax` manifests. uk can be added to a scaling
-session once the nested budgets are generated from a Common Voice archive:
+`data/processed/uk/**/*.jsonl` manifest (the 3 h set and every budget folder
+such as `h1/`), sidecar files and every audio file those manifests reference,
+using repo-relative archive paths (`data/processed/uk/...`).
+
+### Ukrainian without the Common Voice archive
+
+Ukrainian trains from Common Voice, whose archive has to be downloaded by hand.
+Without it, a smaller set can be taken from the 3 h set that is already built:
 
 ```bash
-uv run ptl data prep-cv --lang uk --archive <cv-dir> --train-hours 1
-uv run ptl data prep-cv --lang uk --archive <cv-dir> --train-hours <max-hours>
+uv run ptl data nest --lang uk --train-hours 1
 uv run ptl scale export-data --lang uk --out ~/Desktop/uk-data.zip
 ```
 
+`ptl data nest` follows the rule of the other languages: a fixed seeded order,
+the same validation split, and clips in that order until the hours are reached.
+Every set is therefore part of the larger ones. A speaker keeps to
+`max_speaker_share` of the smaller set, clips that share a sentence with the
+validation split are left out, and a set that holds a test sentence is refused.
+The manifests name the audio of the 3 h set, so nothing is stored twice.
+
+The largest set does need the archive. Until it is there Ukrainian has two
+points, 1 h and the 3 h main run; the notebook says so, and the report lists the
+language under "Shorter curves" with the reason. With the archive:
+
+```bash
+uv run ptl data prep-cv --lang uk --archive <cv-dir> --train-hours <max-hours>
+```
+
 `ptl scale run --local` reuses those prebuilt `data/processed/uk/h<h>/` manifests
-when no archive is present on Colab, and the notebook reads the maximum `h*`
-budget when no `available_hours.json` sidecar exists. The seven FLEURS
+when no archive is present on Colab, and the notebook trains every budget
+in the bundle except 3 h, which is the main run. The seven FLEURS
 languages run their scaling points from Hub data.
 
 ## Cloud-GPU runner

@@ -17,6 +17,7 @@ from polyglot_tts.cloud.results import build_scaling_point, scaling_result_path,
 from polyglot_tts.cloud.scale import format_hours
 from polyglot_tts.config import LANGUAGES, load_eval_config
 from polyglot_tts.eval import cli as eval_cli
+from polyglot_tts.eval.asr import scored_like_now
 from polyglot_tts.eval.scaling import ScalingPoint
 from polyglot_tts.model.repetition import normalize_repetition_stop
 from polyglot_tts.scale import runner
@@ -172,7 +173,7 @@ def rescore_language(
             old = previous.eval_summary
             if (
                 normalize_repetition_stop(old.repetition_stop) == rule
-                and old.asr.backend == backend
+                and scored_like_now(old.asr, backend)
                 and old.adapter.sha256 == eval_cli.sha256_dir(target.adapter_dir)
             ):
                 skipped.append(target.hours)

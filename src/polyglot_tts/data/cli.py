@@ -22,7 +22,13 @@ from polyglot_tts.data.fleurs import (
     fetch_fleurs_full,
     fetch_fleurs_subset,
 )
-from polyglot_tts.data.leakage import check_sources, load_fixture_sources, load_sources
+from polyglot_tts.data.leakage import (
+    check_sources,
+    load_eval_source,
+    load_fixture_sources,
+    load_sources,
+)
+from polyglot_tts.data.nested import nest_training_set
 from polyglot_tts.data.prepared import DataKind, why_incomplete, write_stamp
 from polyglot_tts.data.stats import collect_available_hours, collect_stats
 from polyglot_tts.types import Audio
@@ -230,6 +236,42 @@ def build(
         f"hours={result.train_hours:.2f} available_hours={result.available_hours:.4f}"
     )
     typer.echo(f"excluded: {rejected or 'none'}")
+
+
+@app.command("nest")
+def nest(
+    lang: str = typer.Option(..., "--lang", help="Language code."),
+    train_hours: float = typer.Option(
+        ..., "--train-hours", help="Hours of the smaller set, for example 1."
+    ),
+    out_dir: Path = typer.Option(
+        Path("data/processed"), "--out-dir", help="Directory holding the built manifests."
+    ),
+    seed: int = typer.Option(1337, "--seed", help="Seed of the clip order."),
+) -> None:
+    """Take a smaller training set out of the one that is already built."""
+    config = _language_config(lang)
+    test_sets = [
+        Path("data/eval") / name / f"{lang}.jsonl" for name in ("fleurs100", "fleurs_full")
+    ]
+    test_texts = {
+        text for path in test_sets if path.is_file() for text in load_eval_source(path).text_norms
+    }
+    if not test_texts:
+        typer.echo(f"error: no test sentences at {test_sets[0]} to check against", err=True)
+        raise typer.Exit(code=2)
+    try:
+        result = nest_training_set(
+            config, train_hours=train_hours, out_dir=out_dir, test_texts=test_texts, seed=seed
+        )
+    except (OSError, ValueError) as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(code=2) from error
+    typer.echo(
+        f"NESTED {lang}: train={len(result.train_rows)} val={len(result.val_rows)} "
+        f"hours={result.train_hours:.2f} of {result.source_hours:.2f} "
+        f"speakers={len({row.speaker_id for row in result.train_rows})} -> {result.out_dir}"
+    )
 
 
 @app.command("leakage-check")

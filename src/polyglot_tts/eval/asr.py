@@ -360,6 +360,13 @@ def build_asr_backend(
     raise ValueError(f"unknown ASR backend {name!r}")
 
 
+def scored_like_now(info: AsrInfo, backend: str) -> bool:
+    """Whether a summary's recogniser is `backend` with today's retry settings."""
+    if info.backend != backend:
+        return False
+    return backend == RecordedAsrBackend.name or info.retry == whisper_retry_settings()
+
+
 def asr_info(backend: AsrBackend, language_forced: str) -> AsrInfo:
     """What an evaluation summary says about its recogniser."""
     retries = isinstance(backend, (MlxWhisperBackend, FasterWhisperBackend))

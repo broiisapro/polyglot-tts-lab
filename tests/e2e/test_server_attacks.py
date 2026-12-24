@@ -140,6 +140,19 @@ def _first_chunk_bytes() -> int:
     return 25 * 960 * 2
 
 
+async def test_a_cancel_for_another_request_changes_nothing(server_factory: Factory) -> None:
+    synth = HeldSynth()
+    text = "a long sentence " * 10
+    async with connect(server_factory(synthesizer=synth).ws_url) as socket:
+        await socket.send(_speak("speaking", text))
+        await _first_audio(socket)
+        await socket.send(_cancel("an earlier one"))
+        await socket.send("not JSON")  # its answer shows that the cancel was handled
+        assert json.loads(await asyncio.wait_for(socket.recv(), WAIT_S))["code"] == "internal"
+        synth.go.set()
+        assert await _answer(socket, "speaking") == (_pcm(text)[_first_chunk_bytes() :], "end")
+
+
 async def test_a_second_request_with_the_same_id_does_not_touch_the_first(
     server_factory: Factory,
 ) -> None:

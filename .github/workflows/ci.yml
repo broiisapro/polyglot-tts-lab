@@ -25,6 +25,9 @@ env:
     tests/model/test_vocoder_device_rng.py
     tests/serve/test_vocoder_serving.py
     tests/serve/test_vocoder_windows.py
+  # A test file that mentions MLX or checks for the Apple GPU skips that part on
+  # Linux, so the macOS job finds those files by this pattern and runs them too.
+  APPLE_GUARD: 'importorskip\(.mlx|backends\.mps|mlx_backbone|mlx_vocoder'
 
 jobs:
   lint:
@@ -89,8 +92,13 @@ jobs:
           # shellcheck disable=SC2086 # the list is split into one argument per file
           uv run pytest $APPLE_TESTS -q -rs
       # Training takes the Apple GPU path for checkpoints and memory when there is one.
-      - name: Training tests on Apple silicon
-        run: uv run pytest tests/train -m "not model and not slow" -q -rs
+      - name: Training and Apple GPU tests
+        run: |
+          # test_scaffold.py quotes the pattern itself.
+          guarded=$(git grep -lE "$APPLE_GUARD" -- 'tests/*test_*.py' ':!tests/test_scaffold.py')
+          echo "$guarded"
+          # shellcheck disable=SC2086 # one argument per file
+          uv run pytest tests/train $guarded -m "not model and not slow" -q -rs
 
   # The one result that has to pass, whichever machines the tests ran on.
   test:

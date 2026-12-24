@@ -1,6 +1,6 @@
 """Batched T3 decoding for up to four compatible requests per forward.
 
-Micro-batching (FR-2.7) advances several requests through the T3 backbone
+Micro-batching advances several requests through the T3 backbone
 together. Requests in one batch must share the same language and system:
 the synthesizer has one active LoRA adapter and one text-row set per language,
 and ``base`` vs ``ft`` use different tokenizers and text rows, so a mixed

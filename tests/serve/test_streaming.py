@@ -1,4 +1,4 @@
-"""The PRD section 12 streaming test: length and boundary behaviour."""
+"""Streamed audio: total length and behaviour at chunk boundaries."""
 
 from __future__ import annotations
 

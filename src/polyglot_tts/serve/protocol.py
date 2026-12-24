@@ -1,9 +1,8 @@
 """Wire protocol models for the ``/v1/stream`` WebSocket endpoint.
 
-The shapes follow the PRD (section 9): a pydantic v2 discriminated union on
-the ``type`` field for each direction. Client messages select a synthesis
-request or a cancellation; server messages announce the stream, its end, or
-an error.
+Each direction is a pydantic v2 discriminated union on the ``type`` field.
+Client messages select a synthesis request or a cancellation; server messages
+announce the stream, its end, or an error.
 """
 
 from __future__ import annotations

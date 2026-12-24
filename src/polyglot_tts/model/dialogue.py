@@ -1,4 +1,4 @@
-"""Two-voice dialogue rendering from a YAML script (FR-2.5).
+"""Two-voice dialogue rendering from a YAML script.
 
 A script is a YAML mapping with ``turns``; every turn has a preset voice id
 (``voice`` or ``voice_id``), a target ``language`` and ``text``, plus optional

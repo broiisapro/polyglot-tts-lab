@@ -3,7 +3,7 @@
 `inject_adapter_in_model` mutates `t3.tfmr` in place and returns the bare
 model, so this module keeps a small controller that walks the injected
 `BaseTunerLayer`s to enable, disable and switch adapters. The adapter directory
-follows the PRD format: `lora/`, `text_rows.safetensors` and `meta.json`.
+holds `lora/`, `text_rows.safetensors` and `meta.json`.
 """
 
 from __future__ import annotations

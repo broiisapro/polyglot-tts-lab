@@ -6,6 +6,7 @@ import importlib
 import json
 import sys
 import types
+import weakref
 import zlib
 from pathlib import Path
 from typing import Any
@@ -156,11 +157,14 @@ def test_faster_whisper_starts_every_retry_from_the_same_seed(
 ) -> None:
     """The library reads its seed once per loaded model, so a used model is replaced."""
     events: list[str] = []
+    loaded: list[weakref.ref[Any]] = []
     needs_retry = iter([False, True, False, False])
 
     class FakeWhisperModel:
         def __init__(self, *_args: Any, **_kwargs: Any) -> None:
             events.append("load")
+            assert not [model for model in loaded if model() is not None], "two models in memory"
+            loaded.append(weakref.ref(self))
             self.model = None
 
         def generate_with_fallback(self, *_args: Any) -> tuple[Any, float, float, float]:

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import json
 import os
 import shutil
 import subprocess
@@ -456,3 +457,70 @@ def test_space_readme_documents_startup_loading_and_zerogpu_torch() -> None:
     assert "ZeroGPU" in readme
     assert "--no-deps" in readme
     assert "app startup" in readme
+
+
+def language_and_textbox(demo: Any) -> tuple[Any, Any]:
+    language = next(
+        component
+        for component in demo.blocks.values()
+        if isinstance(component, gr.Dropdown) and component.label == "Language"
+    )
+    textbox = next(
+        component for component in demo.blocks.values() if isinstance(component, gr.Textbox)
+    )
+    return language, textbox
+
+
+def test_languages_are_offered_by_name() -> None:
+    demo, _ = make_demo()
+    language, _textbox = language_and_textbox(demo)
+    names = [name for name, _value in language.choices]
+    assert names == [
+        "Punjabi",
+        "Tamil",
+        "Bengali",
+        "Urdu",
+        "Persian",
+        "Ukrainian",
+        "Vietnamese",
+        "Romanian",
+    ]
+
+
+def test_a_visitor_can_press_speak_without_typing() -> None:
+    demo, backend = make_demo()
+    _language, textbox = language_and_textbox(demo)
+    assert textbox.value == space.EXAMPLES["pa"]
+    assert backend.synthesize(textbox.value, "pa", "default").sample_rate == 24000
+
+
+def test_examples_are_the_committed_fleurs_sentences() -> None:
+    rows = [
+        json.loads(line)
+        for line in (SPACE_DIR.parent / "bench" / "texts.jsonl").read_text("utf-8").splitlines()
+        if line.strip()
+    ]
+    known = {(row["lang"], row["text"]) for row in rows}
+    assert tuple(space.EXAMPLES) == tuple(space.LANGUAGES)
+    for language, text in space.EXAMPLES.items():
+        assert (language, text) in known, language
+        assert len(text) <= space.MAX_TEXT_CHARS
+
+
+def test_the_box_follows_the_language_and_keeps_typed_text() -> None:
+    urdu = space.text_for_language("ur", space.EXAMPLES["pa"])
+    assert urdu == (space.EXAMPLES["ur"], True)
+    assert space.text_for_language("ta", "") == (space.EXAMPLES["ta"], False)
+    assert space.text_for_language("fa", "my own words") == ("my own words", True)
+
+
+def test_changing_the_language_updates_the_box() -> None:
+    demo, _ = make_demo()
+    language, textbox = language_and_textbox(demo)
+    handlers = [
+        fn for fn in demo.fns.values() if textbox in fn.outputs and language in fn.inputs
+    ]
+    assert len(handlers) == 1
+    update = handlers[0].fn("ur", space.EXAMPLES["pa"])
+    assert update["value"] == space.EXAMPLES["ur"]
+    assert update["rtl"] is True

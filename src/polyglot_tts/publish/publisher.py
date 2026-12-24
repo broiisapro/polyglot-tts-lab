@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import json
 import os
+import warnings
 from dataclasses import dataclass
 from pathlib import Path
 
-from huggingface_hub import CommitOperationAdd, HfApi
+import httpx
+from huggingface_hub import CommitOperationAdd, HfApi, get_token
 
 from polyglot_tts.publish.card import (
     DEFAULT_LANGUAGES_DIR,
@@ -36,6 +38,29 @@ class PublishResult:
     card: str
     dry_run: bool
     out: Path | None
+    token_source: str
+
+
+def find_token() -> tuple[str | None, str]:
+    """The Hugging Face token and where it came from: ``HF_TOKEN``, then the saved login."""
+    token = os.environ.get("HF_TOKEN", "").strip()
+    if token:
+        return token, "HF_TOKEN"
+    token = (get_token() or "").strip()
+    if token:
+        return token, "saved login"
+    return None, "none"
+
+
+def _account_name(api: HfApi) -> str:
+    try:
+        return str(api.whoami()["name"])
+    except (OSError, ValueError, KeyError, httpx.HTTPError) as error:
+        # The underlying message is dropped so that nothing about the token is echoed.
+        raise PublishError(
+            f"could not look up the signed-in Hugging Face account ({type(error).__name__}); "
+            "set HF_USER or pass --repo-id"
+        ) from None
 
 
 def publish_adapters(
@@ -51,19 +76,35 @@ def publish_adapters(
 ) -> PublishResult:
     """Build the plan and card; upload them unless ``dry_run`` is set.
 
-    ``HF_TOKEN`` is read from the process environment only; ``.env`` files are
-    never opened here. A dry run writes ``README.md`` and ``upload-plan.json``
-    into ``out`` and never constructs a Hub client.
+    The token is ``HF_TOKEN`` from the environment, else the login saved by
+    ``hf auth login``; ``.env`` files are never opened here, and the token is
+    never printed or written. Without ``repo_id`` or ``HF_USER`` the repository
+    goes under the signed-in account. A dry run writes ``README.md`` and
+    ``upload-plan.json`` into ``out`` and uploads nothing; its only request is
+    that account lookup, and only when it needs the name.
     """
-    resolved_repo = resolve_repo_id(repo_id, require_real=not dry_run)
-    token: str | None = None
-    if not dry_run:
-        token = os.environ.get("HF_TOKEN", "").strip()
-        if not token:
-            raise PublishError(
-                "HF_TOKEN is not set in the environment; export a Hugging Face "
-                "write token before publishing"
-            )
+    token, token_source = find_token()
+    if not dry_run and token is None:
+        raise PublishError(
+            "not signed in to Hugging Face: run `hf auth login` or set HF_TOKEN "
+            "to a token with write access"
+        )
+    api: HfApi | None = None if dry_run else HfApi(token=token)
+
+    def account() -> str | None:
+        nonlocal api
+        if token is None:
+            return None
+        api = api or HfApi(token=token)
+        try:
+            return _account_name(api)
+        except PublishError as error:
+            if not dry_run:
+                raise
+            warnings.warn(str(error), stacklevel=2)
+            return None
+
+    resolved_repo = resolve_repo_id(repo_id, account=account, require_real=not dry_run)
     plan = build_plan(
         repo_id=resolved_repo, adapters_dir=Path(adapters_dir), tokenizer_dir=Path(tokenizer_dir)
     )
@@ -94,10 +135,16 @@ def publish_adapters(
             json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True) + "\n",
             encoding="utf-8",
         )
-        return PublishResult(repo_id=resolved_repo, plan=plan, card=card, dry_run=True, out=out)
+        return PublishResult(
+            repo_id=resolved_repo,
+            plan=plan,
+            card=card,
+            dry_run=True,
+            out=out,
+            token_source=token_source,
+        )
 
-    assert token is not None
-    api = HfApi(token=token)
+    assert api is not None
     api.create_repo(repo_id=resolved_repo, repo_type="model", exist_ok=True)
     operations = [
         CommitOperationAdd(path_in_repo=item.repo_path, path_or_fileobj=str(item.source))
@@ -112,4 +159,11 @@ def publish_adapters(
         operations=operations,
         commit_message="Publish adapters, tokenizer and model card",
     )
-    return PublishResult(repo_id=resolved_repo, plan=plan, card=card, dry_run=False, out=None)
+    return PublishResult(
+        repo_id=resolved_repo,
+        plan=plan,
+        card=card,
+        dry_run=False,
+        out=None,
+        token_source=token_source,
+    )

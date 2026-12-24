@@ -53,6 +53,14 @@ def fixture_eval_table_lines() -> list[str]:
     return [line for line in section.splitlines() if line.strip()]
 
 
+@pytest.fixture(autouse=True)
+def no_login(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No token, user name or saved Hugging Face login from the machine running the tests."""
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.delenv("HF_USER", raising=False)
+    monkeypatch.setattr(publisher, "get_token", lambda: None)
+
+
 class FakeHfApi:
     instances: list[FakeHfApi] = []
 
@@ -61,6 +69,10 @@ class FakeHfApi:
         self.kwargs = kwargs
         self.calls: list[tuple[str, dict[str, Any]]] = []
         FakeHfApi.instances.append(self)
+
+    def whoami(self) -> dict[str, str]:
+        self.calls.append(("whoami", {}))
+        return {"name": "signed-in-user"}
 
     def create_repo(self, **kwargs: Any) -> None:
         self.calls.append(("create_repo", kwargs))
@@ -317,3 +329,143 @@ def test_plan_requires_every_loader_file(tmp_path: Path) -> None:
     (tokenizer / "added_tokens.json").unlink()
     with pytest.raises(publish_plan.PublishError, match="added_tokens.json"):
         publish_plan.build_plan(repo_id=REPO_ID, adapters_dir=adapters, tokenizer_dir=tokenizer)
+
+
+SIGNED_IN_REPO = "signed-in-user/polyglot-tts-lab-adapters"
+
+
+def publish(tmp_path: Path, repo_id: str | None = None) -> publisher.PublishResult:
+    adapters, tokenizer = workspace(tmp_path)
+    return publisher.publish_adapters(
+        repo_id=repo_id,
+        adapters_dir=adapters,
+        tokenizer_dir=tokenizer,
+        results=FIXTURE_RESULTS,
+    )
+
+
+def dry_run_cli(tmp_path: Path) -> Any:
+    adapters, tokenizer = workspace(tmp_path)
+    return runner.invoke(
+        app,
+        [
+            "publish-adapters",
+            "--dry-run",
+            "--out",
+            str(tmp_path / "out"),
+            "--adapters-dir",
+            str(adapters),
+            "--tokenizer-dir",
+            str(tokenizer),
+            "--results",
+            str(FIXTURE_RESULTS),
+        ],
+    )
+
+
+@pytest.fixture
+def fake_hub(monkeypatch: pytest.MonkeyPatch) -> list[FakeHfApi]:
+    FakeHfApi.instances = []
+    monkeypatch.setattr(publisher, "HfApi", FakeHfApi)
+    return FakeHfApi.instances
+
+
+@pytest.mark.parametrize(
+    ("environment", "saved", "used"),
+    [
+        ("hf_from_env", "hf_from_login", "hf_from_env"),
+        (None, "hf_from_login", "hf_from_login"),
+    ],
+)
+def test_token_comes_from_environment_then_saved_login(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fake_hub: list[FakeHfApi],
+    environment: str | None,
+    saved: str,
+    used: str,
+) -> None:
+    if environment:
+        monkeypatch.setenv("HF_TOKEN", environment)
+    monkeypatch.setattr(publisher, "get_token", lambda: saved)
+    publish(tmp_path, repo_id=REPO_ID)
+    assert [api.token for api in fake_hub] == [used]
+
+
+def test_neither_token_nor_saved_login_says_how_to_sign_in(
+    tmp_path: Path, fake_hub: list[FakeHfApi]
+) -> None:
+    with pytest.raises(publish_plan.PublishError, match="hf auth login"):
+        publish(tmp_path, repo_id=REPO_ID)
+    assert fake_hub == []
+
+
+def test_repo_belongs_to_signed_in_user_when_no_name_is_given(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_hub: list[FakeHfApi]
+) -> None:
+    monkeypatch.setattr(publisher, "get_token", lambda: "hf_from_login")
+    result = publish(tmp_path)
+    assert result.repo_id == SIGNED_IN_REPO
+    assert ("whoami", {}) in fake_hub[0].calls
+
+
+def test_hf_user_is_used_without_asking_the_hub(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_hub: list[FakeHfApi]
+) -> None:
+    monkeypatch.setattr(publisher, "get_token", lambda: "hf_from_login")
+    monkeypatch.setenv("HF_USER", "test-user")
+    assert publish(tmp_path).repo_id == REPO_ID
+    assert ("whoami", {}) not in fake_hub[0].calls
+
+
+def test_failed_account_lookup_is_a_clear_error_without_the_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class OfflineApi(FakeHfApi):
+        def whoami(self) -> dict[str, str]:
+            raise OSError("no connection for hf_from_login")
+
+    monkeypatch.setattr(publisher, "HfApi", OfflineApi)
+    monkeypatch.setattr(publisher, "get_token", lambda: "hf_from_login")
+    with pytest.raises(publish_plan.PublishError, match="--repo-id") as caught:
+        publish(tmp_path)
+    assert "hf_from_login" not in str(caught.value)
+
+
+def test_dry_run_names_the_signed_in_account_and_never_the_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fake_hub: list[FakeHfApi]
+) -> None:
+    monkeypatch.setattr(publisher, "get_token", lambda: "hf_from_login")
+    result = dry_run_cli(tmp_path)
+    assert result.exit_code == 0, result.output
+    assert "account=signed-in-user" in result.output
+    assert "token=saved login" in result.output
+    assert [call for call, _ in fake_hub[0].calls] == ["whoami"]
+    written = "".join(path.read_text(encoding="utf-8") for path in (tmp_path / "out").iterdir())
+    assert "hf_from_login" not in written + result.output
+
+
+def test_dry_run_without_a_login_leaves_the_account_open(
+    tmp_path: Path, fake_hub: list[FakeHfApi]
+) -> None:
+    result = dry_run_cli(tmp_path)
+    assert result.exit_code == 0, result.output
+    assert "account=<hf-user>" in result.output
+    assert "token=none" in result.output
+    assert fake_hub == []
+
+
+def test_dry_run_still_writes_its_files_when_the_account_lookup_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class OfflineApi(FakeHfApi):
+        def whoami(self) -> dict[str, str]:
+            raise OSError("no connection")
+
+    monkeypatch.setattr(publisher, "HfApi", OfflineApi)
+    monkeypatch.setattr(publisher, "get_token", lambda: "hf_from_login")
+    with pytest.warns(UserWarning, match="could not look up"):
+        result = dry_run_cli(tmp_path)
+    assert result.exit_code == 0, result.output
+    assert "account=<hf-user>" in result.output
+    assert (tmp_path / "out" / "upload-plan.json").is_file()

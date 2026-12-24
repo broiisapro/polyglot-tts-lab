@@ -87,8 +87,10 @@ def fake_evaluation(
             adapter,
             rule=int(str(rule)) if str(rule).isdigit() else rule,
             ft_cer=0.2,
-            backend=kwargs["asr"] or "mlx",
+            backend=kwargs.get("asr") or "mlx",
         )
+        lines = items.read_text(encoding="utf-8").splitlines()
+        summary = summary.model_copy(update={"n_utts": len([line for line in lines if line])})
         out.write_text(summary.model_dump_json(indent=2) + "\n", encoding="utf-8")
         return 0
 

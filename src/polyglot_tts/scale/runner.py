@@ -12,6 +12,7 @@ from polyglot_tts.cloud import results as cloud_results
 from polyglot_tts.cloud import scale as cloud_scale
 from polyglot_tts.config import (
     ModelConfig,
+    TrainConfig,
     load_language_config,
     load_model_config,
     load_train_config,
@@ -22,6 +23,7 @@ from polyglot_tts.eval import cli as eval_cli
 from polyglot_tts.eval.scaling import ScalingPoint
 from polyglot_tts.model import loader as model_loader
 from polyglot_tts.model.repetition import normalize_repetition_stop
+from polyglot_tts.scale.finished import finished_steps
 from polyglot_tts.scale.session import language_lock
 from polyglot_tts.train import dataset as train_dataset
 from polyglot_tts.train import precompute as train_precompute
@@ -181,6 +183,61 @@ def run_local_scale(
     )
 
 
+def _train_adapter(
+    lang: str,
+    train_config: TrainConfig,
+    model_config: ModelConfig,
+    manifest_paths: list[Path],
+    manifest_sha: str,
+    steps: int,
+    *,
+    device: str,
+    cache_dir: Path,
+    adapter_dir: Path,
+    runs_dir: Path,
+    tokenizer_dir: Path,
+) -> int:
+    """Precompute, train one adapter and return the steps it took."""
+    bundle = model_loader.load_chatterbox(model_config, device=device)
+    train_precompute.precompute_language(
+        bundle,
+        manifest_paths,
+        cache_dir,
+        model_config.revision,
+    )
+    rows = train_dataset.load_manifests(manifest_paths)
+    train_rows = [row for row in rows if getattr(row, "split", None) == "train"]
+    val_rows = [row for row in rows if getattr(row, "split", None) == "val"]
+    train_samples = train_dataset.load_samples(cache_dir, train_rows)
+    val_samples = train_dataset.load_samples(cache_dir, val_rows)
+    model = train_trainer.build_trainable_model(train_config, model_config, bundle, tokenizer_dir)
+    run_dir = train_trainer.new_run_dir(runs_dir, lang)
+    trainer = train_trainer.Trainer(
+        model,
+        train_config,
+        run_dir,
+        adapter_dir=adapter_dir,
+        manifest_sha256=manifest_sha,
+        max_steps=steps,
+    )
+    metrics_path = run_dir / "metrics.jsonl"
+    printed_timing = [False]
+    stop_watch = threading.Event()
+    watcher = threading.Thread(
+        target=_watch_first_100,
+        args=(metrics_path, stop_watch, printed_timing),
+        daemon=True,
+    )
+    watcher.start()
+    try:
+        train_result = trainer.train(train_samples, val_samples)
+    finally:
+        stop_watch.set()
+        watcher.join(timeout=1.0)
+    _print_first_100_if_ready(metrics_path, printed_timing)
+    return int(getattr(train_result, "steps", steps) or steps)
+
+
 def _run_local_scale_unlocked(
     lang: str,
     hours: float,
@@ -261,45 +318,30 @@ def _run_local_scale_unlocked(
         artifacts_root / "adapters" / "scale" / f"{lang}-{cloud_scale.format_hours(effective)}h"
     )
 
-    bundle = model_loader.load_chatterbox(model_config, device=selected_device)
-    train_precompute.precompute_language(
-        bundle,
-        manifest_paths,
-        cache_dir,
-        model_config.revision,
-    )
     manifest_sha = train_dataset.manifest_sha256(manifest_paths)
-    rows = train_dataset.load_manifests(manifest_paths)
-    train_rows = [row for row in rows if getattr(row, "split", None) == "train"]
-    val_rows = [row for row in rows if getattr(row, "split", None) == "val"]
-    train_samples = train_dataset.load_samples(cache_dir, train_rows)
-    val_samples = train_dataset.load_samples(cache_dir, val_rows)
-    model = train_trainer.build_trainable_model(train_config, model_config, bundle, tokenizer_dir)
-    run_dir = train_trainer.new_run_dir(artifacts_root / "runs", lang)
-    trainer = train_trainer.Trainer(
-        model,
-        train_config,
-        run_dir,
-        adapter_dir=adapter_dir,
+    result_steps = finished_steps(
+        adapter_dir,
+        artifacts_root / "runs" / lang,
         manifest_sha256=manifest_sha,
+        config=train_config,
         max_steps=steps,
     )
-    metrics_path = run_dir / "metrics.jsonl"
-    printed_timing = [False]
-    stop_watch = threading.Event()
-    watcher = threading.Thread(
-        target=_watch_first_100,
-        args=(metrics_path, stop_watch, printed_timing),
-        daemon=True,
-    )
-    watcher.start()
-    try:
-        train_result = trainer.train(train_samples, val_samples)
-    finally:
-        stop_watch.set()
-        watcher.join(timeout=1.0)
-    _print_first_100_if_ready(metrics_path, printed_timing)
-    result_steps = int(getattr(train_result, "steps", steps) or steps)
+    if result_steps is not None:
+        print(f"TRAINED ALREADY {adapter_dir}: {result_steps} steps, going on to scoring")
+    else:
+        result_steps = _train_adapter(
+            lang,
+            train_config,
+            model_config,
+            manifest_paths,
+            manifest_sha,
+            steps,
+            device=selected_device,
+            cache_dir=cache_dir,
+            adapter_dir=adapter_dir,
+            runs_dir=artifacts_root / "runs",
+            tokenizer_dir=tokenizer_dir,
+        )
 
     summary_path = (
         artifacts_root / "eval" / "scaling" / f"{lang}-{cloud_scale.format_hours(effective)}h.json"

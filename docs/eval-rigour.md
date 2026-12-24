@@ -269,11 +269,11 @@ per-cell `input_source`, SNR math, MP3 and resampling round-trip lengths, the
 JSON schema and report table, and a small real-Perth CPU run on a 2 s 1000 Hz
 sine (watermarked score ≥ 0.5, clean score < 0.5).
 
-## Planted-bug audit of the Phase 2 evaluation pipeline
+## Planted-bug audit of the later evaluation additions
 
 Each bug below was planted temporarily in the working tree, the relevant test
 files were run to confirm a named test fails, and the mutation was reverted
-before committing. This repeats the Epic 01 planted-bug audit for the Phase 2
+before committing. This repeats the first planted-bug audit for the later
 evaluation additions (multi-seed evaluation, code-switching, watermark study
 and full-set leakage coverage).
 

@@ -21,6 +21,15 @@ repository's fake-engine server on an ephemeral port:
 - **Busy:** a second `synthesize` while a request is active answers `error`
   code `busy` for the new id while the active request completes.
 
+## Rough conversations
+
+`rough_server.py` is shared by each plugin's `tests/test_rough_conversation.py`:
+the same server on a fixed address that can be stopped and started again, a
+proxy that drops connections without a closing handshake, and checks for audio,
+sockets and tasks. Those tests cover interruptions, quick turns, replies with
+nothing to say, a change of language, a server that goes away or is slow, and
+closing while audio is arriving.
+
 ## Running
 
 Both plugins run this suite as part of their own test command via

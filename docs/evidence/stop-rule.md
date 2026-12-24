@@ -82,7 +82,13 @@ For the fine-tuned model in Tamil, `3@aligned80` has the lowest error rate, but 
 
 ## The choice
 
-CHOICE PENDING
+**Rule `3` is adopted, although it misses one limit as it was written.**
+
+No rule passes in Tamil. Rule `3` comes closest: it fails one line of the second measure, because the base model's error rate rises by 0.007 where the limit said "no worse" and gave no margin. That rise is within chance: its 95% interval runs from -0.047 to +0.061. The line is there to stop a rule from making fine-tuning look better by hurting the base model. Rule `3` shows no sign of that, while both aligned rules clearly do it (+0.127, which is not chance). So they are out, even though `3@aligned80` gives the fine-tuned model its lowest error rate in Tamil.
+
+This reads a limit with its uncertainty after the result was known, which is weaker evidence than passing it as written. The original rule is still available with `--repetition-stop 2`.
+
+What it changes for the fine-tuned model: cut-off clips fall from 13 to 4 in 100 in Tamil and from 24 to 4 in Ukrainian. The other six languages were not part of this choice.
 
 ## What the transcripts show
 

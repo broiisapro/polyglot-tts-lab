@@ -7,7 +7,7 @@ There were two complete training runs of all eight languages, both on the same M
 | Results | `results/first-run/` | `results/eval/` |
 | Rule that ends speech | one sound repeated twice | one sound repeated twice, ignored in the first 15 speech tokens |
 
-Both used the same 100 FLEURS test recordings per language, the same voice, the same seeds and the same Whisper large-v3 weights. **The final adapters haven't been measured with a gentler stop rule in all languages yet.** So far there is only Ukrainian, in `results/eval-repetition3/`. When a rule is chosen and all eight are measured with it, a third column belongs here.
+Both used the same 100 FLEURS test recordings per language, the same voice, the same seeds and the same Whisper large-v3 weights. **The final adapters haven't been measured with a gentler stop rule in all languages yet.** So far there are only Ukrainian and Tamil, in `results/eval-repetition3/`, and [a limit of three repeats was chosen](stop-rule.md). When all eight are measured with it, a third column belongs here.
 
 ## Error rates
 

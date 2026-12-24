@@ -87,6 +87,9 @@ def publish_adapters(
     and ``upload-plan.json`` into ``out`` and uploads nothing; its only request is
     that account lookup, and only when it needs the name.
     """
+    # A missing option can be known before anything is looked up.
+    if dry_run and out is None:
+        raise PublishError("--out <dir> is required with --dry-run")
     token, token_source = find_token()
     if not dry_run and token is None:
         raise PublishError(
@@ -130,8 +133,7 @@ def publish_adapters(
         raise PublishError(f"could not build the model card: {error}") from error
 
     if dry_run:
-        if out is None:
-            raise PublishError("--out <dir> is required with --dry-run")
+        assert out is not None
         out = Path(out)
         out.mkdir(parents=True, exist_ok=True)
         (out / CARD_FILENAME).write_text(card, encoding="utf-8")

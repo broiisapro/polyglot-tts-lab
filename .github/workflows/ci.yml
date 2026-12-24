@@ -61,7 +61,7 @@ jobs:
         run: |
           ignore=()
           for path in $APPLE_TESTS; do ignore+=("--ignore=$path"); done
-          uv run pytest -m "not model and not slow" -q -rs --durations=15 "${ignore[@]}"
+          uv run pytest -m "not model and not slow" -q -rfEs --durations=15 "${ignore[@]}"
       - name: Space tests
         run: uv run pytest space/tests -q
       - name: No tracked MOS keys
@@ -90,7 +90,7 @@ jobs:
         run: |
           uv run python -c 'import coremltools'
           # shellcheck disable=SC2086 # the list is split into one argument per file
-          uv run pytest $APPLE_TESTS -q -rs
+          uv run pytest $APPLE_TESTS -q -rfEs
       # Training takes the Apple GPU path for checkpoints and memory when there is one.
       - name: Training and Apple GPU tests
         run: |
@@ -98,7 +98,7 @@ jobs:
           guarded=$(git grep -lE "$APPLE_GUARD" -- 'tests/*test_*.py' ':!tests/test_scaffold.py')
           echo "$guarded"
           # shellcheck disable=SC2086 # one argument per file
-          uv run pytest tests/train $guarded -m "not model and not slow" -q -rs
+          uv run pytest tests/train $guarded -m "not model and not slow" -q -rfEs
 
   # The one result that has to pass, whichever machines the tests ran on.
   test:

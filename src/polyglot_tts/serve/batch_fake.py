@@ -139,8 +139,11 @@ class _FakeBatchSession:
 class BatchingFakeSynthesizer(FakeSynthesizer):
     """FakeSynthesizer with a deterministic batched streaming session."""
 
-    def __init__(self, record: bool = False, token_delay_s: float = 0.0) -> None:
+    def __init__(
+        self, record: bool = False, token_delay_s: float = 0.0, *, mixes_languages: bool = False
+    ) -> None:
         super().__init__(record=record, token_delay_s=token_delay_s)
+        self.mixes_languages = mixes_languages
         self.batches: list[list[SynthRequest]] = []
 
     def start_batch(

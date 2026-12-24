@@ -70,6 +70,9 @@ class MlxBatchDecoder:
     def gen_ref_for(self, index: int) -> dict[str, Any]:
         return self._members[index].gen_ref
 
+    def tokens_for(self, index: int) -> list[int]:
+        return list(self._members[index].tokens)
+
     @property
     def has_active(self) -> bool:
         return bool(self._first) or bool(self._active())

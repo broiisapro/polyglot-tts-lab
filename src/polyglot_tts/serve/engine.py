@@ -250,15 +250,6 @@ class _JobQueue:
         return selected
 
 
-def _batch_key(job: StreamJob) -> tuple[str, str, int, int]:
-    return (
-        job.request.language,
-        job.request.system,
-        job.first_chunk_tokens,
-        job.chunk_tokens,
-    )
-
-
 class Engine:
     """A bounded-queue, single-worker wrapper around one synthesizer."""
 
@@ -282,6 +273,7 @@ class Engine:
         self._start_batch: Callable[..., Any] | None = (
             start_batch if callable(start_batch) else None
         )
+        self._mixes_languages = bool(getattr(synthesizer, "mixes_languages", False))
         self._start_timeout_s = start_timeout_s
         self._stop_timeout_s = stop_timeout_s
         self._sample_rate = int(synthesizer.sample_rate)
@@ -296,6 +288,13 @@ class Engine:
         self._error: BaseException | None = None
         self._languages: tuple[str, ...] = ()
         self._voices: tuple[str, ...] = ()
+
+    def _batch_key(self, job: StreamJob) -> tuple[object, ...]:
+        """Requests with the same key can share a batch."""
+        chunks = (job.first_chunk_tokens, job.chunk_tokens)
+        if self._mixes_languages:
+            return chunks
+        return (job.request.language, job.request.system, *chunks)
 
     @property
     def sample_rate(self) -> int:
@@ -319,8 +318,8 @@ class Engine:
 
     @property
     def decoder(self) -> str:
-        """What runs the speech transformer; batches always use PyTorch."""
-        if self._batching > 1 and self._start_batch is not None:
+        """What runs the speech transformer; only MLX can mix languages in a batch."""
+        if self._batching > 1 and self._start_batch is not None and not self._mixes_languages:
             return "torch"
         return str(getattr(self._synth, "decoder", "torch"))
 
@@ -464,7 +463,7 @@ class Engine:
                 if self._batching > 1 and self._start_batch is not None:
                     batch = [
                         job,
-                        *jobs.take_compatible(job, self._batching - 1, key=_batch_key),
+                        *jobs.take_compatible(job, self._batching - 1, key=self._batch_key),
                     ]
                     if not self._claim(batch):
                         for member in batch:
@@ -605,7 +604,7 @@ class Engine:
                 if admit_fn is not None and bool(getattr(session, "accepting_admissions", True)):
                     capacity = self._batching - len(jobs_by_slot)
                     if capacity > 0:
-                        candidates = queue.take_compatible(anchor, capacity, key=_batch_key)
+                        candidates = queue.take_compatible(anchor, capacity, key=self._batch_key)
                         if candidates:
                             if not self._claim(candidates):
                                 for member in candidates:

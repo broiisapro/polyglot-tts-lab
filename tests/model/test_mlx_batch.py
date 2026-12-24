@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import torch
 
+from polyglot_tts.errors import UnsupportedLanguageError
 from polyglot_tts.model import generate
 from polyglot_tts.model.batch import MAX_BATCH_SIZE, BatchedDecoder
 from polyglot_tts.model.mlx_backbone import MlxBackbone, MlxWeights, step_together
@@ -120,7 +121,7 @@ def test_leaving_makes_room_and_disturbs_nobody(synth: ChatterboxSynth) -> None:
 def test_a_request_that_cannot_start_leaves_the_batch_alone(synth: ChatterboxSynth) -> None:
     expected = alone(synth, MIXED[2])
     decoder = MlxBatchDecoder(synth, [MIXED[2]])
-    with pytest.raises(ValueError, match="no fine-tuned adapter"):
+    with pytest.raises(UnsupportedLanguageError, match="no fine-tuned adapter"):
         decoder.admit(SynthRequest(text="வணக்கம்", language="ta", system="ft"))
     assert finish(decoder, {}) == {0: expected}
 

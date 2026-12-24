@@ -41,7 +41,7 @@ from polyglot_tts.cloud.scale import (
 )
 from polyglot_tts.config import LANGUAGES
 
-app = typer.Typer(help="Plan and run the Phase 3 cloud-GPU scaling curve.")
+app = typer.Typer(help="Plan and run the cloud-GPU scaling curve.")
 USAGE_EXIT = 2
 RUNTIME_EXIT = 1
 DEFAULT_SPEND_LEDGER = cloud_guard.DEFAULT_SPEND_LEDGER

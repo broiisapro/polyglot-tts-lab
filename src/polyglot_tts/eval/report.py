@@ -17,6 +17,7 @@ from polyglot_tts.config import LANGUAGES, EvalConfig, load_eval_config
 from polyglot_tts.eval.codeswitch import CodeSwitchResult
 from polyglot_tts.eval.dialogue import DialogueResult
 from polyglot_tts.eval.scaling import ScalingPoint, load_scaling_points
+from polyglot_tts.eval.speaker import MIN_SCORER_S
 from polyglot_tts.eval.watermark import WatermarkResult
 from polyglot_tts.schemas import BenchReport, EvalSummary, MosResult, SystemMetrics
 
@@ -786,7 +787,7 @@ def _short_output_section(results_dir: Path, summaries: dict[str, EvalSummary]) 
     lines = [
         "## Short outputs",
         "",
-        "Counts of unpadded outputs shorter than 0.100 s per system.",
+        f"Counts of unpadded outputs shorter than {MIN_SCORER_S:.1f} s per system.",
         "",
         "| Language | GT | Base | FT |",
         "|---|---|---|---|",

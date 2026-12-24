@@ -43,5 +43,5 @@ def run_publish_adapters(
     else:
         typer.echo(
             f"PUBLISHED repo={result.repo_id} languages={len(result.plan.languages)} "
-            f"files={files + 1}"
+            f"files={files + 2}"
         )

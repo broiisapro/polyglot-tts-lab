@@ -224,7 +224,7 @@ AI coding agents wrote most of the code, tests and documentation in this reposit
 **What the agents got wrong, and how it came out**
 
 - The trainer kept the last checkpoint instead of the best one, and training text had lost its punctuation. The audit found both.
-- One of the fixes after that audit made things worse. Training started each clip with one start marker, while the model generates speech after two. The first retrained language, Ukrainian, went from an error rate of 0.179 to 0.318. Comparing it with the old model exposed the fault, and with the fix it came back to 0.181. (These three were measured before the change to the rule in the last point below, so they don't match the results table.)
+- One of the fixes after that audit made things worse. Training started each clip with one start marker, while the model generates speech after two. The first retrained language, Ukrainian, went from an error rate of 0.179 to 0.318. Comparing it with the old model exposed the fault. With that and a second fault fixed, it came back to 0.181. (These three were measured before the change to the rule in the last point below, so they don't match the results table.)
 - Half-precision training was 1.44 times faster, but its validation loss was 2.28% worse against a limit of 2%, so it wasn't used.
 - Many clips were cut off in the middle of a sentence, in the base model and the fine-tuned one alike. The cause was a rule in the base code that stops speech as soon as one sound repeats.
 

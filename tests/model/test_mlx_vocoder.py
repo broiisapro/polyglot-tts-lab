@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -9,6 +10,8 @@ import pytest
 import torch
 
 from polyglot_tts.model.mlx_vocoder import MlxMelSolver
+from polyglot_tts.types import SynthRequest
+from tests.model.test_early_repetition_eos import _make_multilingual_synth
 from tests.model.tiny_s3gen import MEL_CHANNELS, build_tiny_s3gen
 
 pytest.importorskip("mlx.core")
@@ -82,3 +85,39 @@ def test_the_whole_flow_uses_mlx_only_while_installed(monkeypatch: pytest.Monkey
     assert "solve_euler" not in vars(flow.decoder)
     assert torch.equal(mel(), expected)
     assert calls == [1]
+
+
+def test_offline_and_streamed_speech_use_the_solver(tmp_path: Path) -> None:
+    synth = _make_multilingual_synth(tmp_path)
+    flow, *_ = build_tiny_s3gen()
+    synth.s3gen.flow = flow
+    assert synth._choose_mel_solver() is None, "PyTorch decoding keeps the PyTorch vocoder"
+
+    synth.decoder = "mlx"
+    solver = synth._choose_mel_solver()
+    assert isinstance(solver, MlxMelSolver)
+    synth.decoder = "torch"
+    synth._mel_solver = solver
+    during: list[bool] = []
+    original = synth.s3gen.inference
+
+    def inference(*args: Any, **kwargs: Any) -> Any:
+        during.append("solve_euler" in vars(flow.decoder))
+        return original(*args, **kwargs)
+
+    synth.s3gen.inference = inference
+    request = SynthRequest(text="ਸਤ ਸ੍ਰੀ", language="pa", seed=1)
+    synth.synthesize(request)
+    offline = len(during)
+    assert list(synth.stream(request))
+    assert offline == 1 and len(during) > 1 and all(during)
+    assert "solve_euler" not in vars(flow.decoder)
+
+
+def test_an_unknown_network_falls_back_to_pytorch(tmp_path: Path) -> None:
+    synth = _make_multilingual_synth(tmp_path)
+    flow, *_ = build_tiny_s3gen()
+    flow.decoder.estimator.causal = False
+    synth.s3gen.flow = flow
+    synth.decoder = "mlx"
+    assert synth._choose_mel_solver() is None

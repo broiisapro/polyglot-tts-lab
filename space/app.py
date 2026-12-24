@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hugging Face Space demo for Polyglot TTS Lab (FR-2.9).
+"""Hugging Face Space demo for Polyglot TTS Lab.
 
 A Gradio demo with preset voices only, the eight target languages, a
 server-side 300-character limit, no audio input component, adapters loaded from
@@ -50,6 +50,20 @@ DEFAULT_SEED = 1337
 
 NODEPS_PREFIX = "# nodeps: "
 NODEPS_PACKAGES = ("polyglot_tts", "chatterbox")
+
+# One sentence per language, so nobody has to type a script to hear it. They are
+# FLEURS (google/fleurs, CC-BY-4.0) validation sentences, as in bench/texts.jsonl.
+EXAMPLES: dict[str, str] = {
+    "pa": "ਇਸ ਦਿਲਚਸਪ ਪਿੰਡ ਦੇ ਚਾਰੇ ਪਾਸੇ ਟਹਿਲਣ ਲਈ ਅੱਧੇ ਘੰਟੇ ਦਾ ਸਮਾਂ ਹੈ।",
+    "ta": "கார் மோதிய போது வீட்டினுள் மூன்று பேர்கள் இருந்த போதிலும் யாருக்கும் காயம் ஏற்படவில்லை",
+    "bn": "কৌতূহল উদ্দীপক গ্রামটি ভ্রমণ করতে আধ ঘন্টা সময় লাগে",
+    "ur": "سائنسدان کہتے ہیں کہ تصادم کے باعث ہونے والا دھماکہ بہت بڑا تھا",
+    "fa": "به گفته دانشمندان انفجار ناشی از این برخورد بسیار گسترده بود",
+    "uk": "у ханаані не було великих лісів тож деревина була надзвичайно дорогою",
+    "vi": "nửa giờ để đi dạo đến ngôi làng thú vị này thật xứng đáng",
+    "ro": "puterea sa omniprezentă i-a afectat pe toți de la rege la muritor de rând",
+}
+RIGHT_TO_LEFT = frozenset({"ur", "fa"})
 
 ADAPTERS_REPO_ENV = "POLYGLOT_ADAPTERS_REPO"
 ADAPTERS_REVISION_ENV = "POLYGLOT_ADAPTERS_REVISION"
@@ -402,6 +416,24 @@ else:
         return _synthesize_with_startup_backend(text, language, voice)
 
 
+def language_choices() -> list[tuple[str, str]]:
+    """Return ``(name, code)`` pairs for the language dropdown."""
+    from polyglot_tts.config import load_language_configs
+
+    configs = load_language_configs(LANGUAGES_CONFIG_DIR)
+    return [(configs[code].name, code) for code in LANGUAGES]
+
+
+def text_for_language(language: str, current: str) -> tuple[str, bool]:
+    """Return the box's text and whether it reads right to left.
+
+    An untouched example (or an empty box) is swapped for the new language's
+    example; anything the visitor typed is kept.
+    """
+    untouched = not current.strip() or current in EXAMPLES.values()
+    return EXAMPLES[language] if untouched else current, language in RIGHT_TO_LEFT
+
+
 def dropdown_values(dropdown: gr.Dropdown) -> list[str]:
     """Return the normalized values of a Gradio dropdown's choices."""
     values: list[str] = []
@@ -445,21 +477,26 @@ def build_demo(backend: DemoBackend | None = None) -> gr.Blocks:
         except ValueError as exc:
             raise gr.Error(str(exc)) from exc
 
+    def change_language(language: str, current: str) -> dict[str, Any]:
+        text, right_to_left = text_for_language(language, current)
+        return gr.update(value=text, rtl=right_to_left)
+
     with gr.Blocks(title="Polyglot TTS Lab") as demo:
         gr.Markdown(
             "# Polyglot TTS Lab\n"
-            "Type a sentence and listen to a preset-voice multilingual TTS demo "
-            "for eight languages."
+            "Pick a language and press Speak, or type your own sentence. A preset "
+            "voice reads it, in any of eight languages."
         )
         text_input = gr.Textbox(
             label="Text",
+            value=EXAMPLES[DEFAULT_LANGUAGE],
             placeholder="Type up to 300 characters",
             max_length=MAX_TEXT_CHARS,
             lines=3,
         )
         with gr.Row():
             language = gr.Dropdown(
-                choices=list(LANGUAGES), value=DEFAULT_LANGUAGE, label="Language"
+                choices=language_choices(), value=DEFAULT_LANGUAGE, label="Language"
             )
             voice = gr.Dropdown(
                 choices=list(PRESET_VOICES), value=DEFAULT_VOICE, label="Preset voice"
@@ -472,11 +509,20 @@ def build_demo(backend: DemoBackend | None = None) -> gr.Blocks:
             sources=[],
         )
         gr.Markdown(DISCLAIMER)
+        gr.Markdown(
+            "Example sentences: [FLEURS](https://huggingface.co/datasets/google/fleurs), CC-BY-4.0."
+        )
         submit.click(
             fn=speak,
             inputs=[text_input, language, voice],
             outputs=[audio_output],
             api_name="speak",
+        )
+        language.change(
+            fn=change_language,
+            inputs=[language, text_input],
+            outputs=[text_input],
+            api_visibility="private",
         )
     return demo
 

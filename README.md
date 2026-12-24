@@ -1,6 +1,6 @@
 # Polyglot TTS Lab
 
-Polyglot TTS Lab teaches an open text-to-speech model eight languages it has never seen: Punjabi, Tamil, Bengali, Urdu, Persian, Ukrainian, Vietnamese and Romanian. It does this with small LoRA adapters trained on at most three hours of public speech per language, on a single Apple M5 laptop. Every claim is measured: intelligibility (forced-language ASR round-trip CER on FLEURS, with a ground-truth floor), speaker similarity, predicted naturalness and a native-speaker MOS. Everything is served over a streaming WebSocket API whose time-to-first-audio and real-time factor are benchmarked under load.
+Polyglot TTS Lab teaches an open text-to-speech model eight languages it has never seen: Punjabi, Tamil, Bengali, Urdu, Persian, Ukrainian, Vietnamese and Romanian. It does this with small LoRA adapters trained on at most three hours of public speech per language, on a single Apple M5 laptop. Every claim is measured: intelligibility (forced-language ASR round-trip CER on FLEURS, with a ground-truth floor), speaker similarity and predicted naturalness, with blind rating kits for a native-speaker MOS. Everything is served over a streaming WebSocket API whose time-to-first-audio and real-time factor are benchmarked under load.
 
 ## Results
 
@@ -10,50 +10,58 @@ Results pending: `ptl report --readme` fills this block from the committed `resu
 
 ## Listen
 
-Sample grid (base vs fine-tuned clips for every language): <https://broiisapro.github.io/polyglot-tts-lab/>
-
-30-second demo video:
+Sample grid, base against fine-tuned for every language: <https://broiisapro.github.io/polyglot-tts-lab/>. The page shows no clips until rendered audio is committed under `site/audio/`.
 
 <!-- video -->
 
 ## Quickstart
 
-Requires Python 3.12 and [uv](https://docs.astral.sh/uv/). The first `ptl doctor`, `ptl smoke`, `-m model` or `ptl serve` run downloads the pinned weights into the Hugging Face cache (about 3.2 GB for the base model, plus ASR and scorer checkpoints).
+Requires Python 3.12 and [uv](https://docs.astral.sh/uv/). No key or account is needed for any step here.
 
 ```bash
 git clone https://github.com/broiisapro/polyglot-tts-lab.git && cd polyglot-tts-lab
 uv sync --frozen --extra mlx                       # -> exit 0
-cp .env.example .env                               # no key is required for any step below
-uv run ptl doctor                                  # -> "device: mps", "chip: Apple M5", last line "DOCTOR OK", exit 0
-uv run pytest -m "not model and not slow" -q       # -> "N passed" with 0 failed, 0 errors; exit 0
-uv run ptl data leakage-check --fixtures           # -> "LEAKAGE 0", exit 0
-uv run ptl report --check                          # -> "REPORT UP TO DATE", exit 0
-uv run ptl report --gate                           # -> "GATE PASS improved=<k>/8 mean_cer_rel_change=-<x>%", exit 0
-uv run ptl smoke                                   # -> last line "SMOKE OK", exit 0
-uv run pytest -m model -q                          # -> 0 failed; exit 0 (uses cached weights)
-uv run ptl serve --port 8000 & sleep 40            # loads model; log line "READY device=mps"
-curl -s localhost:8000/healthz                     # -> JSON with "status":"ok" and pa,ta,bn,ur,fa,uk,vi,ro
-uv run ptl say --text "ਸਤ ਸ੍ਰੀ ਅਕਾਲ, ਤੁਹਾਡਾ ਕੀ ਹਾਲ ਹੈ?" --lang pa --stream --out /tmp/pa.wav
-                                                   # -> "ttfa_ms=<int> rtf=<float> seconds=<float>", exit 0
-uv run python -c 'import soundfile as s; i=s.info("/tmp/pa.wav"); assert i.samplerate==24000 and i.channels==1 and i.duration>1'
-uv run ptl bench --concurrency 1,4,16 --requests 32 --out /tmp/bench.json --url ws://127.0.0.1:8000
-                                                   # -> table with 3 rows; "BENCH OK errors=0"; exit 0
-kill %1
-uv run ptl site build && uv run ptl site check     # -> "SITE OK 8x2x5", exit 0
-uv run ptl mos aggregate --kit fixture --ratings tests/fixtures/mos   # -> "MOS OK langs=1 raters=4 excluded=1", exit 0
 ```
 
-`ptl report`, `ptl site build` and `ptl site check` read the committed `results/` and `site/audio/` trees. `ptl site build` renders a clear empty-state page when results or rendered audio have not been committed yet, and `ptl site check` accepts that page (`SITE OK 0x0x0`); once the data is present they render and validate the full grid. `ptl smoke` and the `-m model` tests are the only steps that need real weights; unit tests run offline on CPU with `HF_HUB_OFFLINE=1`.
+These need no model weights:
+
+```bash
+uv run ptl doctor                                  # -> machine, device and cached weights; last line "DOCTOR OK"
+uv run pytest -m "not model and not slow" -q       # -> "N passed" with 0 failed, 0 errors
+uv run ptl data leakage-check --fixtures           # -> "LEAKAGE 0"
+uv run ptl report --check                          # -> "REPORT UP TO DATE"; also "README STALE", exit 1, while the results block above is empty
+uv run ptl report --gate                           # -> "GATE PASS improved=<k>/8 mean_cer_rel_change=-<x>%"
+uv run ptl site build && uv run ptl site check     # -> "SITE OK 0x0x0" without rendered audio, "SITE OK 8x2x5" with it
+uv run ptl mos aggregate --kit fixture --ratings tests/fixtures/mos   # -> "MOS OK langs=1 raters=4 excluded=1"
+```
+
+These need real weights. The first run downloads the pinned weights into the Hugging Face cache (about 3.2 GB for the base model, plus recogniser and scorer checkpoints). Speaking with the fine-tuned system also needs trained adapters in `artifacts/adapters/`, which are not in the repository (see [Reproduce one language](#reproduce-one-language)).
+
+```bash
+uv run ptl smoke                                   # -> last line "SMOKE OK"
+uv run pytest -m model -q                          # -> 0 failed
+uv run ptl serve --port 8000 & sleep 40            # loads the model; log line "READY device=mps"
+curl -s localhost:8000/healthz                     # -> JSON with "status":"ok" and the languages
+uv run ptl say --text "ਸਤ ਸ੍ਰੀ ਅਕਾਲ, ਤੁਹਾਡਾ ਕੀ ਹਾਲ ਹੈ?" --lang pa --stream --out /tmp/pa.wav   # needs the pa adapter
+                                                   # -> "ttfa_ms=<int> rtf=<float> seconds=<float>"
+uv run python -c 'import soundfile as s; i=s.info("/tmp/pa.wav"); assert i.samplerate==24000 and i.channels==1 and i.duration>1'
+uv run ptl bench --concurrency 1,4,16 --requests 32 --out /tmp/bench.json --url ws://127.0.0.1:8000
+                                                   # -> table with 3 rows; "BENCH OK errors=0"
+kill %1
+```
+
+`ptl report`, `ptl site build` and `ptl site check` read the committed `results/` and `site/audio/` trees. The unit tests run offline on CPU.
 
 `--extra mlx` installs the Apple-silicon Whisper backend (`mlx-whisper`); on other platforms the CPU `faster-whisper` backend is available instead. Optional extras: `export` (coremltools, onnxruntime), `watermark` (audioseal), `integrations` (livekit-agents), `demo` (gradio, spaces) and `cloud` (modal).
 
 ### Reproduce one language
 
+This downloads data and weights and trains on an Apple-silicon GPU (needs real weights). The extended tokenizer is already committed in `assets/tokenizer/`, so there is nothing to build there.
+
 ```bash
 uv run ptl data fetch-fleurs --lang pa
 uv run ptl data build --lang pa
 uv run ptl data leakage-check
-uv run ptl model extend-tokenizer
 uv run ptl train precompute --lang pa
 uv run ptl train --config configs/train/pa.yaml
 uv run ptl eval --lang pa --systems gt,base,ft
@@ -83,7 +91,7 @@ flowchart LR
 - **Per-language LoRA.** Each adapter is LoRA r=32, alpha=64, dropout 0.05 on the `q_proj,k_proj,v_proj,o_proj` projections of `t3.tfmr`, plus only the new text-embedding and text-head rows for that language (original rows stay frozen). Activating an adapter restores all other languages' new rows, so Urdu and Persian can share letters without cross-talk.
 - **Serving.** FastAPI + uvicorn, one worker thread owning the model, one adapter swap per request, incremental T3 decoding with chunked vocoding and a Perth watermark on every output.
 
-More detail: [docs/architecture.md](docs/architecture.md), [docs/epic-00-foundation.md](docs/epic-00-foundation.md) and [docs/epic-01-workstreams.md](docs/epic-01-workstreams.md).
+More detail: [docs/architecture.md](docs/architecture.md), [evaluation](docs/eval-rigour.md), [latency](docs/latency.md), [scaling study](docs/scaling.md), [dialogue](docs/dialogue.md) and [voice-agent integrations](docs/integrations.md).
 
 ## Languages and data sources
 
@@ -120,8 +128,8 @@ Pinned revisions live in [configs/model.yaml](configs/model.yaml) and [configs/e
 - Whisper language is always forced, never auto-detected. CER/WER are corpus-level after our normaliser, with 95 % bootstrap confidence intervals over utterances (1,000 resamples, seed 1337).
 - Speaker similarity (WavLM and ECAPA) is cosine similarity against the preset voice's anchor clip, which is itself base-model output; it is not directly comparable with Seed-TTS-eval's SIM.
 - UTMOS (`utmos22_strong`) was trained on English speech, so it is reported as a relative base-vs-fine-tuned proxy with that caveat, not an absolute MOS.
-- A native-speaker mini-MOS over the bundled preset voice is collected through blind rating kits (`ptl mos kit` / `ptl mos aggregate`) and reported separately in later releases.
-- The quality gate (`ptl report --gate`) passes only if the fine-tuned system has lower corpus CER than the base in at least 6 of 8 languages and the mean relative CER change is at least −30 %.
+- A native-speaker mini-MOS over the bundled preset voice is collected through blind rating kits (`ptl mos kit` / `ptl mos aggregate`) and reported separately. No listener ratings are in the results yet.
+- The quality gate (`ptl report --gate`) passes only if the fine-tuned system has lower corpus CER than the base in at least 6 of 8 languages and the mean CER over the eight languages falls by at least 30 %.
 
 ## Serving and benchmarks
 
@@ -130,6 +138,8 @@ Pinned revisions live in [configs/model.yaml](configs/model.yaml) and [configs/e
 ### Voice-agent integrations
 
 The Pipecat and LiveKit Agents plugins live under `integrations/` and speak the same `/v1/stream` protocol. Each has its own project environment (`integrations/pipecat` needs a different `soundfile` pin from the root project); the root `integrations` extra installs `livekit-plugins-polyglot`.
+
+These run against the fake engine and need no weights:
 
 ```bash
 uv sync --frozen --extra mlx --extra integrations
@@ -141,7 +151,7 @@ uv run --project integrations/pipecat pytest integrations/pipecat -q
 
 ### Loading adapters from the Hugging Face Hub
 
-`ptl publish-adapters` uploads the trained adapters and tokenizer assets to `<hf-user>/polyglot-tts-lab-adapters` with the layout `<lang>/` (`meta.json`, `text_rows.safetensors`, `lora/…`), `tokenizer/…` and a generated `README.md` model card. `ptl eval` and `ptl serve` accept that Hub path directly through `--adapter` (append `@<revision>` to the language path to pin a snapshot); `ChatterboxSynth.from_config(adapter_dir="hf://…")` does the same in Python:
+`ptl publish-adapters` uploads the trained adapters and tokenizer assets to `<hf-user>/polyglot-tts-lab-adapters` with the layout `<lang>/` (`meta.json`, `text_rows.safetensors`, `lora/…`), `tokenizer/…` and a generated `README.md` model card. `ptl eval` and `ptl serve` accept that Hub path directly through `--adapter` (append `@<revision>` to the language path to pin a snapshot); `ChatterboxSynth.from_config(adapter_dir="hf://…")` does the same in Python. The commands below need real weights and a published adapter repository:
 
 ```bash
 uv run ptl eval --lang pa --adapter hf://<hf-user>/polyglot-tts-lab-adapters/pa --out /tmp/pa.json
@@ -160,14 +170,15 @@ The demo and API accept no reference audio anywhere: there is no upload box, no 
 configs/                 model, eval, site, language, training and scaling YAML
 src/polyglot_tts/        Python package and `ptl` CLI
   data/                  FLEURS / Common Voice preparation, code-switch sets, leakage checks
-  model/                 tokenizer extension, warm start, LoRA, loader, synthesis, export, dialogue
+  model/                 tokenizer extension, warm start, LoRA, loader, synthesis, batching, export, dialogue
   train/                 precompute cache, trainer, smoke pipeline
   eval/                  ASR, CER/WER, speaker similarity, UTMOS, report, code-switch, watermark, scaling
   serve/                 FastAPI WebSocket server, client, benchmark
-  site/                  Jinja2 static sample grid and optional Phase 2/3 sections
+  site/                  Jinja2 static sample grid
   mos/                   blind rating kits, statistics, aggregation
   publish/               Hugging Face Hub adapter upload and model card (`ptl publish-adapters`)
-  cloud/                 Phase 3 cloud-GPU scaling runner (`ptl cloud plan|run`) with spend guard
+  scale/                 one scaling-study budget at a time, locally or on Colab (`ptl scale`)
+  cloud/                 cloud-GPU scaling runner (`ptl cloud plan|run`) with spend guard
   text/                  the single evaluation normaliser
 integrations/            voice-agent plugins, each with its own project environment
   pipecat/               `pipecat-polyglot-tts` Pipecat 1.18 service and foundational example
@@ -175,22 +186,22 @@ integrations/            voice-agent plugins, each with its own project environm
   conformance/           shared WebSocket protocol conformance suite
 space/                   ZeroGPU Gradio demo (`app.py`, pinned requirements, tests, voice registry)
 tests/                   pytest suite (fixtures, recorded ASR, fake synth)
-docs/                    architecture notes and write-ups
+docs/                    one page per system, and recorded evidence
 data/eval/codeswitch/    committed draft code-switch sets (pending native review)
 bench/                   benchmark sentences (FLEURS validation, CC-BY-4.0)
 voices/                  preset voice registry
-.github/workflows/       ci.yml (lint, test, integrations), attribution.yml, secrets.yml, pages.yml
+.github/                 workflows: ci.yml (lint, test, integrations), attribution.yml, secrets.yml, pages.yml
 ```
 
-`results/`, `site/audio/` and `assets/tokenizer/` hold committed outputs once the full training and evaluation runs have produced them. Local data, model caches, adapters and run artifacts live under `data/`, `artifacts/` and `.env` and are never committed.
+`results/` and `assets/tokenizer/` are committed outputs of the training and evaluation runs, and `site/audio/` is where rendered clips go. Local data, model caches, adapters and run artifacts live under `data/` and `artifacts/` and are never committed, nor is `.env`.
 
 ## Limitations
 
 - The base model is tuned with small per-language LoRA adapters and a tiny fraction of trainable text rows; it is not retrained from scratch.
 - FLEURS has no speaker ids, so FLEURS-trained speakers may overlap across train and validation splits; speaker-disjoint splits apply only to Common Voice languages.
 - FLEURS-trained languages are evaluated in-domain; compare them with the Common Voice languages accordingly.
-- The MOS is a small mini-MOS with a handful of native raters per language; it ships as a later patch (`v1.0.x`) and does not gate the first release.
-- The live sample grid and adapters are hosted on GitHub Pages and the Hugging Face Hub; live serving is local-only, there is no always-on public API server.
+- The MOS is a small mini-MOS with a handful of native raters per language, and no ratings have been collected yet.
+- The sample grid is hosted on GitHub Pages. Live serving is local-only; there is no always-on public API server.
 
 ## How AI tools were used
 

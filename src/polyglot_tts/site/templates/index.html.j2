@@ -7,6 +7,7 @@
   {% if empty %}<meta name="ptl-empty" content="true">{% endif %}
   {% if empty_audio %}<meta name="ptl-no-audio" content="true">{% endif %}
   <title>Polyglot TTS Lab &mdash; base vs fine-tuned samples</title>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="site.css">
 </head>
 <body>
@@ -18,7 +19,8 @@
     <p class="tagline">
       The same FLEURS test sentence in {{ n_languages }} languages, synthesised by the
       unmodified base model and by the language's LoRA adapter. Text and voice are
-      identical between the two columns; only the system differs.
+      identical between the two columns; only the system differs. Press play on
+      both to hear the difference.
     </p>
     {% endif %}
     <nav class="links">
@@ -26,12 +28,27 @@
       <a href="{{ report_url }}">results/REPORT.md</a>
       <a href="{{ adapters_url }}">Adapters</a>
     </nav>
+    {% if grid %}
+    <nav class="links jump" aria-label="Languages">
+      {% for block in grid %}
+      <a href="#lang-{{ block.lang }}">{{ block.name }}</a>
+      {% endfor %}
+    </nav>
+    <details class="provenance how-to-read">
+      <summary>How to read the scores</summary>
+      <p>
+      CER (character error rate) counts the mistakes a speech recogniser,
+      Whisper-large-v3 told which language to expect, makes when it writes down a
+      clip, divided by the length of the sentence; lower is better. GT CER is the
+      same measure on the real recordings of the sentences. SIM-WavLM and
+      SIM-ECAPA measure how close the voice stays to the preset voice, and UTMOS
+      estimates naturalness (it was trained on English, so compare it only within
+      a language); higher is better. These three read base &rarr; fine-tuned. A
+      &plusmn; is the spread across random seeds.
+      </p>
+    </details>
+    {% endif %}
   </header>
-
-  <section class="notice" id="preset-voices">
-    <h2>Preset voices only</h2>
-    <p>{{ preset_voices_notice }}</p>
-  </section>
 
   <main>
   {% if empty_audio %}
@@ -60,8 +77,9 @@
         <h2>{{ block.name }} <code>{{ block.lang }}</code> <span class="script">{{ block.script }}</span></h2>
         <p class="provenance">{{ block.metrics.n_utts }} FLEURS utterances, trained on {{ block.metrics.train_source }}.</p>
       </header>
+      <div class="scroll" role="region" tabindex="0" aria-label="{{ block.name }} scores">
       <table class="metrics">
-        <caption>FLEURS round-trip metrics: corpus CER from forced-language Whisper-large-v3 (mean &plusmn; std across seeds when present); SIM and UTMOS are base &rarr; fine-tuned.</caption>
+        <caption class="visually-hidden">{{ block.name }} scores</caption>
         <thead>
           <tr>
             <th>GT CER</th>
@@ -85,8 +103,9 @@
           </tr>
         </tbody>
       </table>
+      </div>
       {% if block.metrics.suspicious %}
-      <p class="flag">Fine-tuned CER is below the ground-truth floor, which usually means a normalisation or language-forcing bug; treat it as suspicious.</p>
+      <p class="flag">Treat this score with caution: the fine-tuned error rate is lower than on the real recordings of the same sentences, which usually means a problem in the text clean-up or the recogniser settings.</p>
       {% endif %}
       <table class="grid">
         <thead>
@@ -98,13 +117,17 @@
         </thead>
         <tbody>
         {% for sentence in block.sentences %}
+          {% set number = loop.index %}
           <tr>
             <td class="sentence">
-              <span class="text" lang="{{ block.lang }}">{{ sentence.text }}</span>
+              <span class="text" lang="{{ block.lang }}" dir="{{ block.direction }}">{{ sentence.text }}</span>
               {% if sentence.english %}<span class="gloss">{{ sentence.english }}</span>{% endif %}
             </td>
             {% for system, reference in sentence.clips %}
-            <td class="clip"><audio controls preload="none" src="{{ reference }}"></audio></td>
+            <td class="clip">
+              <span class="clip-label" aria-hidden="true">{{ "Base model" if system == "base" else "Fine-tuned" }}</span>
+              <audio controls preload="none" src="{{ reference }}" aria-label="{{ block.name }}, sentence {{ number }}, {{ "base model" if system == "base" else "fine-tuned" }}"></audio>
+            </td>
             {% endfor %}
           </tr>
         {% endfor %}
@@ -114,13 +137,18 @@
   {% endfor %}
   </main>
 
+  <section class="notice" id="preset-voices">
+    <h2>Preset voices only</h2>
+    <p>{{ preset_voices_notice }}</p>
+  </section>
+
   {% if dialogue_clips %}
   <section class="dialogue" id="dialogue">
     <h2>Dialogue samples</h2>
     <p class="provenance">Two-voice dialogue rendered with preset voices; every clip carries the Perth implicit watermark.</p>
     <ul class="dialogue-list">
     {% for clip in dialogue_clips %}
-      <li><span class="clip-name">{{ clip.label }}</span><audio controls preload="none" src="{{ clip.src }}"></audio></li>
+      <li><span class="clip-name">{{ clip.label }}</span><audio controls preload="none" src="{{ clip.src }}" aria-label="Dialogue {{ clip.label }}"></audio></li>
     {% endfor %}
     </ul>
   </section>
@@ -129,8 +157,10 @@
   {% if code_switch_rows %}
   <section class="codeswitch" id="codeswitch">
     <h2>Code-switch evaluation</h2>
+    <p class="provenance">Full-sentence CER and English-span CER on the code-switch sets; lower is better.</p>
+    <div class="scroll" role="region" tabindex="0" aria-label="Code-switch scores">
     <table>
-      <caption>Full-sentence CER and English-span CER on the code-switch sets; lower is better.</caption>
+      <caption class="visually-hidden">Code-switch scores</caption>
       <thead>
         <tr>
           <th>Language</th>
@@ -156,15 +186,17 @@
       {% endfor %}
       </tbody>
     </table>
+    </div>
   </section>
   {% endif %}
 
   {% if watermark_table %}
   <section class="watermark" id="watermark">
     <h2>Watermark robustness</h2>
-    <p class="provenance">Detection threshold {{ watermark_table.threshold }}; MP3 encoder {{ watermark_table.mp3_encoder }}.</p>
+    <p class="provenance">Detection rate and mean detector score per language, watermarker and attack. Detection threshold {{ watermark_table.threshold }}; MP3 encoder {{ watermark_table.mp3_encoder }}.</p>
+    <div class="scroll" role="region" tabindex="0" aria-label="Watermark detection">
     <table>
-      <caption>Detection rate and mean detector score per language, watermarker and attack.</caption>
+      <caption class="visually-hidden">Watermark detection</caption>
       <thead>
         <tr>
           <th>Language</th>
@@ -188,6 +220,7 @@
       {% endfor %}
       </tbody>
     </table>
+    </div>
   </section>
   {% endif %}
 
@@ -195,6 +228,7 @@
   <section class="scaling" id="scaling">
     <h2>CER vs training hours</h2>
     <p class="provenance">Fine-tuned CER at each training budget; the main run is the 3 h point and larger budgets come from <code>results/scaling</code>.</p>
+    <div class="scroll" role="region" tabindex="0" aria-label="Chart of CER against training hours">
     <svg class="scaling-chart" viewBox="0 0 {{ scaling_chart.width }} {{ scaling_chart.height }}" role="img" aria-labelledby="scaling-title">
       <title id="scaling-title">Fine-tuned CER vs training hours</title>
       <line x1="{{ scaling_chart.plot_left }}" y1="{{ scaling_chart.plot_top }}" x2="{{ scaling_chart.plot_left }}" y2="{{ scaling_chart.plot_bottom }}" class="axis"></line>
@@ -206,17 +240,19 @@
       {% for tick in scaling_chart.x_ticks %}
       <text x="{{ tick.coordinate }}" y="{{ scaling_chart.plot_bottom + 20 }}" text-anchor="middle" class="tick">{{ tick.label }}</text>
       {% endfor %}
-      <text x="16" y="{{ scaling_chart.plot_top + 8 }}" class="axis-label">CER</text>
+      <text x="8" y="{{ scaling_chart.plot_top - 8 }}" class="axis-label">CER</text>
       {% for series in scaling_chart.series %}
-      <polyline points="{{ series.polyline }}" fill="none" stroke="{{ series.color }}" stroke-width="2"></polyline>
+      {% set tone = "series-%d"|format(loop.index0 % 8) %}
+      <polyline class="{{ tone }}" points="{{ series.polyline }}" fill="none" stroke="{{ series.color }}" stroke-width="2"></polyline>
       {% for point in series.points %}
-      <circle cx="{{ point.x }}" cy="{{ point.y }}" r="3.5" fill="{{ series.color }}" data-source="{{ point.source }}"><title>{{ series.lang }} {{ point.hours }} h: {{ point.cer }} ({{ point.source }})</title></circle>
+      <circle class="{{ tone }}" cx="{{ point.x }}" cy="{{ point.y }}" r="3.5" fill="{{ series.color }}" data-source="{{ point.source }}"><title>{{ series.lang }} {{ point.hours }} h: {{ point.cer }} ({{ point.source }})</title></circle>
       {% endfor %}
       {% endfor %}
       {% for series in scaling_chart.series %}
-      <g class="legend-item"><line x1="{{ scaling_chart.plot_left + loop.index0 * 80 }}" y1="344" x2="{{ scaling_chart.plot_left + loop.index0 * 80 + 18 }}" y2="344" stroke="{{ series.color }}" stroke-width="3"></line><text x="{{ scaling_chart.plot_left + loop.index0 * 80 + 22 }}" y="348" class="tick">{{ series.lang }}</text></g>
+      <g class="legend-item"><line class="series-{{ loop.index0 % 8 }}" x1="{{ scaling_chart.plot_left + loop.index0 * 80 }}" y1="344" x2="{{ scaling_chart.plot_left + loop.index0 * 80 + 18 }}" y2="344" stroke="{{ series.color }}" stroke-width="3"></line><text x="{{ scaling_chart.plot_left + loop.index0 * 80 + 22 }}" y="348" class="tick">{{ series.lang }}</text></g>
       {% endfor %}
     </svg>
+    </div>
     <ul class="scaling-curve">
     {% for series in scaling_chart.series %}
       <li><strong>{{ series.lang }}</strong>: {{ series.curve }}</li>
@@ -228,11 +264,13 @@
   <section class="benchmarks" id="benchmarks">
     <h2>Benchmarks</h2>
     {% if bench_tables %}
+    <p class="provenance">TTFA is the time to first audio. RTF is seconds of computing per second of speech: under 1 is faster than real time.</p>
     {% for table in bench_tables %}
     <p class="provenance">
       {{ table.hardware }}, engine {{ table.engine }}, system {{ table.system }}.
       Streamed watermark detection rate {{ "%.2f"|format(table.watermark) }}.
     </p>
+    <div class="scroll" role="region" tabindex="0" aria-label="Speed at each number of requests at once">
     <table class="bench">
       <thead>
         <tr>
@@ -261,6 +299,7 @@
       {% endfor %}
       </tbody>
     </table>
+    </div>
     {% endfor %}
     {% else %}
     <p>No benchmark report was found under the results directory.</p>
@@ -271,5 +310,13 @@
     <p>{{ fleurs_attribution }}</p>
     <p>Static page rendered by <code>ptl site build</code>; no external JavaScript or CSS is loaded.</p>
   </footer>
+  <script>
+    // One clip at a time, so two versions never talk over each other.
+    document.addEventListener("play", function (event) {
+      document.querySelectorAll("audio").forEach(function (player) {
+        if (player !== event.target) player.pause();
+      });
+    }, true);
+  </script>
 </body>
 </html>

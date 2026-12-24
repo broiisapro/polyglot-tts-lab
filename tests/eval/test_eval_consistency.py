@@ -14,6 +14,7 @@ from polyglot_tts.eval.report import (
     write_report,
 )
 from polyglot_tts.eval.runner import ScorerSet, score_systems
+from polyglot_tts.eval.speaker import MIN_SCORER_S
 from tests.eval.test_report import LANGS, copy_fixture_results, patch_summary
 from tests.eval.test_runner import SilentAsr, make_items, write_outputs
 
@@ -122,6 +123,7 @@ def test_report_shows_short_output_counts_per_system(tmp_path: Path) -> None:
     report = render_report(results)
     assert "## Short outputs" in report
     assert "| pa | 0 | 1 | 2 |" in report
+    assert f"shorter than {MIN_SCORER_S:.1f} s per system" in report
     assert "## Short outputs" not in render_report(Path("tests/fixtures/results"))
 
 

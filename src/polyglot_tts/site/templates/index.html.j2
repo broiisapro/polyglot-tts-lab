@@ -235,7 +235,7 @@
   {% if scaling_chart %}
   <section class="scaling" id="scaling">
     <h2>CER vs training hours</h2>
-    <p class="provenance">Fine-tuned CER at each training budget; the main run is the 3 h point and larger budgets come from <code>results/scaling</code>.</p>
+    <p class="provenance">Fine-tuned CER of the models trained for this study on different amounts of speech, from <code>results/scaling</code>. The published models were trained with other settings, so each is listed beside its curve, not drawn on it.</p>
     <div class="scroll" role="region" tabindex="0" aria-label="Chart of CER against training hours">
     <svg class="scaling-chart" viewBox="0 0 {{ scaling_chart.width }} {{ scaling_chart.height }}" role="img" aria-labelledby="scaling-title">
       <title id="scaling-title">Fine-tuned CER vs training hours</title>
@@ -262,8 +262,8 @@
     </svg>
     </div>
     <ul class="scaling-curve">
-    {% for series in scaling_chart.series %}
-      <li><strong>{{ series.lang }}</strong>: {{ series.curve }}</li>
+    {% for row in scaling_chart.summaries %}
+      <li><strong>{{ row.lang }}</strong>: {{ row.text }}</li>
     {% endfor %}
     </ul>
   </section>

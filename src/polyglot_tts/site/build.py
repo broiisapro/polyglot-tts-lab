@@ -184,7 +184,14 @@ class ScalingSeriesView:
     color: str
     points: tuple[ScalingPointView, ...]
     polyline: str
-    curve: str
+
+
+@dataclass(frozen=True)
+class ScalingSummaryView:
+    """One language in words: its curve, and the published model beside it."""
+
+    lang: str
+    text: str
 
 
 @dataclass(frozen=True)
@@ -198,6 +205,7 @@ class ScalingChartView:
     plot_right: int
     plot_bottom: int
     series: tuple[ScalingSeriesView, ...]
+    summaries: tuple[ScalingSummaryView, ...]
     x_ticks: tuple[ChartTick, ...]
     y_ticks: tuple[ChartTick, ...]
 
@@ -409,30 +417,24 @@ def _format_hours(hours: float) -> str:
 
 
 def _scaling_chart(
-    summaries: dict[str, EvalSummary],
     scaling_points: dict[str, list[tuple[Path, ScalingPoint]]],
 ) -> ScalingChartView | None:
-    if not scaling_points:
-        return None
+    """The curve of the models trained for the study.
+
+    A published model was trained with other settings, so it is named beside its
+    language's curve and never drawn on it.
+    """
     raw_series: list[tuple[str, list[tuple[float, float, str]]]] = []
+    published: dict[str, str] = {}
     for lang in ordered_languages(list(scaling_points)):
         raw_points: list[tuple[float, float, str]] = []
-        main = summaries.get(lang)
-        main_hours: float | None = None
-        if main is not None and "ft" in main.systems:
-            main_hours = float(main.adapter.train_hours)
-            raw_points.append((main_hours, main.systems["ft"].cer, f"eval/{lang}.json"))
         for path, point in scaling_points[lang]:
-            if main_hours is not None and abs(point.train_hours - main_hours) <= 1e-9:
-                continue
-            raw_points.append(
-                (
-                    float(point.train_hours),
-                    point.eval_summary.systems["ft"].cer,
-                    f"scaling/{path.name}",
-                )
-            )
-        raw_points.sort(key=lambda item: item[0])
+            cer = point.eval_summary.systems["ft"].cer
+            source = f"scaling/{path.name}"
+            if point.is_published:
+                published[lang] = f"published model {_fmt(cer)} ({source})"
+            else:
+                raw_points.append((float(point.train_hours), cer, source))
         if raw_points:
             raw_series.append((lang, raw_points))
     if not raw_series:
@@ -453,6 +455,7 @@ def _scaling_chart(
         return bottom - cer / y_max * (bottom - top)
 
     series: list[ScalingSeriesView] = []
+    curves: dict[str, str] = {}
     for index, (lang, points) in enumerate(raw_series):
         views = tuple(
             ScalingPointView(
@@ -465,16 +468,24 @@ def _scaling_chart(
             for hours, cer, source in points
         )
         polyline = " ".join(f"{point.x:.1f},{point.y:.1f}" for point in views)
-        curve = " → ".join(f"{point.hours} h {point.cer}" for point in views)
+        curves[lang] = " → ".join(f"{point.hours} h {point.cer}" for point in views)
         series.append(
             ScalingSeriesView(
                 lang=lang,
                 color=SCALING_COLORS[index % len(SCALING_COLORS)],
                 points=views,
                 polyline=polyline,
-                curve=curve,
             )
         )
+    summaries = tuple(
+        ScalingSummaryView(
+            lang=lang,
+            text="; ".join(
+                part for part in (curves.get(lang, "no curve yet"), published.get(lang)) if part
+            ),
+        )
+        for lang in ordered_languages(list(scaling_points))
+    )
     hour_ticks = sorted({hours for _, points in raw_series for hours, _, _ in points})
     x_ticks = tuple(
         ChartTick(coordinate=round(scale_x(hours), 1), label=f"{_format_hours(hours)} h")
@@ -495,6 +506,7 @@ def _scaling_chart(
         plot_right=right,
         plot_bottom=bottom,
         series=tuple(series),
+        summaries=summaries,
         x_ticks=x_ticks,
         y_ticks=y_ticks,
     )
@@ -602,7 +614,7 @@ def build_site(
         watermark_result = load_watermark_result(results)
         if watermark_result is not None:
             watermark_table = _watermark_table(watermark_result)
-        scaling_chart = _scaling_chart(summaries, load_scaling_points(results))
+        scaling_chart = _scaling_chart(load_scaling_points(results))
         dialogue_clips = _copy_dialogue_clips(audio, out)
 
     environment = Environment(

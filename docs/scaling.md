@@ -299,7 +299,8 @@ between the clips that earlier sessions left on Drive; without enough of those
 it is a guess, and the line says so. The time to score a clip is always a guess.
 `UNITS_PER_HOUR` is the rate used for the units: 1.7 is what others measured
 for an L4 in 2026, not a price from Google. To stop after reading the estimate,
-interrupt the cell.
+interrupt the cell. Keep the same `SESSION_ID` after a disconnect: the lost
+session's lock on its language only opens for that name, or after a day.
 
 `ptl scale study` then scores one language after another. After a disconnect
 run all cells again:

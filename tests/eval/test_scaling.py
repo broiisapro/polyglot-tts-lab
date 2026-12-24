@@ -270,3 +270,13 @@ def test_report_accepts_a_language_with_two_points_and_says_why(tmp_path: Path) 
     notes = report.split("### Shorter curves", 1)[1].split("Scaling-point ASR", 1)[0]
     assert "- uk stops at 3 h" in notes and "Common Voice archive" in notes
     assert "- pa" not in notes
+
+
+def test_report_refuses_one_recogniser_with_different_settings(tmp_path: Path) -> None:
+    results = copy_fixture_results(tmp_path)
+    paths = [add_scaling(results, "pa", hours, 0.3) for hours in (1.0, 3.0)]
+    payload = json.loads(paths[1].read_text(encoding="utf-8"))
+    payload["eval_summary"]["asr"]["revision"] = "another"
+    paths[1].write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="mixes models or settings of recorded"):
+        render_report(results, scaling=True)

@@ -683,6 +683,7 @@ class _CurvePoint:
     source: str
     is_main: bool
     asr_backend: str
+    recogniser: str
     repetition_stop: int | str
 
 
@@ -697,6 +698,7 @@ def _curve_point(path: Path, point: ScalingPoint, *, is_main: bool) -> _CurvePoi
         source=f"scaling/{path.name}",
         is_main=is_main,
         asr_backend=point.eval_summary.asr.backend,
+        recogniser=recogniser(point.eval_summary),
         repetition_stop=point.eval_summary.repetition_stop,
     )
 
@@ -728,6 +730,7 @@ def _language_curve(
                 source=f"eval/{lang}.json",
                 is_main=True,
                 asr_backend=main.asr.backend,
+                recogniser=recogniser(main),
                 repetition_stop=main.repetition_stop,
             )
         )
@@ -736,6 +739,11 @@ def _language_curve(
         raise ValueError(
             f"{lang}: scaling curve mixes ASR backends {', '.join(backends)}; "
             "evaluate all curve points with one backend"
+        )
+    if len({point.recogniser for point in points}) > 1:
+        raise ValueError(
+            f"{lang}: scaling curve mixes models or settings of {backends[0]}; "
+            "score every point again with `ptl scale rescore`"
         )
     return sorted(points, key=lambda point: point.hours)
 

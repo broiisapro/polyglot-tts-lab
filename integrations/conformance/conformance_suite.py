@@ -48,6 +48,7 @@ ERROR_CODES = {
     "unknown_voice",
     "unsupported_language",
     "text_too_long",
+    "nothing_to_say",
     "busy",
     "cancelled",
     "internal",
@@ -323,6 +324,18 @@ async def test_cancel_stops_stream_and_connection_stays_usable(
             "text_too_long",
             "err-long",
             "400",
+        ),
+        (
+            synthesize_payload("err-empty", ""),
+            "nothing_to_say",
+            "err-empty",
+            "text",
+        ),
+        (
+            synthesize_payload("err-marks", "... 👍"),
+            "nothing_to_say",
+            "err-marks",
+            "no letter or digit",
         ),
         ("{not valid json", "internal", "", "JSON"),
         (

@@ -194,7 +194,8 @@ class StreamEmitter:
             start = self.emitted_tokens
             context_start = max(0, start - LEFT_CONTEXT_TOKENS)
             segment = torch.tensor(self.tokens[context_start:tokens_until], dtype=torch.int64)
-            wav = generate.vocode_speech_tokens(self.synth.s3gen, segment, self.gen_ref)
+            with getattr(self.synth, "_fast_vocoder", contextlib.nullcontext)():
+                wav = generate.vocode_speech_tokens(self.synth.s3gen, segment, self.gen_ref)
             if device is not None:
                 self._device_rng_state = getattr(torch, device.type).get_rng_state(device)
             if context_start < start:
@@ -410,6 +411,7 @@ class ChatterboxSynth:
             decoder = source.decoder if isinstance(source, ModelConfig) else "auto"
         self._mlx_weights: Any = None
         self.decoder = self._choose_decoder(decoder)
+        self._mel_solver = self._choose_mel_solver()
         if watermarker is not None:
             self._watermarker = watermarker
         else:
@@ -431,6 +433,23 @@ class ChatterboxSynth:
             logger.warning("decoding speech with PyTorch, which is slower: %s", exc)
             return "torch"
         return "mlx"
+
+    def _choose_mel_solver(self) -> Any:
+        """MLX for the vocoder's diffusion steps, wherever it runs the decoder."""
+        if self.decoder != "mlx" or not hasattr(self.s3gen, "flow"):
+            return None
+        from polyglot_tts.model.mlx_backbone import MlxUnavailableError
+        from polyglot_tts.model.mlx_vocoder import MlxMelSolver
+
+        try:
+            return MlxMelSolver(self.s3gen)
+        except MlxUnavailableError as exc:
+            logger.warning("the vocoder runs in PyTorch, which is slower: %s", exc)
+            return None
+
+    def _fast_vocoder(self) -> contextlib.AbstractContextManager[None]:
+        solver = getattr(self, "_mel_solver", None)
+        return contextlib.nullcontext() if solver is None else solver.installed()
 
     @classmethod
     def from_config(
@@ -789,7 +808,8 @@ class ChatterboxSynth:
             cfg_weight=req.cfg_weight,
             adapter=self._active_language,
         )
-        wav = generate.vocode_speech_tokens(self.s3gen, tokens, gen_ref)
+        with self._fast_vocoder():
+            wav = generate.vocode_speech_tokens(self.s3gen, tokens, gen_ref)
         samples = self._watermark(np.asarray(wav, dtype=np.float32))
         return SynthResult(
             audio=Audio(samples=samples, sample_rate=SAMPLE_RATE),
@@ -816,7 +836,8 @@ class ChatterboxSynth:
         tokens = self._generate(
             text_tokens, cond_emb, seed=seed, temperature=0.8, cfg_weight=0.5, adapter=None
         )
-        wav = generate.vocode_speech_tokens(self.s3gen, tokens, gen_ref)
+        with self._fast_vocoder():
+            wav = generate.vocode_speech_tokens(self.s3gen, tokens, gen_ref)
         samples = self._watermark(np.asarray(wav, dtype=np.float32))
         return SynthResult(
             audio=Audio(samples=samples, sample_rate=SAMPLE_RATE),

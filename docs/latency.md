@@ -1,10 +1,12 @@
 # Latency engineering: design and constraints
 
-This document tracks the Phase 2 latency work: the Core ML / ONNX vocoder
-exports, micro-batching, and the streaming first-chunk audit. Numbers from
-real weights live in `results/bench/` and are cited here once measured.
+How fast the server speaks, where the time goes, and what was done about it.
+Measured numbers name the machine and its load; the raw results are in
+`results/bench/`.
 
-## Batched T3 decoding (FR-2.7)
+@@SPEED@@
+
+## Batched T3 decoding
 
 `polyglot_tts.model.batch.BatchedDecoder` advances up to `MAX_BATCH_SIZE = 4`
 independent requests with one T3 forward per decoding step.
@@ -75,7 +77,7 @@ last request, or an exception during a forward.
   belong to the GPU benchmark tasks and are recorded in `results/bench/`.
 - The ONNX export notes and streaming first-chunk profile are recorded below.
 
-## Micro-batching worker (FR-2.7)
+## Micro-batching worker
 
 `Engine(synthesizer, batching=N)` with `ptl serve --batching N` (1 to 4)
 groups queued streaming requests. The worker thread uses a thread-safe bounded
@@ -123,7 +125,7 @@ batching only combines requests already queued when the anchor is picked.
   `MAX_NEW_TOKENS` decode steps old, so a same-language stream cannot starve
   other languages.
 
-## Vocoder export (FR-2.6)
+## Vocoder export
 
 ### Export boundary and artifacts
 
@@ -165,7 +167,7 @@ the spectral check.
 `ptl model export --check` compares PyTorch and each exported model on
 identical deterministic inputs. The printed `spectral_distance_db` is
 `20 log10(|| |STFT(ref)| - |STFT(approx)| || / || |STFT(ref)| ||)`, and the pass
-threshold is `<= -40 dB` (FR-2.6). The CLI prints one line per model and
+threshold is `<= -40 dB`. The CLI prints one line per model and
 `CHECK OK` or `CHECK FAIL`, exiting 1 on failure. Export tests skip when
 `coremltools` is not installed.
 
@@ -231,7 +233,7 @@ runs on the Core ML provider); both fp32 (~-132 dB) and fp16 (~-64.5 dB) pass
 the -40 dB threshold on CPU fallback. The ONNX runtime path therefore treats
 Core ML EP as best-effort acceleration and CPU as the correctness fallback.
 
-## T3 decoder export feasibility (FR-2.6)
+## T3 decoder export feasibility
 
 Time-boxed investigation on the tiny randomly initialised T3 model (2-layer
 Llama backbone, hidden size 64, 8194 speech tokens) using `coremltools` 9.0
@@ -300,7 +302,7 @@ Without stateful cache support and a custom exportable sampler, per-token call
 and transfer overhead is likely to consume much of the gain, especially at the
 short chunk sizes used in streaming.
 
-**Recommendation:** do not implement T3 decoder export in this phase. Keep T3
+**Recommendation:** do not export the T3 decoder to Core ML. Keep T3
 decoding on the MPS PyTorch path and the vocoder on the exported Core ML/ONNX
 path. Revisit only if a real-weight profile shows T3 decode dominates after
 vocoder export, and then prototype a Core ML stateful (`mlstate`) decoder with
@@ -425,6 +427,6 @@ validation generation for base and ft. `ptl eval --repetition-stop ...`
 overrides the model config for an evaluation run, keys non-default eval audio
 caches by rule, and records the resolved value in `results/eval/<lang>.json`
 (and code-switch results); `/healthz` and `results/bench/<chip>.json` record
-it for serving and benchmarks. The default remains `2` until lane G's
-evaluation-only comparison on uk and ta decides whether a stricter rule cuts
+it for serving and benchmarks. The default remains `2` until the
+comparison on Ukrainian and Tamil decides whether a stricter rule cuts
 truncation without increasing runaways.

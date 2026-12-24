@@ -112,11 +112,11 @@ def publish_adapters(
     plan = build_plan(
         repo_id=resolved_repo, adapters_dir=Path(adapters_dir), tokenizer_dir=Path(tokenizer_dir)
     )
-    if not dry_run:
-        if not plan.languages:
-            raise PublishError(f"no trained adapters found under {adapters_dir}")
-        if not plan.tokenizer_items:
-            raise PublishError(f"no tokenizer files found under {tokenizer_dir}")
+    # A dry run is what gets read before publishing, so it refuses the same things.
+    if not plan.languages:
+        raise PublishError(f"no trained adapters found under {adapters_dir}")
+    if not plan.tokenizer_items:
+        raise PublishError(f"no tokenizer files found under {tokenizer_dir}")
     try:
         card = generate_card(
             repo_id=resolved_repo,

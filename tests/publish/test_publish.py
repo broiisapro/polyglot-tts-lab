@@ -256,7 +256,16 @@ def test_cli_dry_run_writes_card_and_plan_without_network(
     assert plan["languages"] == ["pa", "ta"]
 
 
-def test_cli_dry_run_works_on_fixture_results_without_artifacts(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("missing", "message"),
+    [("adapters", "no trained adapters found"), ("tokenizer", "no tokenizer files found")],
+)
+def test_dry_run_refuses_what_the_real_run_would_refuse(
+    tmp_path: Path, missing: str, message: str
+) -> None:
+    adapters, tokenizer = workspace(tmp_path)
+    paths = {"adapters": adapters, "tokenizer": tokenizer}
+    paths[missing] = tmp_path / "nothing-here"
     out = tmp_path / "out"
     result = runner.invoke(
         app,
@@ -268,19 +277,16 @@ def test_cli_dry_run_works_on_fixture_results_without_artifacts(tmp_path: Path) 
             "--repo-id",
             REPO_ID,
             "--adapters-dir",
-            str(tmp_path / "missing-adapters"),
+            str(paths["adapters"]),
             "--tokenizer-dir",
-            str(tmp_path / "missing-tokenizer"),
+            str(paths["tokenizer"]),
             "--results",
             str(FIXTURE_RESULTS),
         ],
     )
-    assert result.exit_code == 0, result.output
-    card = (out / "README.md").read_text(encoding="utf-8")
-    assert f"hf://{REPO_ID}/pa" in card
-    plan = json.loads((out / "upload-plan.json").read_text(encoding="utf-8"))
-    assert plan["files"] == []
-    assert plan["languages"] == []
+    assert result.exit_code == 1
+    assert message in result.stderr
+    assert not out.exists()
 
 
 def test_card_data_source_bullets_are_generated_from_configs() -> None:

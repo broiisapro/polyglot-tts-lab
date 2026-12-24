@@ -2,7 +2,7 @@
 
 The FLEURS test sentences shown on the site come from the language's
 evaluation subset (`data/eval/fleurs100/<code>.jsonl`). `configs/site.yaml`
-lists the ids to prefer; when the subset is not on disk (Epic 01, before real
+lists the ids to prefer; when the subset is not on disk (for example before real
 data exists) the command falls back to the committed FLEURS validation
 sentences in `bench/texts.jsonl`. `SiteSentences` is the manifest that
 `ptl site render-audio` writes next to the rendered MP3s so `ptl site build`
@@ -27,6 +27,24 @@ DEFAULT_EVAL_DIR = Path("data/eval/fleurs100")
 DEFAULT_BENCH_TEXTS = Path("bench/texts.jsonl")
 EVAL_SOURCE = "eval-subset"
 BENCH_SOURCE = "bench-texts"
+# English names, as in `configs/languages/`. The rating page is built from any
+# working directory, so it cannot read those files.
+LANGUAGE_NAMES = {
+    "pa": "Punjabi",
+    "ta": "Tamil",
+    "bn": "Bengali",
+    "ur": "Urdu",
+    "fa": "Persian",
+    "uk": "Ukrainian",
+    "vi": "Vietnamese",
+    "ro": "Romanian",
+}
+RIGHT_TO_LEFT_LANGUAGES = frozenset({"ur", "fa"})
+
+
+def text_direction(lang: str) -> str:
+    """The HTML `dir` of a language's sentences."""
+    return "rtl" if lang in RIGHT_TO_LEFT_LANGUAGES else "ltr"
 
 
 class SiteSentence(BaseModel):

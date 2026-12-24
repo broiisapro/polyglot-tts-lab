@@ -31,7 +31,7 @@ def render_audio(
     ),
     out: Path = typer.Option(Path("site/audio"), "--out", help="Directory for the MP3s."),
 ) -> None:
-    """Synthesise and save the committed demo MP3s (FR-1.26)."""
+    """Synthesise and save the committed demo MP3s."""
     try:
         report = site_render.render_audio(
             engine=engine,
@@ -68,7 +68,7 @@ def build(
         help="Directory with committed key-free MOS rater pages.",
     ),
 ) -> None:
-    """Build the static site into site/dist/ (FR-1.26)."""
+    """Build the static site into site/dist/."""
     try:
         report = site_build.build_site(
             results=results,
@@ -99,7 +99,7 @@ def check(
         Path("site/dist"), "--out", help="Directory of the built static site."
     ),
 ) -> None:
-    """Verify every referenced file exists and is small enough (FR-1.26)."""
+    """Verify every referenced file exists and is small enough."""
     result = site_check.check_site(out)
     if result.ok:
         typer.echo(f"SITE OK {result.grid}")

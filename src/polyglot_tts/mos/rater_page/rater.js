@@ -53,7 +53,53 @@ const PtlRater = (() => {
     };
   }
 
+  // A short id nobody else is likely to have, so two files never clash.
+  function randomRaterId(random) {
+    const letters = "abcdefghjkmnpqrstuvwxyz23456789";
+    let id = "r-";
+    for (let index = 0; index < 6; index += 1) {
+      id += letters[Math.floor(random() * letters.length)];
+    }
+    return id;
+  }
+
+  // Keeps letters and digits of every script, so names stay distinct.
+  function ratingsFileName(raterId) {
+    return "ratings_" + raterId.replace(/[^\p{L}\p{M}\p{N}_-]/gu, "_") + ".json";
+  }
+
+  // Progress stays in this browser. A browser that blocks storage still works.
+  function read(storage, key) {
+    try {
+      return JSON.parse(storage.getItem(key));
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function loadProgress(storage, kitId, raterId) {
+    return read(storage, "ptl-mos:" + kitId + ":" + raterId);
+  }
+
+  function loadLastRater(storage, kitId) {
+    return read(storage, "ptl-mos:" + kitId);
+  }
+
+  function saveProgress(storage, kitId, session) {
+    try {
+      storage.setItem("ptl-mos:" + kitId + ":" + session.rater_id, JSON.stringify(session));
+      storage.setItem("ptl-mos:" + kitId, JSON.stringify(session.rater_id));
+    } catch (error) {
+      // Scores are still held by the page itself.
+    }
+  }
+
   return {
+    randomRaterId: randomRaterId,
+    ratingsFileName: ratingsFileName,
+    loadProgress: loadProgress,
+    loadLastRater: loadLastRater,
+    saveProgress: saveProgress,
     seedFromString: seedFromString,
     mulberry32: mulberry32,
     shuffle: shuffle,

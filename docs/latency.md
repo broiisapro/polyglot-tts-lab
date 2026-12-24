@@ -213,9 +213,9 @@ last request, or an exception during a forward.
   the cache stays bounded by the active prefills plus `MAX_NEW_TOKENS`; a
   batch with no active rows closes and leaves no extra cache rows behind.
 - Batches decode in PyTorch, also where single requests use MLX.
-- Unit tests run on the tiny CPU model; real-weight MPS TTFA/RTF measurements
-  belong to the GPU benchmark tasks and are recorded in `results/bench/`.
-- The ONNX export notes and streaming first-chunk profile are recorded below.
+- Unit tests run on the tiny CPU model. With real weights only the server without
+  batching has been measured (`results/bench/apple-m5.json`). What to expect from
+  batching is under "What batching and Core ML can gain".
 
 ## Micro-batching worker
 
@@ -239,7 +239,7 @@ batching only combines requests already queued when the anchor is picked.
   request's chunks independently to its own job queue, and reports the usual
   per-job TTFA/RTF/audio statistics on completion.
 - Cancelling a job or losing its client calls `session.cancel(index)`; its
-  rows become dummy rows in the batch and the remaining requests continue with
+  rows leave the batch and the remaining requests continue with
   unchanged output. If batch construction fails, the worker falls back to the
   single-request path per job so validation/adapter errors stay per request.
 - `serve/batch_fake.py` provides `BatchingFakeSynthesizer` (the frozen
@@ -265,6 +265,53 @@ batching only combines requests already queued when the anchor is picked.
   `MAX_NEW_TOKENS` decode steps old, so a same-language stream cannot starve
   other languages.
 
+## What batching and Core ML can gain
+
+Worked out on 24 December 2026 from the profile at the top of this page and from
+the PyTorch timings of the same day. **Batching and the exported vocoder haven't
+been measured on real weights.** The targets are 1.5 times the throughput with 16
+listeners, and a first sound with 4 listeners that is no later than without
+batching.
+
+One second of sound takes 25 tokens. The time for it:
+
+| Stage | Seconds |
+|---|---:|
+| Transformer steps in MLX, 30.3 ms each | 0.77 |
+| Vocoder, in 16 bits | 0.37 |
+| Prompt, sampling and watermark | 0.05 |
+| Together | 1.19 |
+
+The vocoder's figure is its time in 32 bits (0.60), scaled by the gain on the first
+chunk (0.68 to 0.42 s).
+
+- **A batch in PyTorch won't reach the target.** A step for one request took 116 ms
+  there, 84 of them for sending the work to the GPU. A batch sends as much once
+  for everyone. If the arithmetic for four took no longer than for one, that would
+  be 29 ms per token, about what MLX needs for one request alone. If it took four
+  times as long, it would be 53 ms. With the vocoder that makes 0.7 to 1.1 times
+  the throughput. The Mac was busier during the PyTorch run (load average 16 to 21,
+  against 11 to 13), so this favours MLX somewhat.
+- **A batch in MLX could.** Only the transformer is shared; the vocoder still runs
+  once per request. So the limit with four requests is 1.9 times, and 1.5 times
+  needs a step for four in at most 59 ms, about twice the step for one. How long
+  such a step takes isn't known.
+- **The languages have to share a batch.** `ptl bench` reads sentences in eight
+  languages, and a batch holds one. With `--requests 64 --batching 4`, the
+  scheduler had 1.0 requests per step with 4 listeners and 1.8 with 16 (counted with
+  the real client, server and scheduler and generated tones for speech). With one
+  language it had 3.7 and 3.9. At 1.8 the limit is 1.4 times, even if a step for two
+  took no longer than for one. In MLX each language's LoRA matrices are kept apart
+  from the shared weights, so rows of one batch could use different ones.
+- **The comparison needs a new baseline.** `results/bench/apple-m5.json` was
+  measured with the PyTorch decoder and repetition rule 2: 0.32 seconds of sound per
+  second with 16 listeners. The MLX decoder made 0.71 for a single sentence, so it would
+  probably pass 1.5 times without any batching.
+- **Core ML replaces only the vocoder.** If it took no time at all, throughput would
+  rise 1.5 times, and the first sound would come about 0.4 s earlier. The exported
+  models cover chunks of 25 and 75 tokens; the end of a sentence uses the normal
+  vocoder.
+
 ## Vocoder export
 
 ### Export boundary and artifacts
@@ -277,7 +324,7 @@ dtypes, kinds and shapes plus its output shape. Default token lengths are 25
 (the first streaming chunk) and 75 (later chunks with 25 tokens of left
 context); both `fp32` and `fp16` are exported. Requests whose token length has
 no exported model (including offline `synthesize()` with a full utterance and
-short final streaming tails) fall back to the torch vocoder in serving and log
+short final streaming tails) use the normal vocoder in serving and log
 that expected fallback at debug level.
 
 `S3GenExportVocoder` wraps the upstream S3Gen flow and HiFiGAN modules for one
@@ -311,8 +358,7 @@ threshold is `<= -40 dB`. The CLI prints one line per model and
 `CHECK OK` or `CHECK FAIL`, exiting 1 on failure. Export tests skip when
 `coremltools` is not installed.
 
-Artifact sizes, hashes and the real-weight Core ML vs MPS `ptl bench`
-comparison are recorded by the real-weight benchmark work in `results/bench/`.
+The exported vocoder hasn't been compared with the normal one on real weights yet.
 
 ### Serving with an exported vocoder
 
@@ -338,6 +384,9 @@ replaces `synth.s3gen` and is used by both streaming chunk vocoding and offline
   effective vocoder name returned by `attach_exported_vocoder` is what the CLI
   passes to `run_server`/`create_app`; the local bench server does the same, so
   a bench run expecting `coreml` refuses a server that fell back to `torch`.
+- `torch` in `/healthz` and in benchmark files means the normal vocoder. On an Apple
+  GPU its diffusion steps run in MLX, so that is what an exported vocoder is
+  compared with.
 
 Tests use a deterministic tiny exported vocoder: streamed and offline output
 stay within the -40 dB spectral tolerance of the torch path for both Core ML
@@ -507,19 +556,17 @@ would therefore be about 82% (21.4 ms on this profile); exporting only the
 prefill forward could save at most 2.1% and is not worthwhile. For a relative
 exported-step cost `r = t_exported_step / t_torch_step`, the ideal TTFA
 reduction is `82% x (1 - r)`: `r = 0.5` gives ~41%, `r = 0.75` gives ~20%, and
-`r = 0.9` gives only ~8%; breaking even on a 5% overall TTFA target requires
-`r <= 0.94` before counting KV-cache marshalling, Python loop/CFG/sampling
-overhead, and alignment analysis, which the T3 feasibility notes above show
-remain on the host path. The real-weight 0.5B model has a larger T3 share than
-this 2-layer tiny model, so its ceiling is higher than 82%, but the same host
-overheads lower `r`. Real-weight TTFA is measured by the GPU benchmark task;
-this tiny-profile bound plus the GPU benchmark conversion findings are why T3
-decoder export remains deferred.
+`r = 0.9` gives only ~8%, before counting KV-cache marshalling and the Python
+loop, sampling and alignment analysis, which stay on the host.
+
+On the real model the share is smaller, because its vocoder is a real one: the
+prompt and the first 25 tokens took about half of the first sound in PyTorch, and
+0.85 of 1.56 s in MLX. So 82% is the limit for the tiny model only.
 
 ## Repetition-stop truncation audit
 
-Run-5 FLEURS results (`results/eval/<lang>.utts.jsonl`, 100 utterances per
-language) show that the upstream alignment analyzer's repetition rule stops
+An earlier evaluation on FLEURS, made with rule 2 (100 utterances per
+language), showed that the upstream alignment analyzer's repetition rule stops
 many sentences before the text is finished. The table counts outputs whose
 normalised transcript is under 60 % or 80 % of the normalised reference
 length, the `short_output` flag, runaways (audio longer than twice `gt`), and
@@ -541,7 +588,7 @@ text length, alignment percentage, speech-token count and configured
 `repetition_stop` value at every token-repetition forced stop. Parsing the
 `Sampling` progress at the forced stops in the stored logs gives medians of
 148–170 speech tokens (IQR 76–232, min 15–18, max 316–928); 155–169 of each
-language's forced stops happened before 250 speech tokens, while the run-5
+language's forced stops happened before 250 speech tokens, while the
 sentences average roughly 250 tokens.
 
 ### Configurable repetition rule

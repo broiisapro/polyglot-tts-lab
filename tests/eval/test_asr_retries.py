@@ -260,3 +260,55 @@ def test_mlx_whisper_retries_draw_new_and_repeatable_tokens(
     backend.transcribe(AUDIO, "ta")
     assert len(set(draws[0])) > 1
     assert draws[0] == draws[1]
+
+
+# --- what the result files say ----------------------------------------------------
+
+
+@pytest.mark.parametrize("name", ["mlx", "faster-whisper", "faster-whisper-cuda"])
+def test_a_summary_names_the_retry_settings_of_a_whisper_backend(name: str) -> None:
+    info = asr.asr_info(asr.build_asr_backend(name), "ta")
+    assert (info.backend, info.language_forced) == (name, "ta")
+    assert info.retry is not None
+    assert info.retry.model_dump() == {
+        "rule": "characters",
+        "max_char_compression": 1.8,
+        "max_phrase_repeats": 3.0,
+        "logprob_threshold": -1.0,
+        "no_speech_threshold": 0.6,
+        "temperatures": (0.0, 0.2, 0.4, 0.6, 0.8, 1.0),
+        "seed": 1337,
+    }
+
+
+def test_recorded_transcripts_have_no_retry_settings() -> None:
+    assert asr.asr_info(asr.build_asr_backend("recorded"), "ta").retry is None
+
+
+@pytest.mark.parametrize("command", ["evaluate_language", "evaluate_codeswitch"])
+def test_both_evaluations_write_the_settings(
+    command: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from polyglot_tts.eval import cli
+
+    backend = MlxWhisperBackend(model_path="/nonexistent/model")
+    monkeypatch.setattr(backend, "transcribe", lambda *_args, **_kwargs: "text")
+    monkeypatch.setattr(cli, "build_asr_backend", lambda *_args, **_kwargs: backend)
+    monkeypatch.setattr(cli, "DEFAULT_ADAPTERS_DIR", tmp_path / "adapters")
+    items = Path("tests/fixtures/fleurs_mini/pa/eval.jsonl")
+    extra: dict[str, Any] = {}
+    if command == "evaluate_codeswitch":
+        items = Path("data/eval/codeswitch/pa.jsonl")
+        extra["allow_unreviewed"] = True
+    out = tmp_path / "pa.json"
+    code = getattr(cli, command)(
+        lang="pa",
+        systems="base",
+        items=items,
+        out=out,
+        engine="fake",
+        audio_root=tmp_path / "audio",
+        **extra,
+    )
+    assert code == 0
+    assert json.loads(out.read_text(encoding="utf-8"))["asr"]["retry"]["rule"] == "characters"

@@ -45,6 +45,20 @@ class EvalItem(BaseModel):
     english: str | None = None
 
 
+class AsrRetryInfo(BaseModel):
+    """When a Whisper backend transcribes a passage again, and how."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    rule: str
+    max_char_compression: float
+    max_phrase_repeats: float
+    logprob_threshold: float
+    no_speech_threshold: float
+    temperatures: tuple[float, ...]
+    seed: int
+
+
 class AsrInfo(BaseModel):
     """The ASR backend used for one evaluation summary."""
 
@@ -54,6 +68,7 @@ class AsrInfo(BaseModel):
     model: str
     revision: str
     language_forced: str
+    retry: AsrRetryInfo | None = None
 
 
 class SystemMetrics(BaseModel):

@@ -31,6 +31,7 @@ from polyglot_tts.config import (
     AsrSettings,
 )
 from polyglot_tts.errors import SampleRateError
+from polyglot_tts.schemas import AsrInfo, AsrRetryInfo
 from polyglot_tts.types import Audio
 
 ASR_SAMPLE_RATE = 16000
@@ -91,17 +92,17 @@ def is_repetitive(text: str) -> bool:
     )
 
 
-def whisper_retry_settings() -> dict[str, Any]:
+def whisper_retry_settings() -> AsrRetryInfo:
     """Everything that decides when Whisper tries again, for the result files."""
-    return {
-        "rule": "characters",
-        "max_char_compression": MAX_CHAR_COMPRESSION,
-        "max_phrase_repeats": MAX_PHRASE_REPEATS,
-        "logprob_threshold": WHISPER_LOGPROB_THRESHOLD,
-        "no_speech_threshold": WHISPER_NO_SPEECH_THRESHOLD,
-        "temperatures": WHISPER_TEMPERATURES,
-        "seed": WHISPER_RETRY_SEED,
-    }
+    return AsrRetryInfo(
+        rule="characters",
+        max_char_compression=MAX_CHAR_COMPRESSION,
+        max_phrase_repeats=MAX_PHRASE_REPEATS,
+        logprob_threshold=WHISPER_LOGPROB_THRESHOLD,
+        no_speech_threshold=WHISPER_NO_SPEECH_THRESHOLD,
+        temperatures=WHISPER_TEMPERATURES,
+        seed=WHISPER_RETRY_SEED,
+    )
 
 
 def _library_score(text: str) -> float:
@@ -357,3 +358,15 @@ def build_asr_backend(
             recorded_path if recorded_path is not None else DEFAULT_RECORDED_ASR_DIR
         )
     raise ValueError(f"unknown ASR backend {name!r}")
+
+
+def asr_info(backend: AsrBackend, language_forced: str) -> AsrInfo:
+    """What an evaluation summary says about its recogniser."""
+    retries = isinstance(backend, (MlxWhisperBackend, FasterWhisperBackend))
+    return AsrInfo(
+        backend=backend.name,
+        model=backend.model,
+        revision=backend.revision,
+        language_forced=language_forced,
+        retry=whisper_retry_settings() if retries else None,
+    )

@@ -25,7 +25,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from polyglot_tts.audio import load_audio, save_wav
-from polyglot_tts.eval.asr import AsrBackend
+from polyglot_tts.eval.asr import AsrBackend, asr_info
 from polyglot_tts.eval.runner import (
     DEFAULT_AUDIO_ROOT,
     DEFAULT_VOICE,
@@ -536,12 +536,7 @@ def run_codeswitch(
         n_utts=len(rows),
         allow_unreviewed=allow_unreviewed,
         n_unreviewed=n_unreviewed,
-        asr=AsrInfo(
-            backend=asr.name,
-            model=asr.model,
-            revision=asr.revision,
-            language_forced=whisper_code,
-        ),
+        asr=asr_info(asr, whisper_code),
         voice_id=voice_id,
         systems=metrics,
         adapter=adapter,

@@ -79,6 +79,10 @@ The second condition is there for Punjabi and Bengali. Whisper's token limit
 allows only about a hundred of their characters, so a loop that begins halfway
 is too short for the compression to show it.
 
+The summary records all of this as `asr.retry`: the rule, both limits, the two
+thresholds, the temperatures and the seed. It is null in files from before, whose
+transcripts were judged per byte.
+
 ### Retries give the same transcript every time
 
 Every clip starts from seed 1337. Two properties of the libraries needed work:

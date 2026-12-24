@@ -24,7 +24,7 @@ from polyglot_tts.config import (
     load_model_config,
 )
 from polyglot_tts.errors import PolyglotTTSError
-from polyglot_tts.eval.asr import AsrBackend, build_asr_backend
+from polyglot_tts.eval.asr import AsrBackend, asr_info, build_asr_backend
 from polyglot_tts.eval.codeswitch import (
     DEFAULT_CODESWITCH_DIR,
     load_codeswitch_set,
@@ -70,7 +70,7 @@ from polyglot_tts.eval.watermark import (
 from polyglot_tts.fakes import FakeSynthesizer
 from polyglot_tts.model.adapters import resolve_adapter_source
 from polyglot_tts.model.repetition import normalize_repetition_stop
-from polyglot_tts.schemas import AdapterInfo, AsrInfo, BaseModelInfo, EvalSummary
+from polyglot_tts.schemas import AdapterInfo, BaseModelInfo, EvalSummary
 from polyglot_tts.types import Synthesizer, System
 
 app = typer.Typer(help="Score systems on FLEURS and write result files.")
@@ -384,12 +384,7 @@ def evaluate_language(
     context = EvaluationContext(
         lang=lang,
         fleurs_config=language.fleurs_config,
-        asr=AsrInfo(
-            backend=backend.name,
-            model=backend.model,
-            revision=backend.revision,
-            language_forced=language.whisper_code,
-        ),
+        asr=asr_info(backend, language.whisper_code),
         adapter=adapter_info,
         base_model=BaseModelInfo(
             repo=model_settings.repo,

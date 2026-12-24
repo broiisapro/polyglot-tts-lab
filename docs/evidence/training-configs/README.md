@@ -36,4 +36,4 @@ Punjabi, fp32 against bf16, everything else equal:
 
 ## Evaluations made with these adapters
 
-`results/eval/` was made with the original stop rule, which ends speech when one sound repeats twice. Those summaries are older than the `repetition_stop` field, so they don't name the rule. `results/eval-repetition3/` compares that rule with a limit of three repeats for Ukrainian, and its summaries record which one was used.
+`results/eval/` was made with the original stop rule, which ends speech when one sound repeats twice. Those summaries are older than the `repetition_stop` field, so they don't name the rule. `results/eval-repetition3/` compares that rule with gentler ones for Ukrainian and Tamil ([results](../stop-rule.md)), and its summaries record which one was used.

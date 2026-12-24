@@ -53,7 +53,9 @@ def _load_scaling_point(path: Path) -> ScalingPoint:
         file_hours = float(hours_part)
     except ValueError as error:
         raise ValueError(f"{path.name}: hours in filename are not a number") from error
-    if language_part != point.language or abs(file_hours - point.train_hours) > 1e-9:
+    # File names carry six significant digits, the point the exact hours.
+    same_hours = f"{file_hours:g}" == f"{point.train_hours:g}"
+    if language_part != point.language or not same_hours:
         raise ValueError(
             f"{path.name}: filename does not match language={point.language!r} "
             f"train_hours={point.train_hours}"

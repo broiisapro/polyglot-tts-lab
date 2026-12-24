@@ -11,6 +11,7 @@ from polyglot_tts.cloud.scale import format_hours
 from polyglot_tts.config import LANGUAGES
 from polyglot_tts.scale import export as export_mod
 from polyglot_tts.scale import points as points_mod
+from polyglot_tts.scale import rescore as rescore_mod
 from polyglot_tts.scale import runner
 from polyglot_tts.scale import session as session_mod
 from polyglot_tts.scale.runner import (
@@ -24,6 +25,7 @@ from polyglot_tts.scale.runner import (
 app = typer.Typer(help="Run and plan per-language scaling-curve training budgets.")
 USAGE_EXIT = 2
 RUNTIME_EXIT = 1
+REPETITION_STOP_HELP = "Repetition stop rule: 2 (upstream), N>=3, aligned80, or N@alignedP."
 
 
 def run_local_scale(*args: object, **kwargs: object) -> runner.LocalScaleResult:
@@ -66,6 +68,9 @@ def run_command(
     session_id: str = typer.Option(
         "local", "--session-id", help="Session id owning shared language locks."
     ),
+    repetition_stop: str | None = typer.Option(
+        None, "--repetition-stop", help=REPETITION_STOP_HELP
+    ),
 ) -> None:
     """Run one scaling budget locally with nested manifests and evaluation."""
     if lang not in LANGUAGES:
@@ -97,6 +102,7 @@ def run_command(
             utmos_device=utmos_device,
             lock_dir=lock_dir,
             session_id=session_id,
+            repetition_stop=repetition_stop,
         )
     except (OSError, ValueError, session_mod.LanguageLockError) as error:
         typer.echo(f"error: {error}", err=True)
@@ -105,6 +111,72 @@ def run_command(
         f"SCALE RUN {result.lang} hours={format_hours(result.effective_hours)} "
         f"steps={result.steps} provider={result.provider} "
         f"adapter={result.adapter_dir} result={result.result_path}"
+    )
+
+
+@app.command("rescore")
+def rescore_command(
+    lang: str = typer.Option(..., "--lang", help="Language code."),
+    repetition_stop: str = typer.Option(..., "--repetition-stop", help=REPETITION_STOP_HELP),
+    main_adapters: Path | None = typer.Option(
+        None,
+        "--main-adapters",
+        help="Folder holding the main 3 h adapters; scores the 3 h point as well.",
+    ),
+    data_root: Path = typer.Option(DEFAULT_DATA_ROOT, "--data-root", help="Data root directory."),
+    artifacts_root: Path = typer.Option(
+        DEFAULT_ARTIFACTS_ROOT, "--artifacts-root", help="Artifacts root directory."
+    ),
+    results_dir: Path = typer.Option(
+        DEFAULT_RESULTS_ROOT, "--results-dir", help="Results directory."
+    ),
+    configs_root: Path = typer.Option(
+        DEFAULT_CONFIGS_ROOT, "--configs-dir", help="Configs directory."
+    ),
+    device: str | None = typer.Option(None, "--device", help="Override the device policy."),
+    lock_dir: Path | None = typer.Option(
+        None, "--lock-dir", help="Shared directory for per-language session locks."
+    ),
+    session_id: str = typer.Option(
+        "local", "--session-id", help="Session id owning shared language locks."
+    ),
+) -> None:
+    """Score a language's finished scaling adapters again under one stop rule."""
+    if lang not in LANGUAGES:
+        typer.echo(f"error: unknown language {lang!r}", err=True)
+        raise typer.Exit(code=USAGE_EXIT)
+    try:
+        result = rescore_mod.rescore_language(
+            lang,
+            repetition_stop,
+            artifacts_root=artifacts_root,
+            data_root=data_root,
+            results_root=results_dir,
+            configs_root=configs_root,
+            main_adapters=main_adapters,
+            device=device,
+            lock_dir=lock_dir,
+            session_id=session_id,
+        )
+    except (OSError, ValueError, RuntimeError) as error:
+        typer.echo(f"error: {error}", err=True)
+        raise typer.Exit(code=RUNTIME_EXIT) from error
+    for entry in result.scored:
+        before = ""
+        if entry.previous is not None:
+            old = entry.previous.eval_summary
+            before = f" (was {old.systems['ft'].cer:.4f} with rule {old.repetition_stop})"
+        typer.echo(
+            f"RESCORED {lang} {format_hours(entry.hours)}h rule={result.repetition_stop} "
+            f"ft_cer={entry.point.eval_summary.systems['ft'].cer:.4f}{before} -> {entry.path}"
+        )
+    for hours in result.skipped:
+        typer.echo(f"SKIPPED {lang} {format_hours(hours)}h: already scored with this rule")
+    for hours in result.unfinished:
+        typer.echo(f"UNFINISHED {lang} {format_hours(hours)}h: no point file from its training run")
+    typer.echo(
+        f"SCALE RESCORE {lang} rule={result.repetition_stop} scored={len(result.scored)} "
+        f"skipped={len(result.skipped)} unfinished={len(result.unfinished)}"
     )
 
 

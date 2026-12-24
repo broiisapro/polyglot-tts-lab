@@ -1,4 +1,4 @@
-"""Build blind mini-MOS rating kits (FR-1.27).
+"""Build blind mini-MOS rating kits.
 
 `ptl mos kit` samples sentences from one language's evaluation subset,
 synthesises the base and fine-tuned clips for each (the gt clip is the real
@@ -17,6 +17,7 @@ the rater id, so two raters see different orders.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import random
 import shutil
@@ -39,7 +40,9 @@ from polyglot_tts.site.render import MP3_KBPS, build_synthesizer
 from polyglot_tts.site.sentences import (
     DEFAULT_BENCH_TEXTS,
     DEFAULT_EVAL_DIR,
+    LANGUAGE_NAMES,
     load_language_sentences,
+    text_direction,
 )
 from polyglot_tts.types import Synthesizer, SynthRequest, System
 
@@ -100,6 +103,15 @@ def _render_clip(
     return path
 
 
+def _clips_fingerprint(items_dir: Path) -> str:
+    """A short hash of the clips, so saved scores never move to other audio."""
+    digest = hashlib.sha256()
+    for path in sorted(items_dir.iterdir()):
+        digest.update(path.name.encode())
+        digest.update(path.read_bytes())
+    return digest.hexdigest()[:12]
+
+
 def _render_page(
     kit: MosKit,
     *,
@@ -119,7 +131,13 @@ def _render_page(
         lstrip_blocks=True,
     )
     template = environment.get_template(RATER_TEMPLATE)
-    payload = template.render(kit=kit, kit_data=kit.model_dump(mode="json"))
+    payload = template.render(
+        kit=kit,
+        kit_data=kit.model_dump(mode="json"),
+        language_name=LANGUAGE_NAMES.get(kit.lang, kit.lang),
+        direction=text_direction(kit.lang),
+        build=_clips_fingerprint(items_dir),
+    )
     (page_dir / "index.html").write_text(payload, encoding="utf-8")
 
 

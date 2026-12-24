@@ -71,6 +71,11 @@ def _strip_punctuation_and_symbols(text: str, lang: str) -> str:
     return "".join(kept)
 
 
+def has_words(text: str) -> bool:
+    """Whether a text has a letter or digit, so that there is something to speak."""
+    return any(char.isalnum() for char in text)
+
+
 def normalize_source_text(text: str, lang: str) -> str:
     """NFC source text with language-specific letter folds for stored data."""
     normalized = unicodedata.normalize("NFC", text)

@@ -390,9 +390,17 @@ class Engine:
 
     async def synthesize(self, request: SynthRequest) -> SynthResult:
         """Queue an offline request; raises :class:`BusyError` if full."""
+        job = self.submit_offline(request)
+        try:
+            return await job.result()
+        finally:
+            job.cancel()
+
+    def submit_offline(self, request: SynthRequest) -> SynthJob:
+        """Queue an offline request; cancelling it before it starts drops it."""
         job = SynthJob(request)
         self._enqueue(job)
-        return await job.result()
+        return job
 
     def _enqueue(self, job: EngineJob) -> None:
         jobs = self._jobs
@@ -687,6 +695,9 @@ class Engine:
 
     def _run_synth(self, job: SynthJob) -> None:
         job.started.set()
+        if job.cancelled:
+            self._post(job._fail, RuntimeError("request cancelled"))
+            return
         try:
             result = self._synth.synthesize(job.request)
         except BaseException as exc:  # noqa: BLE001 - forwarded to the consumer

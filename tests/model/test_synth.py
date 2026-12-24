@@ -364,3 +364,25 @@ def test_ft_synthesis_uses_nonzero_lora_weights(tmp_path: Path) -> None:
         for parameter in synth._controller().adapter_parameters():
             parameter.zero_()
     assert decoded() != original
+
+
+def test_base_text_is_decomposed_and_fine_tuned_text_is_not(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The base tokenizer only knows decomposed letters.
+
+    Composed text would leave it many unknown symbols, in Vietnamese most of
+    all, and make the fine-tuned model look better than it is.
+    """
+    synth, _, _ = make_synth(tmp_path)
+    seen: list[bool] = []
+    encode = tokenizer_ext.encode_text
+
+    def spy(*args: Any, **kwargs: Any) -> list[int]:
+        seen.append(kwargs["nfkd_normalize"])
+        return encode(*args, **kwargs)
+
+    monkeypatch.setattr(tokenizer_ext, "encode_text", spy)
+    synth._text_tokens(SynthRequest(text="ਸਤ", language="pa", system="base", seed=1))
+    synth._text_tokens(SynthRequest(text="ਸਤ", language="pa", system="ft", seed=1))
+    assert seen == [True, False]

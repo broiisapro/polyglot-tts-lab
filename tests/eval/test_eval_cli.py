@@ -10,6 +10,7 @@ from typer.testing import CliRunner
 
 from polyglot_tts.audio import save_wav
 from polyglot_tts.config import LANGUAGES, load_eval_config, load_language_configs
+from polyglot_tts.eval import cli as eval_cli
 from polyglot_tts.eval.cli import (
     DEFAULT_RECORDED_ASR,
     build_adapter_info,
@@ -90,7 +91,10 @@ def test_adapter_info_is_optional_for_base_only_runs(tmp_path: Path) -> None:
         build_adapter_info(language, "chatterbox", missing)
 
 
-def test_evaluate_language_with_fake_engine_and_recorded_asr(tmp_path: Path) -> None:
+def test_evaluate_language_with_fake_engine_and_recorded_asr(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(eval_cli, "DEFAULT_ADAPTERS_DIR", tmp_path / "adapters")
     out = tmp_path / "pa.json"
     code = evaluate_language(
         lang="pa",

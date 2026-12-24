@@ -219,3 +219,42 @@ def test_scaling_report_missing_files_renders_cleanly(tmp_path: Path) -> None:
     assert "Curve" not in output
     write_report(results, scaling=True)
     assert check_report(results, scaling=True) is True
+
+
+def _set_rule(path: Path, rule: int | str) -> None:
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["eval_summary"]["repetition_stop"] = rule
+    path.write_text(json.dumps(payload, ensure_ascii=False) + "\n", encoding="utf-8")
+
+
+def test_report_refuses_points_with_different_stop_rules(tmp_path: Path) -> None:
+    results = copy_fixture_results(tmp_path)
+    old = [add_scaling(results, "pa", hours, 0.3) for hours in (1.0, 3.0)]
+    assert "Repetition stop rule of every point: `2`." in render_report(results, scaling=True)
+    _set_rule(old[1], 3)
+    with pytest.raises(ValueError, match=r"repetition-stop rules .*rule 2: scaling/pa-1h.json"):
+        render_report(results, scaling=True)
+    _set_rule(old[0], 3)
+    assert "Repetition stop rule of every point: `3`." in render_report(results, scaling=True)
+
+
+def test_report_refuses_different_stop_rules_between_languages(tmp_path: Path) -> None:
+    results = copy_fixture_results(tmp_path)
+    for lang, rule in (("pa", 3), ("ta", "3@aligned80")):
+        for hours in (1.0, 3.0):
+            _set_rule(add_scaling(results, lang, hours, 0.3), rule)
+    with pytest.raises(ValueError, match="repetition-stop rules"):
+        render_report(results, scaling=True)
+
+
+def test_report_compares_the_main_evaluation_rule_too(tmp_path: Path) -> None:
+    results = copy_fixture_results(tmp_path)
+    _set_rule(add_scaling(results, "pa", 1.0, 0.3), 3)
+    with pytest.raises(ValueError, match="rule 2: eval/pa.json"):
+        render_report(results, scaling=True)
+
+
+def test_loader_accepts_hours_the_file_name_rounds(tmp_path: Path) -> None:
+    results = copy_fixture_results(tmp_path)
+    add_scaling(results, "pa", 6.121715, 0.3, filename=f"pa-{6.121715:g}h.json")
+    assert load_scaling_points(results)["pa"][0][1].train_hours == 6.121715

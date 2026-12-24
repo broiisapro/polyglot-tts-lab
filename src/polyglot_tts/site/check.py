@@ -1,4 +1,4 @@
-"""Verify the built site (FR-1.26).
+"""Verify the built site.
 
 `ptl site check` fails when a file the page references is missing, when any
 referenced file is 200 KiB or larger, or when the page pulls a script or
@@ -86,7 +86,7 @@ def check_site(out: str | Path = DEFAULT_DIST_DIR) -> CheckResult:
 
 
 def _check_optional_sections(html: str, out: Path, problems: list[str]) -> None:
-    """Validate the optional Phase 2 and 3 sections when they are present."""
+    """Validate the optional sections when they are present."""
     sections = {match.group("id"): match.group("body") for match in SECTION_RE.finditer(html)}
     for section_id, label in (("codeswitch", "code-switch"), ("watermark", "watermark")):
         body = sections.get(section_id)

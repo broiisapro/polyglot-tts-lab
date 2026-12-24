@@ -1,0 +1,93 @@
+{
+  "schema_version": 2,
+  "lang": "ro",
+  "fleurs_config": "ro_ro",
+  "n_utts": 100,
+  "asr": {
+    "backend": "mlx",
+    "model": "mlx-community/whisper-large-v3-mlx",
+    "revision": "49e6aa286ad60c14352c404340ded53710378a11",
+    "language_forced": "ro"
+  },
+  "voice_id": "default",
+  "seed_policy": "sha256(utt_id)[:8] % 2**31",
+  "systems": {
+    "gt": {
+      "cer": 0.03593153204130711,
+      "cer_ci95": [
+        0.028122596222081575,
+        0.04630201769936954
+      ],
+      "wer": 0.11533477321814255,
+      "sim_wavlm": null,
+      "sim_ecapa": null,
+      "utmos": null,
+      "cer_seed_mean": null,
+      "cer_seed_std": null,
+      "wer_seed_mean": null,
+      "wer_seed_std": null,
+      "sim_wavlm_seed_mean": null,
+      "sim_wavlm_seed_std": null,
+      "sim_ecapa_seed_mean": null,
+      "sim_ecapa_seed_std": null,
+      "utmos_seed_mean": null,
+      "utmos_seed_std": null
+    },
+    "base": {
+      "cer": 0.4296222945253926,
+      "cer_ci95": [
+        0.3726652948170472,
+        0.488696126725757
+      ],
+      "wer": 0.6112311015118791,
+      "sim_wavlm": 0.6825881581400683,
+      "sim_ecapa": 0.43852132112362086,
+      "utmos": 3.775168081521988,
+      "cer_seed_mean": null,
+      "cer_seed_std": null,
+      "wer_seed_mean": null,
+      "wer_seed_std": null,
+      "sim_wavlm_seed_mean": null,
+      "sim_wavlm_seed_std": null,
+      "sim_ecapa_seed_mean": null,
+      "sim_ecapa_seed_std": null,
+      "utmos_seed_mean": null,
+      "utmos_seed_std": null
+    },
+    "ft": {
+      "cer": 0.4234686660065073,
+      "cer_ci95": [
+        0.33970176427985327,
+        0.498045103554344
+      ],
+      "wer": 0.5218142548596112,
+      "sim_wavlm": 0.6048175702926668,
+      "sim_ecapa": 0.283502063266769,
+      "utmos": 3.1294837367534636,
+      "cer_seed_mean": null,
+      "cer_seed_std": null,
+      "wer_seed_mean": null,
+      "wer_seed_std": null,
+      "sim_wavlm_seed_mean": null,
+      "sim_wavlm_seed_std": null,
+      "sim_ecapa_seed_mean": null,
+      "sim_ecapa_seed_std": null,
+      "utmos_seed_mean": null,
+      "utmos_seed_std": null
+    }
+  },
+  "adapter": {
+    "path": "artifacts/adapters/ro",
+    "sha256": "aab0c3f12d44d5428685c346162c0fc6693137da524c782a58e79c851552c29c",
+    "steps": 2250,
+    "train_hours": 3.0,
+    "train_source": "cv-scs-27.0"
+  },
+  "base_model": {
+    "repo": "ResembleAI/chatterbox",
+    "revision": "5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18",
+    "t3": "v3"
+  },
+  "git_sha": "cd6ad0e0b8d6294eeb8ed59990f3c290e6665cf0",
+  "created_at": "2026-12-18T08:56:29Z"
+}

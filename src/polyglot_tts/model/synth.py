@@ -41,7 +41,12 @@ from polyglot_tts.config import (
     load_language_configs,
     load_model_config,
 )
-from polyglot_tts.errors import TextTooLongError, UnknownVoiceError, UnsupportedLanguageError
+from polyglot_tts.errors import (
+    NothingToSayError,
+    TextTooLongError,
+    UnknownVoiceError,
+    UnsupportedLanguageError,
+)
 from polyglot_tts.model import decode, generate, lora, rows, tokenizer_ext, warmstart
 from polyglot_tts.model import voices as voice_registry
 from polyglot_tts.model.loader import ChatterboxV3, load_chatterbox
@@ -51,7 +56,7 @@ from polyglot_tts.model.repetition import (
     parse_repetition_stop,
 )
 from polyglot_tts.model.voices import ANCHOR_LANGUAGE, Voice
-from polyglot_tts.text.normalize import normalize_source_text
+from polyglot_tts.text.normalize import has_words, normalize_source_text
 from polyglot_tts.types import Audio, FloatArray, SynthRequest, SynthResult
 
 if TYPE_CHECKING:
@@ -509,6 +514,8 @@ class ChatterboxSynth:
         if req.language not in LANGUAGES:
             raise UnsupportedLanguageError(f"unsupported language: {req.language!r}")
         voice = self._voice(req.voice_id)
+        if not has_words(req.text):
+            raise NothingToSayError("nothing to say: the text has no letter or digit")
         if len(req.text) > MAX_TEXT_CHARS:
             raise TextTooLongError(
                 f"text is {len(req.text)} characters; the limit is {MAX_TEXT_CHARS}"
@@ -516,14 +523,16 @@ class ChatterboxSynth:
         return voice
 
     def _adapter_language_dir(self, language: str) -> Path:
-        """Resolve `<root>/<language>` or a direct scaled adapter directory."""
+        """Resolve `<root>/<language>`, or the root itself if it is that language's adapter."""
         assert self._adapter_dir is not None
         nested = self._adapter_dir / language
         if (nested / lora.ADAPTER_SUBDIR).is_dir():
             return nested
-        if (self._adapter_dir / lora.ADAPTER_SUBDIR).is_dir() and (
-            self._adapter_dir / "text_rows.safetensors"
-        ).is_file():
+        if (
+            (self._adapter_dir / lora.ADAPTER_SUBDIR).is_dir()
+            and (self._adapter_dir / "text_rows.safetensors").is_file()
+            and lora.load_meta(self._adapter_dir).get("lang") == language
+        ):
             return self._adapter_dir
         return nested
 

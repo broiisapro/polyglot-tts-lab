@@ -1,4 +1,4 @@
-"""Modal app for the Phase 3 cloud-GPU scaling run.
+"""Modal app for the cloud-GPU scaling run.
 
 The image bakes in only the job's upload paths (from its payload) plus
 `src`, `pyproject.toml`, `uv.lock` and `LICENSE` via `add_local_dir`/

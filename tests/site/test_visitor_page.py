@@ -169,3 +169,15 @@ def test_a_score_below_the_real_recordings_is_explained_plainly(tmp_path: Path) 
 def test_table_notes_stay_readable_when_the_table_scrolls(page: Page) -> None:
     for caption in page.tags("caption"):
         assert "visually-hidden" in caption.classes or "grid" in caption.ancestors[-1].classes
+
+
+def test_a_page_without_clips_promises_nothing_it_cannot_play(tmp_path: Path) -> None:
+    dist = tmp_path / "dist"
+    site_build.build_site(
+        results=FIXTURE_RESULTS, audio=tmp_path / "missing", out=dist, mos=tmp_path / "no-mos"
+    )
+    text = " ".join((dist / "index.html").read_text(encoding="utf-8").split())
+    assert "0 languages" not in text
+    assert "Press play" not in text
+    assert "no sound clips on this page yet" in text
+    assert "scores are in the report" in text

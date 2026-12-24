@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 from polyglot_tts.eval.bootstrap import bootstrap_corpus
+from polyglot_tts.eval.metrics import corpus_cer
 
 
 def test_same_seed_gives_the_same_interval() -> None:
@@ -60,3 +62,16 @@ def test_clustered_result_reports_utterances_and_rows_separately() -> None:
     unclustered = bootstrap_corpus(references, hypotheses, n_resamples=10)
     assert unclustered.n_utts == 6
     assert unclustered.n_rows == 6
+
+
+def test_the_interval_is_the_middle_95_percent() -> None:
+    references = ["abcdefghij"] * 40
+    hypotheses = ["abcdefghij"[: 10 - i % 7] for i in range(40)]
+    result = bootstrap_corpus(references, hypotheses, n_resamples=500, seed=3)
+    rng = np.random.default_rng(3)
+    rates = [
+        corpus_cer(references, [hypotheses[int(i)] for i in rng.integers(0, 40, size=40)])
+        for _ in range(500)
+    ]
+    outside = sum(not result.cer_ci95[0] <= rate <= result.cer_ci95[1] for rate in rates)
+    assert outside / 500 == pytest.approx(0.05, abs=0.015)

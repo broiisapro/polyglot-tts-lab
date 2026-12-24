@@ -50,6 +50,7 @@ from polyglot_tts.eval.runner import (
     DEFAULT_VOICE,
     DEFAULT_VOICES_DIR,
     EvaluationContext,
+    ScoreCache,
     ScorerSet,
     UtteranceScore,
     adapter_audio_root,
@@ -71,7 +72,7 @@ from polyglot_tts.fakes import FakeSynthesizer
 from polyglot_tts.model.adapters import resolve_adapter_source
 from polyglot_tts.model.repetition import normalize_repetition_stop
 from polyglot_tts.schemas import AdapterInfo, BaseModelInfo, EvalSummary
-from polyglot_tts.types import Synthesizer, System
+from polyglot_tts.types import Audio, Synthesizer, System
 
 app = typer.Typer(help="Score systems on FLEURS and write result files.")
 
@@ -142,6 +143,22 @@ def build_scorer_set(asr_backend: AsrBackend, engine: str, eval_config: EvalConf
             eval_config.scorers.sim_ecapa, eval_config.scorers.sim_ecapa_revision
         ),
         utmos=UtmosScorer(),
+    )
+
+
+def score_settings(
+    context: EvaluationContext, eval_config: EvalConfig, anchor: Audio | None
+) -> str:
+    """Everything a clip's scores depend on besides the clip, as one string."""
+    return json.dumps(
+        {
+            "asr": context.asr.model_dump(mode="json"),
+            "scorers": eval_config.scorers.model_dump(mode="json"),
+            "anchor": (
+                hashlib.sha256(anchor.samples.tobytes()).hexdigest() if anchor is not None else None
+            ),
+        },
+        sort_keys=True,
     )
 
 
@@ -395,6 +412,11 @@ def evaluate_language(
         git_sha=git_sha(),
         repetition_stop=resolved_repetition,
     )
+    out_subdir = "eval_full" if eval_set == "full" else "eval"
+    out_path = out if out is not None else results_dir / out_subdir / f"{lang}.json"
+    score_cache = ScoreCache(
+        out_path.with_suffix(".partial.jsonl"), score_settings(context, eval_config, anchor)
+    )
     try:
         summary, rows = run_evaluation(
             eval_items,
@@ -407,14 +429,14 @@ def evaluate_language(
             anchor=anchor,
             bootstrap=eval_config.bootstrap,
             seeds=seeds,
+            score_cache=score_cache,
         )
     except (KeyError, OSError, PolyglotTTSError, ValueError) as error:
         return _fail(str(error), RUNTIME_EXIT)
 
-    out_subdir = "eval_full" if eval_set == "full" else "eval"
-    out_path = out if out is not None else results_dir / out_subdir / f"{lang}.json"
     utts_path = out_path.with_suffix(".utts.jsonl")
     write_results(summary, rows, out_path, utts_path)
+    score_cache.discard()
 
     typer.echo(format_eval_line(summary, rows, scorers))
     typer.echo(f"wrote {out_path} and {utts_path}")

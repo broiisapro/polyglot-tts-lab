@@ -36,13 +36,20 @@ def _ptl_invocations() -> list[list[Any]]:
     invocations: list[list[Any]] = []
     for cell in _code_cells():
         tree = ast.parse(cell)
+        # `run_or_note` passes its caller's list on; the callers are checked instead.
+        helper = {
+            id(call)
+            for node in ast.walk(tree)
+            if isinstance(node, ast.FunctionDef) and node.name == "run_or_note"
+            for call in ast.walk(node)
+        }
         for node in ast.walk(tree):
-            if not isinstance(node, ast.Call):
+            if not isinstance(node, ast.Call) or id(node) in helper:
                 continue
             func = node.func
-            if not isinstance(func, ast.Name) or func.id != "run_ptl" or not node.args:
+            if not isinstance(func, ast.Name) or func.id not in ("run_ptl", "run_or_note"):
                 continue
-            first = node.args[0]
+            first = node.args[0 if func.id == "run_ptl" else 1]
             assert isinstance(first, ast.List), "run_ptl must receive a literal argument list"
             args: list[Any] = []
             for element in first.elts:
@@ -86,7 +93,12 @@ def test_colab_notebook_is_valid_and_has_required_cells() -> None:
 def test_colab_notebook_cells_only_call_existing_ptl_commands_and_flags() -> None:
     tree = _command_tree(typer.main.get_command(root_app))
     invocations = _ptl_invocations()
-    assert invocations, "notebook must invoke ptl commands"
+    assert {
+        ("scale", "run"),
+        ("scale", "rescore"),
+        ("scale", "study"),
+        ("scale", "study-plan"),
+    } <= {tuple(args[:2]) for args in invocations}
     for args in invocations:
         path: list[str] = []
         option_tokens: list[str] = []

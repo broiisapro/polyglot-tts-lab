@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from polyglot_tts.cloud.results import build_scaling_point, write_scaling_point
+from polyglot_tts.eval.asr import whisper_retry_settings
 from polyglot_tts.eval.cli import sha256_dir
 from polyglot_tts.schemas import EvalSummary
 
@@ -46,6 +47,7 @@ def summary_for(
     payload.pop("repetition_stop", None)
     if rule is not None:
         payload["repetition_stop"] = rule
+        payload["asr"]["retry"] = whisper_retry_settings().model_dump()
     return EvalSummary.model_validate(payload)
 
 
@@ -87,8 +89,10 @@ def fake_evaluation(
             adapter,
             rule=int(str(rule)) if str(rule).isdigit() else rule,
             ft_cer=0.2,
-            backend=kwargs["asr"] or "mlx",
+            backend=kwargs.get("asr") or "mlx",
         )
+        lines = items.read_text(encoding="utf-8").splitlines()
+        summary = summary.model_copy(update={"n_utts": len([line for line in lines if line])})
         out.write_text(summary.model_dump_json(indent=2) + "\n", encoding="utf-8")
         return 0
 

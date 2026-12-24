@@ -15,6 +15,7 @@ from typing import Any
 
 from polyglot_tts.config import LANGUAGES, EvalConfig, load_eval_config
 from polyglot_tts.eval.codeswitch import CodeSwitchResult
+from polyglot_tts.eval.comparable import differences, recogniser
 from polyglot_tts.eval.dialogue import DialogueResult
 from polyglot_tts.eval.scaling import ScalingPoint, load_scaling_points
 from polyglot_tts.eval.speaker import MIN_SCORER_S
@@ -127,9 +128,9 @@ def load_codeswitch_results(results_dir: Path) -> dict[str, CodeSwitchResult]:
     return results
 
 
-def load_full_summaries(results_dir: Path) -> dict[str, EvalSummary]:
-    """Load every `results/eval_full/*.json` full-set summary, keyed by language."""
-    directory = results_dir / "eval_full"
+def load_study_summaries(results_dir: Path, folder: str) -> dict[str, EvalSummary]:
+    """Load every summary in `results/eval_full` or `results/eval_seeds` by language."""
+    directory = results_dir / folder
     summaries: dict[str, EvalSummary] = {}
     files = sorted(directory.glob("*.json")) if directory.is_dir() else []
     for path in files:
@@ -344,8 +345,73 @@ def _eval_table(summaries: dict[str, EvalSummary]) -> list[str]:
     return lines
 
 
+def _comparable_subset(
+    full: EvalSummary, main: EvalSummary | None, points: list[tuple[Path, ScalingPoint]]
+) -> tuple[EvalSummary | None, str]:
+    """A scoring of the subset made like the full set, or why there is none.
+
+    The full sets are scored on a cloud GPU, where the main table's recogniser
+    doesn't run. The scaling study's point for the same adapter was made there.
+    """
+    candidates = [point.eval_summary for _path, point in points]
+    if main is not None:
+        candidates.insert(0, main)
+    reasons: list[list[str]] = []
+    for candidate in candidates:
+        reason = differences(full, candidate)
+        if not reason:
+            return candidate, ""
+        reasons.append(reason)
+    if not reasons:
+        return None, "n/a"
+    return None, "not comparable: other " + ", ".join(sorted(reasons, key=len)[0])
+
+
+def _seed_section(seed_summaries: dict[str, EvalSummary]) -> list[str]:
+    """Base against fine-tuned over several seeds, each with its spread."""
+    recognisers = {recogniser(summary) for summary in seed_summaries.values()}
+    rules = {str(summary.repetition_stop) for summary in seed_summaries.values()}
+    if len(recognisers) > 1 or len(rules) > 1:
+        raise ValueError(
+            "the seed check mixes recognisers or repetition-stop rules; score every "
+            "language again with `ptl scale study --study seeds`"
+        )
+    lines = [
+        "## Seed check",
+        "",
+        "Each sentence is spoken with several seeds, the same ones for base and "
+        "fine-tuned. The cells show the mean CER over the seeds \u00b1 its standard deviation.",
+        "",
+        "| Language | Utterances | Seeds | Base CER | FT CER | Base minus FT |",
+        "|---|---|---|---|---|---|",
+    ]
+    for lang in ordered_languages(list(seed_summaries)):
+        summary = seed_summaries[lang]
+        base, ft = summary.systems.get("base"), summary.systems.get("ft")
+        if base is None or ft is None or base.cer_seed_std is None or ft.cer_seed_std is None:
+            raise ValueError(f"eval_seeds/{lang}.json has no seed statistics for base and ft")
+        gt_rows = summary.n_utts if "gt" in summary.systems else 0
+        rows = (summary.n_rows or 0) - gt_rows
+        lines.append(
+            f"| {lang} | {summary.n_utts} | {rows // (2 * summary.n_utts)} | "
+            f"{_cer_seed_cell(base)} | {_cer_seed_cell(ft)} | "
+            f"{_fmt(_primary_cer(base) - _primary_cer(ft))} |"
+        )
+    backend = next(iter(seed_summaries.values())).asr
+    lines.extend(
+        ["", f"Recogniser: `{backend.backend}` `{backend.model}`, stop rule `{rules.pop()}`."]
+    )
+    return lines
+
+
+def _cer_seed_cell(metrics: SystemMetrics) -> str:
+    return f"{_fmt(metrics.cer_seed_mean)} \u00b1 {_fmt(metrics.cer_seed_std)}"
+
+
 def _full_set_table(
-    summaries: dict[str, EvalSummary], full_summaries: dict[str, EvalSummary]
+    summaries: dict[str, EvalSummary],
+    scaling_points: dict[str, list[tuple[Path, ScalingPoint]]],
+    full_summaries: dict[str, EvalSummary],
 ) -> list[str]:
     lines = [
         "| Language | Subset n | Full n | Subset FT CER | Full FT CER (95% CI) | "
@@ -354,7 +420,9 @@ def _full_set_table(
     ]
     for lang in ordered_languages(list(full_summaries)):
         full = full_summaries[lang]
-        subset = summaries.get(lang)
+        subset, why_not = _comparable_subset(
+            full, summaries.get(lang), scaling_points.get(lang, [])
+        )
         subset_ft = subset.systems.get("ft") if subset is not None else None
         full_ft = full.systems.get("ft")
         subset_n = str(subset.n_utts) if subset is not None else "n/a"
@@ -365,7 +433,7 @@ def _full_set_table(
             if subset_ft is not None:
                 within = "yes" if low <= _primary_cer(subset_ft) <= high else "no"
             else:
-                within = "n/a"
+                within = why_not or "n/a"
         else:
             full_cell = "n/a"
             within = "n/a"
@@ -615,6 +683,7 @@ class _CurvePoint:
     source: str
     is_main: bool
     asr_backend: str
+    recogniser: str
     repetition_stop: int | str
 
 
@@ -629,6 +698,7 @@ def _curve_point(path: Path, point: ScalingPoint, *, is_main: bool) -> _CurvePoi
         source=f"scaling/{path.name}",
         is_main=is_main,
         asr_backend=point.eval_summary.asr.backend,
+        recogniser=recogniser(point.eval_summary),
         repetition_stop=point.eval_summary.repetition_stop,
     )
 
@@ -660,6 +730,7 @@ def _language_curve(
                 source=f"eval/{lang}.json",
                 is_main=True,
                 asr_backend=main.asr.backend,
+                recogniser=recogniser(main),
                 repetition_stop=main.repetition_stop,
             )
         )
@@ -668,6 +739,11 @@ def _language_curve(
         raise ValueError(
             f"{lang}: scaling curve mixes ASR backends {', '.join(backends)}; "
             "evaluate all curve points with one backend"
+        )
+    if len({point.recogniser for point in points}) > 1:
+        raise ValueError(
+            f"{lang}: scaling curve mixes models or settings of {backends[0]}; "
+            "score every point again with `ptl scale rescore`"
         )
     return sorted(points, key=lambda point: point.hours)
 
@@ -687,6 +763,22 @@ def _single_repetition_stop(curves: dict[str, list[_CurvePoint]]) -> int | str:
             "score every point with one rule using `ptl scale rescore`"
         )
     return next(iter(rules.values()))
+
+
+def _missing_largest_set(
+    lang: str, points: list[_CurvePoint], entries: list[tuple[Path, ScalingPoint]]
+) -> str | None:
+    """Why a language's curve stops at the main run, or None when it goes on."""
+    main_hours = [point.hours for point in points if point.is_main]
+    if not main_hours or points[-1].hours > main_hours[0]:
+        return None
+    reason = "its largest training set hasn't been scored."
+    if entries[0][1].eval_summary.adapter.train_source.startswith("cv-"):
+        reason = (
+            "a larger training set has to be built from the Common Voice archive, "
+            "which can only be downloaded by hand."
+        )
+    return f"- {lang} stops at {_format_hours(points[-1].hours)} h: {reason}"
 
 
 def _scaling_section(
@@ -717,6 +809,11 @@ def _scaling_section(
             curve_parts.append(f"{_format_hours(point.hours)} h {_fmt(point.cer)}{suffix}")
         if curve_parts:
             curve_lines.append(f"- {lang}: " + " \u2192 ".join(curve_parts))
+    notes = [
+        note
+        for lang, points in curves.items()
+        if (note := _missing_largest_set(lang, points, scaling_points[lang])) is not None
+    ]
     lines = [
         "## CER vs training hours",
         "",
@@ -731,6 +828,8 @@ def _scaling_section(
         "",
         *curve_lines,
     ]
+    if notes:
+        lines.extend(["", "### Shorter curves", "", *notes])
     backends = sorted(
         {
             f"`{point.eval_summary.asr.backend}` `{point.eval_summary.asr.model}` "
@@ -808,7 +907,8 @@ def render_report(
     bench_reports = load_bench_reports(results_dir)
     mos_results = load_mos_results(results_dir)
     codeswitch_results = load_codeswitch_results(results_dir)
-    full_summaries = load_full_summaries(results_dir)
+    full_summaries = load_study_summaries(results_dir, "eval_full")
+    seed_summaries = load_study_summaries(results_dir, "eval_seeds")
     watermark_result = load_watermark_result(results_dir)
     dialogue_result = load_dialogue_result(results_dir)
     scaling_points = load_scaling_points(results_dir)
@@ -850,12 +950,15 @@ def render_report(
                 "Subset CER is the 100-utterance FLEURS subset's fine-tuned CER; the "
                 "full-set column scores the same system over every utterance of the "
                 'FLEURS test split with its 95 % bootstrap CI. "yes" means the '
-                "subset CER lies inside the full-set CI.",
+                "subset CER lies inside the full-set CI. The two are only compared "
+                "when recogniser, stop rule, adapter and voice are the same.",
                 "",
-                *_full_set_table(summaries, full_summaries),
+                *_full_set_table(summaries, scaling_points, full_summaries),
                 "",
             ]
         )
+    if seed_summaries:
+        lines.extend([*_seed_section(seed_summaries), ""])
     if include_scaling:
         lines.extend([*_scaling_section(summaries, scaling_points), ""])
     lines.extend(["## Benchmarks", ""])

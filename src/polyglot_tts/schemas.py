@@ -134,6 +134,9 @@ class EvalSummary(BaseModel):
     # What ran the speech transformer: "mlx", "torch", or "mixed" if the clips differ.
     # None in older files, and when a clip has no note of it.
     decoder: str | None = None
+    # Whether numbers were written as words before they were spoken. Files without
+    # it were made with the digits as written.
+    spell_out_numbers: bool = False
     systems: dict[str, SystemMetrics]
     adapter: AdapterInfo
     base_model: BaseModelInfo

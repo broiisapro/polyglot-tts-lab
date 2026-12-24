@@ -688,6 +688,22 @@ def _single_repetition_stop(curves: dict[str, list[_CurvePoint]]) -> int | str:
     return next(iter(rules.values()))
 
 
+def _missing_largest_set(
+    lang: str, points: list[_CurvePoint], entries: list[tuple[Path, ScalingPoint]]
+) -> str | None:
+    """Why a language's curve stops at the main run, or None when it goes on."""
+    main_hours = [point.hours for point in points if point.is_main]
+    if not main_hours or points[-1].hours > main_hours[0]:
+        return None
+    reason = "its largest training set hasn't been scored."
+    if entries[0][1].eval_summary.adapter.train_source.startswith("cv-"):
+        reason = (
+            "a larger training set has to be built from the Common Voice archive, "
+            "which can only be downloaded by hand."
+        )
+    return f"- {lang} stops at {_format_hours(points[-1].hours)} h: {reason}"
+
+
 def _scaling_section(
     summaries: dict[str, EvalSummary],
     scaling_points: dict[str, list[tuple[Path, ScalingPoint]]],
@@ -716,6 +732,11 @@ def _scaling_section(
             curve_parts.append(f"{_format_hours(point.hours)} h {_fmt(point.cer)}{suffix}")
         if curve_parts:
             curve_lines.append(f"- {lang}: " + " \u2192 ".join(curve_parts))
+    notes = [
+        note
+        for lang, points in curves.items()
+        if (note := _missing_largest_set(lang, points, scaling_points[lang])) is not None
+    ]
     lines = [
         "## CER vs training hours",
         "",
@@ -730,6 +751,8 @@ def _scaling_section(
         "",
         *curve_lines,
     ]
+    if notes:
+        lines.extend(["", "### Shorter curves", "", *notes])
     backends = sorted(
         {
             f"`{point.eval_summary.asr.backend}` `{point.eval_summary.asr.model}` "

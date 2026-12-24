@@ -246,8 +246,8 @@ against one Google Drive:
   stops before doing anything when it isn't set;
 - fetches FLEURS eval subsets (and builds FLEURS train manifests for requested
   non-`uk` languages) from the Hub, skipping data that is already complete (see
-  below); optionally unpacks the `uk` bundle from
-  Drive for confirm mode;
+  below); unpacks the files of the `uk` bundle that
+  aren't on Drive yet when `uk` is trained;
 - `MODE = "confirm"` (optional; uk was confirmed on the M5) trains one
   language with the main config on `--device cuda` and evaluates `gt,base,ft`
   with `--asr faster-whisper-cuda`, printing `short_outputs`, the `forcing EOS
@@ -292,23 +292,38 @@ uv run ptl scale export-data --lang uk --out ~/Desktop/uk-data.zip
 ```
 
 `ptl scale export-data --lang uk --out <zip>` packs every
-`data/processed/uk/**/*.jsonl` manifest (default and every nested budget such
-as `h1/` and `h<max>/` that is present), sidecar files and every audio file
-those manifests reference, using repo-relative archive paths
-(`data/processed/uk/...`). On the current Mac `data/processed/uk` has only the
-default `train.jsonl`/`val.jsonl` (and WAVs), so a bundle exported now does
-**not** contain nested `h1`/`hmax` manifests. uk can be added to a scaling
-session once the nested budgets are generated from a Common Voice archive:
+`data/processed/uk/**/*.jsonl` manifest (the 3 h set and every budget folder
+such as `h1/`), sidecar files and every audio file those manifests reference,
+using repo-relative archive paths (`data/processed/uk/...`).
+
+### Ukrainian without the Common Voice archive
+
+Ukrainian trains from Common Voice, whose archive has to be downloaded by hand.
+Without it, a smaller set can be taken from the 3 h set that is already built:
 
 ```bash
-uv run ptl data prep-cv --lang uk --archive <cv-dir> --train-hours 1
-uv run ptl data prep-cv --lang uk --archive <cv-dir> --train-hours <max-hours>
+uv run ptl data nest --lang uk --train-hours 1
 uv run ptl scale export-data --lang uk --out ~/Desktop/uk-data.zip
 ```
 
+`ptl data nest` follows the rule of the other languages: a fixed seeded order,
+the same validation split, and clips in that order until the hours are reached.
+Every set is therefore part of the larger ones. A speaker keeps to
+`max_speaker_share` of the smaller set, clips that share a sentence with the
+validation split are left out, and a set that holds a test sentence is refused.
+The manifests name the audio of the 3 h set, so nothing is stored twice.
+
+The largest set does need the archive. Until it is there Ukrainian has two
+points, 1 h and the 3 h main run; the notebook says so, and the report lists the
+language under "Shorter curves" with the reason. With the archive:
+
+```bash
+uv run ptl data prep-cv --lang uk --archive <cv-dir> --train-hours <max-hours>
+```
+
 `ptl scale run --local` reuses those prebuilt `data/processed/uk/h<h>/` manifests
-when no archive is present on Colab, and the notebook reads the maximum `h*`
-budget when no `available_hours.json` sidecar exists. The seven FLEURS
+when no archive is present on Colab, and the notebook trains every budget
+in the bundle except 3 h, which is the main run. The seven FLEURS
 languages run their scaling points from Hub data.
 
 ## Cloud-GPU runner

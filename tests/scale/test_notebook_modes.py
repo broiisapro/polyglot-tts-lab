@@ -8,9 +8,12 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from tests.scale.notebook_harness import LANGUAGES, Colab, make_colab
+from tests.data.test_nested import write_uk_set
+from tests.scale.notebook_harness import LANGUAGES, REPO_ROOT, Colab, make_colab
 from tests.scale.scoring_fakes import fake_evaluation, write_adapter, write_old_point
+from typer.testing import CliRunner
 
+from polyglot_tts.cli import app as root_app
 from polyglot_tts.eval import cli as eval_cli
 
 
@@ -102,6 +105,37 @@ def test_scaling_mode_survives_four_sessions_and_prepares_data_once(colab: Colab
     # Nothing of the clone ends up among the files on Drive.
     assert not [path for path in colab.drive.iterdir() if path.name.startswith("local-")]
     assert not (colab.drive / "data/eval/codeswitch").exists()
+
+
+def test_ukrainian_scaling_uses_the_exported_bundle(
+    colab: Colab,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    mac = tmp_path / "mac"
+    write_uk_set(mac)
+    (mac / "configs").symlink_to(REPO_ROOT / "configs")
+    with monkeypatch.context() as patch:
+        patch.chdir(mac)
+        for command in (
+            ["data", "nest", "--lang", "uk", "--train-hours", "1"],
+            ["scale", "export-data", "--lang", "uk", "--out", str(colab.drive / "uk-data.zip")],
+        ):
+            result = CliRunner().invoke(root_app, command)
+            assert result.exit_code == 0, result.output
+    colab.run(MODE="scaling", REPETITION_STOP=3, LANGUAGES=["uk"])
+    assert colab.trained == ["uk-1h"]
+    for name in ("train.jsonl", "h1/train.jsonl", "h1/val.jsonl"):
+        path = Path("data/processed/uk") / name
+        assert (colab.drive / path).read_bytes() == (mac / path).read_bytes()
+    for line in (colab.drive / "data/processed/uk/h1/train.jsonl").read_text().splitlines():
+        assert (colab.drive / json.loads(line)["audio_path"]).is_file()
+    assert "needs the Common Voice archive" in capsys.readouterr().out
+
+    colab.new_machine()
+    colab.run(MODE="scaling", REPETITION_STOP=3, LANGUAGES=["uk"])
+    assert "unpacked 0 files" in capsys.readouterr().out
 
 
 def test_running_the_cells_twice_on_one_machine_works(colab: Colab) -> None:

@@ -1,0 +1,4 @@
+extends: _base.yaml
+lang: pa
+dtype: bf16
+max_steps: 300

@@ -1,0 +1,4 @@
+extends: _base.yaml
+lang: uk
+dtype: fp32
+max_steps: 2500

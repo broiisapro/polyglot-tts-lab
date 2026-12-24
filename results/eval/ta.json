@@ -1,0 +1,94 @@
+{
+  "schema_version": 2,
+  "lang": "ta",
+  "fleurs_config": "ta_in",
+  "n_utts": 100,
+  "n_rows": 300,
+  "asr": {
+    "backend": "mlx",
+    "model": "mlx-community/whisper-large-v3-mlx",
+    "revision": "49e6aa286ad60c14352c404340ded53710378a11",
+    "language_forced": "ta"
+  },
+  "voice_id": "default",
+  "seed_policy": "sha256(utt_id)[:8] % 2**31",
+  "systems": {
+    "gt": {
+      "cer": 0.20971537001897533,
+      "cer_ci95": [
+        0.15828796818920082,
+        0.27297138506766544
+      ],
+      "wer": 0.555104800540906,
+      "sim_wavlm": null,
+      "sim_ecapa": null,
+      "utmos": null,
+      "cer_seed_mean": null,
+      "cer_seed_std": null,
+      "wer_seed_mean": null,
+      "wer_seed_std": null,
+      "sim_wavlm_seed_mean": null,
+      "sim_wavlm_seed_std": null,
+      "sim_ecapa_seed_mean": null,
+      "sim_ecapa_seed_std": null,
+      "utmos_seed_mean": null,
+      "utmos_seed_std": null
+    },
+    "base": {
+      "cer": 0.9573434535104365,
+      "cer_ci95": [
+        0.9185768985192697,
+        0.998851478184137
+      ],
+      "wer": 1.2177146720757268,
+      "sim_wavlm": 0.6673395686723247,
+      "sim_ecapa": 0.38288918356654855,
+      "utmos": 3.839206014871597,
+      "cer_seed_mean": null,
+      "cer_seed_std": null,
+      "wer_seed_mean": null,
+      "wer_seed_std": null,
+      "sim_wavlm_seed_mean": null,
+      "sim_wavlm_seed_std": null,
+      "sim_ecapa_seed_mean": null,
+      "sim_ecapa_seed_std": null,
+      "utmos_seed_mean": null,
+      "utmos_seed_std": null
+    },
+    "ft": {
+      "cer": 0.2386337760910816,
+      "cer_ci95": [
+        0.18666154870336413,
+        0.2909690595742606
+      ],
+      "wer": 0.5882352941176471,
+      "sim_wavlm": 0.6132677616357676,
+      "sim_ecapa": 0.4542384809221334,
+      "utmos": 3.2250902962684633,
+      "cer_seed_mean": null,
+      "cer_seed_std": null,
+      "wer_seed_mean": null,
+      "wer_seed_std": null,
+      "sim_wavlm_seed_mean": null,
+      "sim_wavlm_seed_std": null,
+      "sim_ecapa_seed_mean": null,
+      "sim_ecapa_seed_std": null,
+      "utmos_seed_mean": null,
+      "utmos_seed_std": null
+    }
+  },
+  "adapter": {
+    "path": "artifacts/adapters/ta",
+    "sha256": "47714f94e44b384b3c936094c143b70911b29664e9b273d34a7f7f2b55d0998b",
+    "steps": 1000,
+    "train_hours": 3.0,
+    "train_source": "fleurs-train"
+  },
+  "base_model": {
+    "repo": "ResembleAI/chatterbox",
+    "revision": "5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18",
+    "t3": "v3"
+  },
+  "git_sha": "b470e724f60bbaa11e1c2204101786c49a25b5de",
+  "created_at": "2026-12-20T13:51:20Z"
+}

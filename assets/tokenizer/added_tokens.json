@@ -1,0 +1,2539 @@
+{
+  "schema_version": 1,
+  "base_repo": "ResembleAI/chatterbox",
+  "base_revision": "5bb1f6ee58e50c3b8d408bc82a6d3740c2db6e18",
+  "base_vocab_size": 2454,
+  "extended_vocab_size": 2681,
+  "tokens": [
+    {
+      "token": "ĩ",
+      "id": 2454,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "fallback",
+      "source_token": null
+    },
+    {
+      "token": "ơ",
+      "id": 2455,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "o"
+    },
+    {
+      "token": "ư",
+      "id": 2456,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "u"
+    },
+    {
+      "token": "ș",
+      "id": 2457,
+      "kind": "grapheme",
+      "language": "ro",
+      "languages": [
+        "ro"
+      ],
+      "source": "table",
+      "source_token": "s"
+    },
+    {
+      "token": "ț",
+      "id": 2458,
+      "kind": "grapheme",
+      "language": "ro",
+      "languages": [
+        "ro"
+      ],
+      "source": "table",
+      "source_token": "t"
+    },
+    {
+      "token": "ї",
+      "id": 2459,
+      "kind": "grapheme",
+      "language": "uk",
+      "languages": [
+        "uk"
+      ],
+      "source": "table",
+      "source_token": "и"
+    },
+    {
+      "token": "ۀ",
+      "id": 2460,
+      "kind": "grapheme",
+      "language": "fa",
+      "languages": [
+        "fa"
+      ],
+      "source": "fallback",
+      "source_token": null
+    },
+    {
+      "token": "ۂ",
+      "id": 2461,
+      "kind": "grapheme",
+      "language": "ur",
+      "languages": [
+        "ur"
+      ],
+      "source": "fallback",
+      "source_token": null
+    },
+    {
+      "token": "ঁ",
+      "id": 2462,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ँ"
+    },
+    {
+      "token": "ং",
+      "id": 2463,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ं"
+    },
+    {
+      "token": "ঃ",
+      "id": 2464,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ः"
+    },
+    {
+      "token": "অ",
+      "id": 2465,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "अ"
+    },
+    {
+      "token": "আ",
+      "id": 2466,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "आ"
+    },
+    {
+      "token": "ই",
+      "id": 2467,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "इ"
+    },
+    {
+      "token": "ঈ",
+      "id": 2468,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ई"
+    },
+    {
+      "token": "উ",
+      "id": 2469,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "उ"
+    },
+    {
+      "token": "ঊ",
+      "id": 2470,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ऊ"
+    },
+    {
+      "token": "ঋ",
+      "id": 2471,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ऋ"
+    },
+    {
+      "token": "এ",
+      "id": 2472,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ए"
+    },
+    {
+      "token": "ঐ",
+      "id": 2473,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ऐ"
+    },
+    {
+      "token": "ও",
+      "id": 2474,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ओ"
+    },
+    {
+      "token": "ঔ",
+      "id": 2475,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "औ"
+    },
+    {
+      "token": "ক",
+      "id": 2476,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "क"
+    },
+    {
+      "token": "খ",
+      "id": 2477,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ख"
+    },
+    {
+      "token": "গ",
+      "id": 2478,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ग"
+    },
+    {
+      "token": "ঘ",
+      "id": 2479,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "घ"
+    },
+    {
+      "token": "ঙ",
+      "id": 2480,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ङ"
+    },
+    {
+      "token": "চ",
+      "id": 2481,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "च"
+    },
+    {
+      "token": "ছ",
+      "id": 2482,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "छ"
+    },
+    {
+      "token": "জ",
+      "id": 2483,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ज"
+    },
+    {
+      "token": "ঝ",
+      "id": 2484,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "झ"
+    },
+    {
+      "token": "ঞ",
+      "id": 2485,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ञ"
+    },
+    {
+      "token": "ট",
+      "id": 2486,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ट"
+    },
+    {
+      "token": "ঠ",
+      "id": 2487,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ठ"
+    },
+    {
+      "token": "ড",
+      "id": 2488,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ड"
+    },
+    {
+      "token": "ঢ",
+      "id": 2489,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ढ"
+    },
+    {
+      "token": "ণ",
+      "id": 2490,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ण"
+    },
+    {
+      "token": "ত",
+      "id": 2491,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "त"
+    },
+    {
+      "token": "থ",
+      "id": 2492,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "थ"
+    },
+    {
+      "token": "দ",
+      "id": 2493,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "द"
+    },
+    {
+      "token": "ধ",
+      "id": 2494,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ध"
+    },
+    {
+      "token": "ন",
+      "id": 2495,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "न"
+    },
+    {
+      "token": "প",
+      "id": 2496,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "प"
+    },
+    {
+      "token": "ফ",
+      "id": 2497,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "फ"
+    },
+    {
+      "token": "ব",
+      "id": 2498,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ब"
+    },
+    {
+      "token": "ভ",
+      "id": 2499,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "भ"
+    },
+    {
+      "token": "ম",
+      "id": 2500,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "म"
+    },
+    {
+      "token": "য",
+      "id": 2501,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "य"
+    },
+    {
+      "token": "র",
+      "id": 2502,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "र"
+    },
+    {
+      "token": "ল",
+      "id": 2503,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ल"
+    },
+    {
+      "token": "শ",
+      "id": 2504,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "श"
+    },
+    {
+      "token": "ষ",
+      "id": 2505,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ष"
+    },
+    {
+      "token": "স",
+      "id": 2506,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "स"
+    },
+    {
+      "token": "হ",
+      "id": 2507,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ह"
+    },
+    {
+      "token": "়",
+      "id": 2508,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "़"
+    },
+    {
+      "token": "া",
+      "id": 2509,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ा"
+    },
+    {
+      "token": "ি",
+      "id": 2510,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ि"
+    },
+    {
+      "token": "ী",
+      "id": 2511,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ी"
+    },
+    {
+      "token": "ু",
+      "id": 2512,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ु"
+    },
+    {
+      "token": "ূ",
+      "id": 2513,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ू"
+    },
+    {
+      "token": "ৃ",
+      "id": 2514,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ृ"
+    },
+    {
+      "token": "ে",
+      "id": 2515,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "े"
+    },
+    {
+      "token": "ৈ",
+      "id": 2516,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ै"
+    },
+    {
+      "token": "ো",
+      "id": 2517,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ो"
+    },
+    {
+      "token": "ৌ",
+      "id": 2518,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ौ"
+    },
+    {
+      "token": "্",
+      "id": 2519,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "्"
+    },
+    {
+      "token": "ৎ",
+      "id": 2520,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ॎ"
+    },
+    {
+      "token": "০",
+      "id": 2521,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "०"
+    },
+    {
+      "token": "১",
+      "id": 2522,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "१"
+    },
+    {
+      "token": "২",
+      "id": 2523,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "२"
+    },
+    {
+      "token": "৩",
+      "id": 2524,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "३"
+    },
+    {
+      "token": "৪",
+      "id": 2525,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "४"
+    },
+    {
+      "token": "৫",
+      "id": 2526,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "५"
+    },
+    {
+      "token": "৬",
+      "id": 2527,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "६"
+    },
+    {
+      "token": "৭",
+      "id": 2528,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "७"
+    },
+    {
+      "token": "৮",
+      "id": 2529,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "८"
+    },
+    {
+      "token": "৯",
+      "id": 2530,
+      "kind": "grapheme",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "unicode_offset",
+      "source_token": "९"
+    },
+    {
+      "token": "ਂ",
+      "id": 2531,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ं"
+    },
+    {
+      "token": "ਅ",
+      "id": 2532,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "अ"
+    },
+    {
+      "token": "ਆ",
+      "id": 2533,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "आ"
+    },
+    {
+      "token": "ਇ",
+      "id": 2534,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "इ"
+    },
+    {
+      "token": "ਈ",
+      "id": 2535,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ई"
+    },
+    {
+      "token": "ਉ",
+      "id": 2536,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "उ"
+    },
+    {
+      "token": "ਊ",
+      "id": 2537,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ऊ"
+    },
+    {
+      "token": "ਏ",
+      "id": 2538,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ए"
+    },
+    {
+      "token": "ਐ",
+      "id": 2539,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ऐ"
+    },
+    {
+      "token": "ਓ",
+      "id": 2540,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ओ"
+    },
+    {
+      "token": "ਔ",
+      "id": 2541,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "औ"
+    },
+    {
+      "token": "ਕ",
+      "id": 2542,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "क"
+    },
+    {
+      "token": "ਖ",
+      "id": 2543,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ख"
+    },
+    {
+      "token": "ਗ",
+      "id": 2544,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ग"
+    },
+    {
+      "token": "ਘ",
+      "id": 2545,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "घ"
+    },
+    {
+      "token": "ਚ",
+      "id": 2546,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "च"
+    },
+    {
+      "token": "ਛ",
+      "id": 2547,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "छ"
+    },
+    {
+      "token": "ਜ",
+      "id": 2548,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ज"
+    },
+    {
+      "token": "ਝ",
+      "id": 2549,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "झ"
+    },
+    {
+      "token": "ਟ",
+      "id": 2550,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ट"
+    },
+    {
+      "token": "ਠ",
+      "id": 2551,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ठ"
+    },
+    {
+      "token": "ਡ",
+      "id": 2552,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ड"
+    },
+    {
+      "token": "ਢ",
+      "id": 2553,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ढ"
+    },
+    {
+      "token": "ਣ",
+      "id": 2554,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ण"
+    },
+    {
+      "token": "ਤ",
+      "id": 2555,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "त"
+    },
+    {
+      "token": "ਥ",
+      "id": 2556,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "थ"
+    },
+    {
+      "token": "ਦ",
+      "id": 2557,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "द"
+    },
+    {
+      "token": "ਧ",
+      "id": 2558,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ध"
+    },
+    {
+      "token": "ਨ",
+      "id": 2559,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "न"
+    },
+    {
+      "token": "ਪ",
+      "id": 2560,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "प"
+    },
+    {
+      "token": "ਫ",
+      "id": 2561,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "फ"
+    },
+    {
+      "token": "ਬ",
+      "id": 2562,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ब"
+    },
+    {
+      "token": "ਭ",
+      "id": 2563,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "भ"
+    },
+    {
+      "token": "ਮ",
+      "id": 2564,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "म"
+    },
+    {
+      "token": "ਯ",
+      "id": 2565,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "य"
+    },
+    {
+      "token": "ਰ",
+      "id": 2566,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "र"
+    },
+    {
+      "token": "ਲ",
+      "id": 2567,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ल"
+    },
+    {
+      "token": "ਵ",
+      "id": 2568,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "व"
+    },
+    {
+      "token": "ਸ",
+      "id": 2569,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "स"
+    },
+    {
+      "token": "ਹ",
+      "id": 2570,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ह"
+    },
+    {
+      "token": "਼",
+      "id": 2571,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "़"
+    },
+    {
+      "token": "ਾ",
+      "id": 2572,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ा"
+    },
+    {
+      "token": "ਿ",
+      "id": 2573,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ि"
+    },
+    {
+      "token": "ੀ",
+      "id": 2574,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ी"
+    },
+    {
+      "token": "ੁ",
+      "id": 2575,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ु"
+    },
+    {
+      "token": "ੂ",
+      "id": 2576,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ू"
+    },
+    {
+      "token": "ੇ",
+      "id": 2577,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "े"
+    },
+    {
+      "token": "ੈ",
+      "id": 2578,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ै"
+    },
+    {
+      "token": "ੋ",
+      "id": 2579,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ो"
+    },
+    {
+      "token": "ੌ",
+      "id": 2580,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ौ"
+    },
+    {
+      "token": "੍",
+      "id": 2581,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "्"
+    },
+    {
+      "token": "ੜ",
+      "id": 2582,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ड़"
+    },
+    {
+      "token": "ੰ",
+      "id": 2583,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "॰"
+    },
+    {
+      "token": "ੱ",
+      "id": 2584,
+      "kind": "grapheme",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ॱ"
+    },
+    {
+      "token": "ஃ",
+      "id": 2585,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ः"
+    },
+    {
+      "token": "அ",
+      "id": 2586,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "अ"
+    },
+    {
+      "token": "ஆ",
+      "id": 2587,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "आ"
+    },
+    {
+      "token": "இ",
+      "id": 2588,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "इ"
+    },
+    {
+      "token": "ஈ",
+      "id": 2589,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ई"
+    },
+    {
+      "token": "உ",
+      "id": 2590,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "उ"
+    },
+    {
+      "token": "ஊ",
+      "id": 2591,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ऊ"
+    },
+    {
+      "token": "எ",
+      "id": 2592,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ऎ"
+    },
+    {
+      "token": "ஏ",
+      "id": 2593,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ए"
+    },
+    {
+      "token": "ஐ",
+      "id": 2594,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ऐ"
+    },
+    {
+      "token": "ஒ",
+      "id": 2595,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ऒ"
+    },
+    {
+      "token": "ஓ",
+      "id": 2596,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ओ"
+    },
+    {
+      "token": "க",
+      "id": 2597,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "क"
+    },
+    {
+      "token": "ங",
+      "id": 2598,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ङ"
+    },
+    {
+      "token": "ச",
+      "id": 2599,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "च"
+    },
+    {
+      "token": "ஜ",
+      "id": 2600,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ज"
+    },
+    {
+      "token": "ஞ",
+      "id": 2601,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ञ"
+    },
+    {
+      "token": "ட",
+      "id": 2602,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ट"
+    },
+    {
+      "token": "ண",
+      "id": 2603,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ण"
+    },
+    {
+      "token": "த",
+      "id": 2604,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "त"
+    },
+    {
+      "token": "ந",
+      "id": 2605,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "न"
+    },
+    {
+      "token": "ன",
+      "id": 2606,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "fallback",
+      "source_token": null
+    },
+    {
+      "token": "ப",
+      "id": 2607,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "प"
+    },
+    {
+      "token": "ம",
+      "id": 2608,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "म"
+    },
+    {
+      "token": "ய",
+      "id": 2609,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "य"
+    },
+    {
+      "token": "ர",
+      "id": 2610,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "र"
+    },
+    {
+      "token": "ற",
+      "id": 2611,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "fallback",
+      "source_token": null
+    },
+    {
+      "token": "ல",
+      "id": 2612,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ल"
+    },
+    {
+      "token": "ள",
+      "id": 2613,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ळ"
+    },
+    {
+      "token": "ழ",
+      "id": 2614,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "fallback",
+      "source_token": null
+    },
+    {
+      "token": "வ",
+      "id": 2615,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "व"
+    },
+    {
+      "token": "ஷ",
+      "id": 2616,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ष"
+    },
+    {
+      "token": "ஸ",
+      "id": 2617,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "स"
+    },
+    {
+      "token": "ஹ",
+      "id": 2618,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ह"
+    },
+    {
+      "token": "ா",
+      "id": 2619,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ा"
+    },
+    {
+      "token": "ி",
+      "id": 2620,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ि"
+    },
+    {
+      "token": "ீ",
+      "id": 2621,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ी"
+    },
+    {
+      "token": "ு",
+      "id": 2622,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ु"
+    },
+    {
+      "token": "ூ",
+      "id": 2623,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ू"
+    },
+    {
+      "token": "ெ",
+      "id": 2624,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ॆ"
+    },
+    {
+      "token": "ே",
+      "id": 2625,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "े"
+    },
+    {
+      "token": "ை",
+      "id": 2626,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ै"
+    },
+    {
+      "token": "ொ",
+      "id": 2627,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ॊ"
+    },
+    {
+      "token": "ோ",
+      "id": 2628,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ो"
+    },
+    {
+      "token": "ௌ",
+      "id": 2629,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "ौ"
+    },
+    {
+      "token": "்",
+      "id": 2630,
+      "kind": "grapheme",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "unicode_offset",
+      "source_token": "्"
+    },
+    {
+      "token": "ả",
+      "id": 2631,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "a"
+    },
+    {
+      "token": "ấ",
+      "id": 2632,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "a"
+    },
+    {
+      "token": "ầ",
+      "id": 2633,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "a"
+    },
+    {
+      "token": "ẩ",
+      "id": 2634,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "a"
+    },
+    {
+      "token": "ẫ",
+      "id": 2635,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "a"
+    },
+    {
+      "token": "ậ",
+      "id": 2636,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "a"
+    },
+    {
+      "token": "ắ",
+      "id": 2637,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "a"
+    },
+    {
+      "token": "ằ",
+      "id": 2638,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "a"
+    },
+    {
+      "token": "ẳ",
+      "id": 2639,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "a"
+    },
+    {
+      "token": "ẵ",
+      "id": 2640,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "a"
+    },
+    {
+      "token": "ặ",
+      "id": 2641,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "a"
+    },
+    {
+      "token": "ẹ",
+      "id": 2642,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "e"
+    },
+    {
+      "token": "ẻ",
+      "id": 2643,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "e"
+    },
+    {
+      "token": "ẽ",
+      "id": 2644,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "e"
+    },
+    {
+      "token": "ế",
+      "id": 2645,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "e"
+    },
+    {
+      "token": "ề",
+      "id": 2646,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "e"
+    },
+    {
+      "token": "ể",
+      "id": 2647,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "e"
+    },
+    {
+      "token": "ễ",
+      "id": 2648,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "e"
+    },
+    {
+      "token": "ệ",
+      "id": 2649,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "e"
+    },
+    {
+      "token": "ỉ",
+      "id": 2650,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "i"
+    },
+    {
+      "token": "ị",
+      "id": 2651,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "i"
+    },
+    {
+      "token": "ỏ",
+      "id": 2652,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "o"
+    },
+    {
+      "token": "ố",
+      "id": 2653,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "o"
+    },
+    {
+      "token": "ồ",
+      "id": 2654,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "o"
+    },
+    {
+      "token": "ổ",
+      "id": 2655,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "o"
+    },
+    {
+      "token": "ỗ",
+      "id": 2656,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "o"
+    },
+    {
+      "token": "ộ",
+      "id": 2657,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "o"
+    },
+    {
+      "token": "ớ",
+      "id": 2658,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "o"
+    },
+    {
+      "token": "ờ",
+      "id": 2659,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "o"
+    },
+    {
+      "token": "ở",
+      "id": 2660,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "o"
+    },
+    {
+      "token": "ỡ",
+      "id": 2661,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "o"
+    },
+    {
+      "token": "ợ",
+      "id": 2662,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "o"
+    },
+    {
+      "token": "ủ",
+      "id": 2663,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "u"
+    },
+    {
+      "token": "ứ",
+      "id": 2664,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "u"
+    },
+    {
+      "token": "ừ",
+      "id": 2665,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "u"
+    },
+    {
+      "token": "ử",
+      "id": 2666,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "u"
+    },
+    {
+      "token": "ữ",
+      "id": 2667,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "u"
+    },
+    {
+      "token": "ự",
+      "id": 2668,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "u"
+    },
+    {
+      "token": "ỳ",
+      "id": 2669,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "y"
+    },
+    {
+      "token": "ỵ",
+      "id": 2670,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "y"
+    },
+    {
+      "token": "ỷ",
+      "id": 2671,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "y"
+    },
+    {
+      "token": "ỹ",
+      "id": 2672,
+      "kind": "grapheme",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "table",
+      "source_token": "y"
+    },
+    {
+      "token": "‎",
+      "id": 2673,
+      "kind": "grapheme",
+      "language": "fa",
+      "languages": [
+        "fa"
+      ],
+      "source": "fallback",
+      "source_token": null
+    },
+    {
+      "token": "‏",
+      "id": 2674,
+      "kind": "grapheme",
+      "language": "ur",
+      "languages": [
+        "ur"
+      ],
+      "source": "fallback",
+      "source_token": null
+    },
+    {
+      "token": "ﷺ",
+      "id": 2675,
+      "kind": "grapheme",
+      "language": "ur",
+      "languages": [
+        "ur"
+      ],
+      "source": "fallback",
+      "source_token": null
+    },
+    {
+      "token": "[pa]",
+      "id": 2676,
+      "kind": "language",
+      "language": "pa",
+      "languages": [
+        "pa"
+      ],
+      "source": "language_token",
+      "source_token": "[hi]"
+    },
+    {
+      "token": "[ta]",
+      "id": 2108,
+      "kind": "language",
+      "language": "ta",
+      "languages": [
+        "ta"
+      ],
+      "source": "existing",
+      "source_token": null
+    },
+    {
+      "token": "[bn]",
+      "id": 2677,
+      "kind": "language",
+      "language": "bn",
+      "languages": [
+        "bn"
+      ],
+      "source": "language_token",
+      "source_token": "[hi]"
+    },
+    {
+      "token": "[ur]",
+      "id": 2678,
+      "kind": "language",
+      "language": "ur",
+      "languages": [
+        "ur"
+      ],
+      "source": "language_token",
+      "source_token": "[ar]"
+    },
+    {
+      "token": "[fa]",
+      "id": 2679,
+      "kind": "language",
+      "language": "fa",
+      "languages": [
+        "fa"
+      ],
+      "source": "language_token",
+      "source_token": "[ar]"
+    },
+    {
+      "token": "[uk]",
+      "id": 2680,
+      "kind": "language",
+      "language": "uk",
+      "languages": [
+        "uk"
+      ],
+      "source": "language_token",
+      "source_token": "[ru]"
+    },
+    {
+      "token": "[vi]",
+      "id": 732,
+      "kind": "language",
+      "language": "vi",
+      "languages": [
+        "vi"
+      ],
+      "source": "existing",
+      "source_token": null
+    },
+    {
+      "token": "[ro]",
+      "id": 726,
+      "kind": "language",
+      "language": "ro",
+      "languages": [
+        "ro"
+      ],
+      "source": "existing",
+      "source_token": null
+    }
+  ]
+}

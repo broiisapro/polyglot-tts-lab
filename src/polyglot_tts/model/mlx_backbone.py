@@ -25,6 +25,9 @@ from polyglot_tts.model.decode import StepOutput, aligned_heads
 
 CACHE_BLOCK = 256
 MAX_MATMUL_ERROR = 1e-5
+# MLX keeps freed buffers for reuse. Every sentence has its own lengths, so few
+# are reused: without a limit the process grew by about 1 GB per sentence.
+BUFFER_CACHE_BYTES = 512 * 1024**2
 
 
 class MlxUnavailableError(RuntimeError):
@@ -44,6 +47,7 @@ def load_mlx() -> Any:
     except ImportError as exc:
         raise MlxUnavailableError("the mlx package is not installed") from exc
     check_precision(mx)
+    mx.set_cache_limit(BUFFER_CACHE_BYTES)
     return mx
 
 

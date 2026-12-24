@@ -142,6 +142,19 @@ def test_weights_loaded_on_one_thread_work_on_another() -> None:
     assert_same(results[0], expected)
 
 
+def test_freed_buffers_do_not_pile_up_from_sentence_to_sentence() -> None:
+    mx = mlx_backbone.load_mlx()
+    megabyte = 1024**2
+    mx.clear_cache()
+    for index in range(8):
+        # Other sizes each time, like sentences of other lengths.
+        block = mx.zeros(((100 + 7 * index) * megabyte // 4,))
+        mx.eval(block)
+        del block
+        assert mx.get_cache_memory() <= mlx_backbone.BUFFER_CACHE_BYTES
+    mx.clear_cache()
+
+
 class CoarseArray(np.ndarray[Any, np.dtype[np.float32]]):
     """Matrix products rounded the way the M5's fast mode rounds them."""
 

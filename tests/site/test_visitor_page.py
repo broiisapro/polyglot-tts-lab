@@ -164,3 +164,8 @@ def test_a_score_below_the_real_recordings_is_explained_plainly(tmp_path: Path) 
     assert len(flags) == 1
     assert "lower than on the real recordings" in built.html
     assert "treat it as suspicious" not in built.html
+
+
+def test_table_notes_stay_readable_when_the_table_scrolls(page: Page) -> None:
+    for caption in page.tags("caption"):
+        assert "visually-hidden" in caption.classes or "grid" in caption.ancestors[-1].classes

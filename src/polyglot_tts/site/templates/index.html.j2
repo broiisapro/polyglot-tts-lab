@@ -34,8 +34,10 @@
       <a href="#lang-{{ block.lang }}">{{ block.name }}</a>
       {% endfor %}
     </nav>
-    <p class="provenance how-to-read">
-      Scores: CER (character error rate) counts the mistakes a speech recogniser,
+    <details class="provenance how-to-read">
+      <summary>How to read the scores</summary>
+      <p>
+      CER (character error rate) counts the mistakes a speech recogniser,
       Whisper-large-v3 told which language to expect, makes when it writes down a
       clip, divided by the length of the sentence; lower is better. GT CER is the
       same measure on the real recordings of the sentences. SIM-WavLM and
@@ -43,7 +45,8 @@
       estimates naturalness (it was trained on English, so compare it only within
       a language); higher is better. These three read base &rarr; fine-tuned. A
       &plusmn; is the spread across random seeds.
-    </p>
+      </p>
+    </details>
     {% endif %}
   </header>
 
@@ -154,9 +157,10 @@
   {% if code_switch_rows %}
   <section class="codeswitch" id="codeswitch">
     <h2>Code-switch evaluation</h2>
+    <p class="provenance">Full-sentence CER and English-span CER on the code-switch sets; lower is better.</p>
     <div class="scroll" role="region" tabindex="0" aria-label="Code-switch scores">
     <table>
-      <caption>Full-sentence CER and English-span CER on the code-switch sets; lower is better.</caption>
+      <caption class="visually-hidden">Code-switch scores</caption>
       <thead>
         <tr>
           <th>Language</th>
@@ -189,10 +193,10 @@
   {% if watermark_table %}
   <section class="watermark" id="watermark">
     <h2>Watermark robustness</h2>
-    <p class="provenance">Detection threshold {{ watermark_table.threshold }}; MP3 encoder {{ watermark_table.mp3_encoder }}.</p>
+    <p class="provenance">Detection rate and mean detector score per language, watermarker and attack. Detection threshold {{ watermark_table.threshold }}; MP3 encoder {{ watermark_table.mp3_encoder }}.</p>
     <div class="scroll" role="region" tabindex="0" aria-label="Watermark detection">
     <table>
-      <caption>Detection rate and mean detector score per language, watermarker and attack.</caption>
+      <caption class="visually-hidden">Watermark detection</caption>
       <thead>
         <tr>
           <th>Language</th>
@@ -236,7 +240,7 @@
       {% for tick in scaling_chart.x_ticks %}
       <text x="{{ tick.coordinate }}" y="{{ scaling_chart.plot_bottom + 20 }}" text-anchor="middle" class="tick">{{ tick.label }}</text>
       {% endfor %}
-      <text x="16" y="{{ scaling_chart.plot_top + 8 }}" class="axis-label">CER</text>
+      <text x="8" y="{{ scaling_chart.plot_top - 8 }}" class="axis-label">CER</text>
       {% for series in scaling_chart.series %}
       {% set tone = "series-%d"|format(loop.index0 % 8) %}
       <polyline class="{{ tone }}" points="{{ series.polyline }}" fill="none" stroke="{{ series.color }}" stroke-width="2"></polyline>

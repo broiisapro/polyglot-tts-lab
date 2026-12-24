@@ -6,7 +6,9 @@ Each file extends `_base.yaml`, which is `configs/train/_base.yaml`. To run one 
 
 ## Final runs
 
-`_run_<lang>.yaml` trained the adapter for each language: fp32, at most 2500 steps, and early stopping from the base file (no stop before step 1000, then after 4 checks without a better validation loss, one check every 250 steps). The adapter with the best validation loss was kept.
+`_run_<lang>.yaml` trained the adapter for each language: fp32, at most 2500 steps, one validation check every 250 steps. The adapter with the best validation loss was kept.
+
+Early stopping from the base file (no stop before step 1000, then after 4 checks without a better validation loss) applied to all but Ukrainian and Romanian. Those two were started before it was added: Ukrainian ran all 2500 steps, and Romanian ended at step 1766.
 
 | Language | Steps kept | Last step logged | Validation loss |
 |---|---|---|---|
@@ -19,7 +21,7 @@ Each file extends `_base.yaml`, which is `configs/train/_base.yaml`. To run one 
 | vi | 1500 | 2500 | 3.2581 |
 | ro | 750 | 1766 | 3.0717 |
 
-Steps kept and validation loss come from each adapter's `meta.json`, the last step from the run's `metrics.jsonl`. Both are local files that git ignores. Steps kept is also recorded in `results/eval/<lang>.json`.
+Steps kept and validation loss come from each adapter's `meta.json`, the last step from the run's `metrics.jsonl`. Git ignores both, so the values are kept in [`../training-runs.json`](../training-runs.json). Steps kept is also recorded in `results/eval/<lang>.json`.
 
 `configs/train/<lang>.yaml` still inherits 3000 steps from the base file, because the scaling study works out its step budgets from it. To repeat a published run, use the file here.
 

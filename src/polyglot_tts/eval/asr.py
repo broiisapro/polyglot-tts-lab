@@ -90,6 +90,19 @@ def is_repetitive(text: str) -> bool:
     )
 
 
+def whisper_retry_settings() -> dict[str, Any]:
+    """Everything that decides when Whisper tries again, for the result files."""
+    return {
+        "rule": "characters",
+        "max_char_compression": MAX_CHAR_COMPRESSION,
+        "max_phrase_repeats": MAX_PHRASE_REPEATS,
+        "logprob_threshold": WHISPER_LOGPROB_THRESHOLD,
+        "no_speech_threshold": WHISPER_NO_SPEECH_THRESHOLD,
+        "temperatures": WHISPER_TEMPERATURES,
+        "seed": WHISPER_RETRY_SEED,
+    }
+
+
 def _library_score(text: str) -> float:
     return 1.0 if is_repetitive(text) else 0.0
 

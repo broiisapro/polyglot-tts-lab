@@ -1,6 +1,7 @@
 """Trivial scaffold tests: the package imports and every subpackage exists."""
 
 import importlib
+import re
 from pathlib import Path
 from typing import Any
 
@@ -73,3 +74,16 @@ def test_tests_left_out_on_linux_run_on_apple_silicon() -> None:
     }
     assert "--ignore=" in scripts["test-linux"]
     assert "pytest $APPLE_TESTS" in scripts["test-mac"]
+
+
+def test_tests_guarded_on_the_apple_gpu_also_run_on_apple_silicon() -> None:
+    workflow = _workflow("ci.yml")
+    guard = re.compile(workflow["env"]["APPLE_GUARD"])
+    for line in (
+        'pytest.importorskip("mlx.core")',
+        "@pytest.mark.skipif(not torch.backends.mps.is_available(), reason=...)",
+        "from polyglot_tts.model import decode, generate, mlx_backbone",
+    ):
+        assert guard.search(line), line
+    script = "\n".join(step.get("run", "") for step in workflow["jobs"]["test-mac"]["steps"])
+    assert 'git grep -lE "$APPLE_GUARD"' in script

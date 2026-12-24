@@ -77,17 +77,63 @@ reports the one in use. Batches (`--batching`) still decode in PyTorch.
   token 220 on. There the two best candidates were 7 millionths apart, about the
   size of the rounding difference between MLX and PyTorch. With `decoder: torch`
   that clip has its old tokens too.
-- **Sound:** for the same tokens, the MLX vocoder's output differs from PyTorch's
-  by 71 to 98 dB below the speech in 8 clips. That can't be heard, but files
-  aren't bit-identical.
+- **Sound:** for the same tokens, the MLX vocoder's output in 32 bits differs from
+  PyTorch's by 71 to 98 dB below the speech in 8 clips. That can't be heard, but
+  files aren't bit-identical. The next section is about 16 bits.
+
+### Half precision in the vocoder
+
+The vocoder's diffusion network now computes in 16 bits; the steps between its
+passes stay in 32. The table above was measured before that. On the first chunk of
+six sentences the vocoder's pass went from 0.68 to 0.42 s. In whole streams of two
+sentences, with the settings in random order and the better of two runs each, first
+sound went from 1.60 to 1.29 s (load average 11 to 19).
+
+For the same tokens and noise, the sound differs from 32 bits by 22 to 33 dB below
+the speech in ten clips, or 0.06 to 0.13 dB in a log-mel spectrum. Another seed
+changes that spectrum by 3.3 dB. Nobody has compared the two by ear yet. If a value
+overflows 16 bits, that part is done again in PyTorch.
 
 ### What is left
 
-First sound needs to halve again and the whole sentence to be about 1.4 times
-faster. The vocoder decodes the 6-second voice sample again with every chunk, and
-the transformer steps are now limited by the arithmetic. The next options change
-the sound and need a listening test: 16-bit weights, fewer diffusion steps, a
-shorter voice sample, or a smaller first chunk.
+First sound is about 1.6 times the target. These were tried on real weights:
+
+| First chunk | First sound | Longest pause after it | First chunk against the whole clip |
+|---|---:|---:|---:|
+| 25 tokens (default) | 1.29 s | 1.9 s | 4.95 dB |
+| 12 tokens | 1.03 s | 2.7 s | 5.60 dB |
+| 10 tokens | 1.05 s | 2.4 s | 5.85 dB |
+| 10 tokens, then chunks of 25 | 0.88 s | 1.4 s | 5.85 dB |
+| 6 tokens | not timed | | 6.36 dB |
+
+The last column is the log-mel distance to the clip made in one piece; two such
+clips with different seeds are 4.2 to 4.9 dB apart. The join after the first chunk
+is about equally good from 8 to 25 tokens. The times of the last runs scatter by
+about 0.1 to 0.4 s.
+
+The default stays at 25 tokens. The M5 makes about 0.7 seconds of sound per second,
+so playback runs dry after the first chunk whatever its size, and a shorter one
+moves the wait from before the first word to just after it. To play without a pause,
+a listener has to buffer about 4.7 s for a sentence of 7 seconds. That goes away
+only when speech is made faster than it plays.
+
+Also tried, and not used:
+
+- **Fewer diffusion steps.** Six instead of ten save about 0.1 s. By this measure
+  that costs nothing at 25 tokens (5.2 against 5.4 dB) and a little at 10 (7.9
+  against 7.3); four steps are clearly worse (7.0 at 25 tokens). Six are worth a
+  listening test. (These come from another run than the table, so compare them
+  only with each other.)
+- **A 3-second voice sample** in place of 6: 0.2 s faster in 32 bits, 5.9 against
+  5.4 dB.
+- **Noise tied to the position in the clip**, so that neighbouring chunks would
+  match at the join: no difference. The two sides of a join still differ like
+  unrelated signals, most likely because the wave generator starts at a new phase
+  in each pass.
+
+Most of the remaining time is the transformer, about 30 ms per token. Running it in
+16 bits would change which tokens are drawn, so it needs an evaluation, not only a
+timing.
 
 ## Batched T3 decoding
 

@@ -32,6 +32,7 @@ from polyglot_tts.site.render import DEFAULT_AUDIO_DIR
 from polyglot_tts.site.sentences import (
     SiteSentences,
     load_sentences,
+    text_direction,
 )
 
 DEFAULT_DIST_DIR = Path("site/dist")
@@ -92,6 +93,7 @@ class LanguageGrid:
     lang: str
     name: str
     script: str
+    direction: str
     metrics: MetricRow
     sentences: list[GridSentence]
 
@@ -313,6 +315,7 @@ def _grid(
                 lang=entry.lang,
                 name=language.name,
                 script=language.script,
+                direction=text_direction(entry.lang),
                 metrics=format_metric_row(entry.lang, summaries),
                 sentences=[
                     GridSentence(

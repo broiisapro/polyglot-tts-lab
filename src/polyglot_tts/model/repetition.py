@@ -8,10 +8,11 @@ forced stops (long-tail and alignment-repetition checks).
 
 Accepted forms:
 
-- ``2`` (or ``"upstream"``/``"default"``): upstream behaviour, stop on two
-  consecutive identical speech tokens (after the 15-token warm-up guard).
-- any integer ``N >= 2`` (or ``"N"``/``"Nx"``): stop on ``N`` consecutive
-  identical tokens.
+- ``3`` (or ``"default"``, or nothing): the project's default, from
+  `polyglot_tts.config`. Stop on three consecutive identical speech tokens
+  (after the 15-token warm-up guard).
+- ``2`` (or ``"upstream"``): upstream behaviour, stop on two.
+- any integer ``N >= 2`` (or ``"N"``/``"Nx"``): stop on ``N``.
 - ``"aligned80"`` (also ``"align80"``, ``"after80%"`` etc.): upstream
   two-repeat rule honoured only once the analyzer's alignment position reaches
   80 % of the text tokens.
@@ -29,7 +30,10 @@ import re
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-DEFAULT_REPETITION_STOP = 2
+from polyglot_tts.config import DEFAULT_REPETITION_STOP
+
+# Also the fewest repeats that can be asked for, and what "aligned80" counts.
+UPSTREAM_REPEATS = 2
 RepetitionStopValue = int | str
 
 _ALIGNED_RE = re.compile(r"^(?:align(?:ed)?|after)[:_-]?(\d{1,3})%?$")
@@ -41,7 +45,7 @@ _REPEAT_RE = re.compile(r"^(\d+)(?:x)?$")
 class RepetitionStopRule:
     """One parsed repetition-stop configuration."""
 
-    repeats: int = DEFAULT_REPETITION_STOP
+    repeats: int
     alignment_fraction: float | None = None
 
     def canonical(self) -> RepetitionStopValue:
@@ -49,7 +53,7 @@ class RepetitionStopRule:
         if self.alignment_fraction is None:
             return self.repeats
         percent = int(round(self.alignment_fraction * 100))
-        if self.repeats == DEFAULT_REPETITION_STOP:
+        if self.repeats == UPSTREAM_REPEATS:
             return f"aligned{percent}"
         return f"{self.repeats}@aligned{percent}"
 
@@ -74,7 +78,7 @@ class RepetitionStopRule:
 
 
 def _validate_repeats(value: int) -> int:
-    if isinstance(value, bool) or value < DEFAULT_REPETITION_STOP:
+    if isinstance(value, bool) or value < UPSTREAM_REPEATS:
         raise ValueError(
             "repetition_stop must be an integer >= 2, an alignment-gated "
             "value such as 'aligned80', or 'N@alignedP'"
@@ -98,19 +102,21 @@ def parse_repetition_stop(
             _validate_percent(int(round(value.alignment_fraction * 100)))
         return value
     if value is None:
-        return RepetitionStopRule()
+        value = DEFAULT_REPETITION_STOP
     if isinstance(value, bool):
         raise ValueError("repetition_stop must not be a boolean")
     if isinstance(value, int):
         return RepetitionStopRule(repeats=_validate_repeats(value))
     if isinstance(value, str):
         raw = value.strip().lower()
-        if raw in ("upstream", "default"):
-            return RepetitionStopRule()
+        if raw == "default":
+            return parse_repetition_stop(DEFAULT_REPETITION_STOP)
+        if raw == "upstream":
+            return RepetitionStopRule(repeats=UPSTREAM_REPEATS)
         match = _ALIGNED_RE.fullmatch(raw)
         if match:
             return RepetitionStopRule(
-                repeats=DEFAULT_REPETITION_STOP,
+                repeats=UPSTREAM_REPEATS,
                 alignment_fraction=_validate_percent(int(match.group(1))),
             )
         match = _COMBINED_RE.fullmatch(raw)

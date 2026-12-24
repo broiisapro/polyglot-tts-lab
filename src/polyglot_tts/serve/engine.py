@@ -21,6 +21,7 @@ from collections.abc import AsyncGenerator, Callable, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol, cast
 
+from polyglot_tts.config import DEFAULT_REPETITION_STOP
 from polyglot_tts.errors import PolyglotTTSError
 from polyglot_tts.types import FloatArray, StreamingSynthesizer, SynthRequest, SynthResult
 
@@ -314,7 +315,7 @@ class Engine:
     @property
     def repetition_stop(self) -> int | str:
         """The repetition-stop rule reported by the synthesizer."""
-        return cast(int | str, getattr(self._synth, "repetition_stop", 2))
+        return cast(int | str, getattr(self._synth, "repetition_stop", DEFAULT_REPETITION_STOP))
 
     @property
     def decoder(self) -> str:

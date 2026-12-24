@@ -357,17 +357,12 @@ def evaluate_language(
         except (OSError, ValueError) as error:
             return _fail(str(error), RUNTIME_EXIT)
     try:
-        if resolved_repetition == 2:
-            factory = build_synthesizer_factory(
-                engine, model_config_path=model_config, adapter=adapter
-            )
-        else:
-            factory = build_synthesizer_factory(
-                engine,
-                model_config_path=model_config,
-                adapter=adapter,
-                repetition_stop=resolved_repetition,
-            )
+        factory = build_synthesizer_factory(
+            engine,
+            model_config_path=model_config,
+            adapter=adapter,
+            repetition_stop=resolved_repetition,
+        )
     except (AttributeError, ImportError) as error:
         return _fail(f"the chatterbox engine is unavailable: {error}", RUNTIME_EXIT)
 
@@ -516,17 +511,12 @@ def evaluate_codeswitch(
         except (OSError, ValueError) as error:
             return _fail(str(error), RUNTIME_EXIT)
     try:
-        if resolved_repetition == 2:
-            factory = build_synthesizer_factory(
-                engine, model_config_path=model_config, adapter=adapter
-            )
-        else:
-            factory = build_synthesizer_factory(
-                engine,
-                model_config_path=model_config,
-                adapter=adapter,
-                repetition_stop=resolved_repetition,
-            )
+        factory = build_synthesizer_factory(
+            engine,
+            model_config_path=model_config,
+            adapter=adapter,
+            repetition_stop=resolved_repetition,
+        )
     except (AttributeError, ImportError) as error:
         return _fail(f"the chatterbox engine is unavailable: {error}", RUNTIME_EXIT)
     backend = build_asr_backend(
@@ -636,7 +626,7 @@ def evaluate(
     repetition_stop: str | None = typer.Option(
         None,
         "--repetition-stop",
-        help="Repetition stop rule: 2 (upstream), N>=3, aligned80, or N@alignedP.",
+        help="Repetition stop rule: 3 (default), 2 (upstream), N, aligned80, or N@alignedP.",
     ),
 ) -> None:
     """Evaluate the selected systems for one language."""

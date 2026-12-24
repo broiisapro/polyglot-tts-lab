@@ -10,6 +10,7 @@ import pytest
 
 from polyglot_tts.eval import cli as eval_cli
 from polyglot_tts.eval.cli import evaluate_language
+from polyglot_tts.eval.runner import repetition_audio_root
 from polyglot_tts.fakes import FakeSynthesizer
 from polyglot_tts.schemas import EvalSummary
 
@@ -38,9 +39,13 @@ def test_retrained_default_adapter_resynthesises_ft_audio(
     synths: list[FakeSynthesizer] = []
 
     def recording_factory(
-        engine: str, *, model_config_path: Path, adapter: str | None = None
+        engine: str,
+        *,
+        model_config_path: Path,
+        adapter: str | None = None,
+        repetition_stop: int | str | None = None,
     ) -> object:
-        del engine, model_config_path, adapter
+        del engine, model_config_path, adapter, repetition_stop
         synth = FakeSynthesizer(record=True)
         synths.append(synth)
         return lambda: synth
@@ -83,7 +88,7 @@ def test_retrained_default_adapter_resynthesises_ft_audio(
     assert second.adapter.sha256 != first.adapter.sha256
     assert len(synths[1].requests) == 4
     assert all(request.system == "ft" for request in synths[1].requests)
-    assert (audio_root / "adapters").is_dir()
+    assert (repetition_audio_root(audio_root, second.repetition_stop) / "adapters").is_dir()
 
     # Same adapter rerun keeps reusing its keyed cache.
     third_out = tmp_path / "third.json"

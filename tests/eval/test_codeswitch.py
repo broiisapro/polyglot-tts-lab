@@ -20,6 +20,7 @@ from polyglot_tts.eval.codeswitch import (
     score_utterance,
 )
 from polyglot_tts.eval.report import render_report
+from polyglot_tts.eval.runner import repetition_audio_root
 
 FIXTURE_RESULTS = Path("tests/fixtures/results")
 
@@ -222,7 +223,7 @@ def test_codeswitch_evaluation_with_fake_engine(
     )
     assert payload.systems["ft"].spans == 3
 
-    audio = tmp_path / "audio" / "pa"
+    audio = repetition_audio_root(tmp_path / "audio", payload.repetition_stop) / "pa"
     assert (audio / "base" / "cs_pa_0001.wav").exists()
     assert (audio / "ft" / "cs_pa_0002.wav").exists()
     assert not (audio / "gt").exists()

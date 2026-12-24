@@ -343,7 +343,7 @@ class ChatterboxSynth:
             if isinstance(source, ModelConfig):
                 repetition_stop = source.repetition_stop
             else:
-                repetition_stop = getattr(bundle, "repetition_stop", 2)
+                repetition_stop = getattr(bundle, "repetition_stop", None)
         self._repetition_rule: RepetitionStopRule = parse_repetition_stop(repetition_stop)
         self.repetition_stop: RepetitionStopValue = self._repetition_rule.canonical()
         self._bundle = bundle

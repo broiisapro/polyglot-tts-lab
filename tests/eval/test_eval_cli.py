@@ -9,7 +9,12 @@ import pytest
 from typer.testing import CliRunner
 
 from polyglot_tts.audio import save_wav
-from polyglot_tts.config import LANGUAGES, load_eval_config, load_language_configs
+from polyglot_tts.config import (
+    DEFAULT_REPETITION_STOP,
+    LANGUAGES,
+    load_eval_config,
+    load_language_configs,
+)
 from polyglot_tts.eval import cli as eval_cli
 from polyglot_tts.eval.cli import (
     DEFAULT_RECORDED_ASR,
@@ -22,7 +27,12 @@ from polyglot_tts.eval.cli import (
 from polyglot_tts.eval.cli import (
     app as eval_app,
 )
-from polyglot_tts.eval.runner import ScorerSet, UtteranceScore, load_eval_items
+from polyglot_tts.eval.runner import (
+    ScorerSet,
+    UtteranceScore,
+    load_eval_items,
+    repetition_audio_root,
+)
 from polyglot_tts.schemas import (
     AdapterInfo,
     AsrInfo,
@@ -132,7 +142,7 @@ def test_eval_line_reports_short_outputs_and_scorer_counts(
 ) -> None:
     items = load_eval_items(PA_ITEMS)
     audio_root = tmp_path / "audio"
-    out_dir = audio_root / "pa" / "base"
+    out_dir = repetition_audio_root(audio_root, DEFAULT_REPETITION_STOP) / "pa" / "base"
     out_dir.mkdir(parents=True)
     save_wav(sine(440.0, 0.3, sample_rate=24000), out_dir / f"{items[0].utt_id}.wav")
     out = tmp_path / "pa.json"

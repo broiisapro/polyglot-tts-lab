@@ -9,6 +9,7 @@ import httpx
 from typer.testing import CliRunner
 
 from polyglot_tts.cli import app
+from polyglot_tts.config import DEFAULT_REPETITION_STOP
 from polyglot_tts.fakes import FakeSynthesizer
 from polyglot_tts.schemas import BenchReport
 from polyglot_tts.serve import bench
@@ -38,9 +39,9 @@ async def test_healthz_and_bench_report_record_repetition_stop(
     assert restored.repetition_stop == "aligned80"
 
 
-async def test_healthz_defaults_repetition_stop_to_two(live_server: LiveServer) -> None:
+async def test_healthz_reports_the_default_rule(live_server: LiveServer) -> None:
     health = httpx.get(f"{live_server.http_url}/healthz").json()
-    assert health["repetition_stop"] == 2
+    assert health["repetition_stop"] == DEFAULT_REPETITION_STOP == 3
 
 
 def test_serve_cli_accepts_and_validates_repetition_stop(

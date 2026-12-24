@@ -221,7 +221,9 @@ def test_dialogue_reads_the_script_before_loading_the_model(tmp_path: Path) -> N
     _assert_clear(_run("model", "dialogue", "--script", script, "--out", tmp_path / "o"), script)
 
 
-@pytest.mark.parametrize("url", ["ws://127.0.0.1:abc", "ws://127.0.0.1:99999", "127.0.0.1:8000"])
+@pytest.mark.parametrize(
+    "url", ["ws://127.0.0.1:abc", "ws://127.0.0.1:99999", "127.0.0.1:8000", "ws://"]
+)
 def test_a_wrong_address_is_named(tmp_path: Path, url: str) -> None:
     say = ("say", "--text", "a", "--lang", "pa", "--out", tmp_path / "a.wav", "--url", url)
     _assert_clear(_run(*say), url)

@@ -96,7 +96,7 @@ def _check_port(host: str, port: int) -> None:
             probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
             probe.bind((host, port))
     except (OSError, OverflowError) as exc:
-        reason = getattr(exc, "strerror", None) or exc
+        reason = (getattr(exc, "strerror", None) or str(exc)).lower()
         raise typer.BadParameter(f"--host {host} --port {port}: {reason}") from exc
 
 

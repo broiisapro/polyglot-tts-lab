@@ -1,8 +1,9 @@
 # Scaling study
 
 How much does more training speech help? Each language is trained on **1 h**,
-**3 h** (the main run) and **all the speech there is**, and the character error
-rate (CER) of the three adapters is compared. Seven languages use the FLEURS
+**3 h** and **all the speech there is**, and the character error rate (CER) of
+the three adapters is compared. All three are trained for this study, in the same
+way. Seven languages use the FLEURS
 train split, which holds 4.3 to 7.2 h of usable speech per language. Ukrainian
 uses Common Voice and has no largest set
 ([why](#ukrainian-without-the-common-voice-archive)).
@@ -10,20 +11,21 @@ uses Common Voice and has no largest set
 ## Results
 
 CER on the 100 test sentences, with the 95% interval in brackets; lower is
-better. "Base" is the model before fine-tuning. A cell says "pending" until its
+better. "Base" is the model before fine-tuning. The last column is the published
+model, which isn't part of the curve ([why](#how-to-read-it)). A cell says "pending" until its
 adapter has been scored with the stop rule and recogniser that all points share.
 
 <!-- scaling:start -->
-| Language | Base | 1 h | 3 h | Largest set |
-|---|---|---|---|---|
-| pa | pending | pending | pending | pending |
-| ta | pending | pending | pending | pending |
-| bn | pending | pending | pending | pending |
-| ur | pending | pending | pending | pending |
-| fa | pending | pending | pending | pending |
-| uk | pending | pending | pending | pending |
-| vi | pending | pending | pending | pending |
-| ro | pending | pending | pending | pending |
+| Language | Base | 1 h | 3 h | Largest set | Published model (3 h) |
+|---|---|---|---|---|---|
+| pa | pending | pending | pending | pending | pending |
+| ta | pending | pending | pending | pending | pending |
+| bn | pending | pending | pending | pending | pending |
+| ur | pending | pending | pending | pending | pending |
+| fa | pending | pending | pending | pending | pending |
+| uk | pending | pending | pending | pending | pending |
+| vi | pending | pending | pending | pending | pending |
+| ro | pending | pending | pending | pending | pending |
 <!-- scaling:end -->
 
 `ptl report --scaling` fills this table from `results/scaling/`. The steps and
@@ -35,16 +37,17 @@ the source file of every point are in
 - **The interval covers the choice of sentences, nothing else.** Each point is
   one adapter, trained with one seed, and speaks each sentence once. A small step
   between two points can be chance.
-- **The 3 h adapters were trained differently.** They are the published ones,
-  trained on a Mac with 32-bit floats. The other points were trained on a Colab
-  GPU with 16-bit floats (bf16). In a short test on Punjabi, 16 bits gave a 2.28%
-  higher validation loss ([training](training.md#why-32-bit-floats)). A gain from
-  3 h to the largest set may therefore look smaller than it is, and a gain from
-  1 h to 3 h larger.
+- **The published models stand beside the curve.** They were trained on the same
+  3 h, but on a Mac with 32-bit floats and at most 2500 steps. The study's models
+  are trained on a Colab GPU with 16-bit floats (bf16) and the study's own step
+  limits. In a short test on Punjabi, 16 bits gave a 2.28% higher validation loss
+  ([training](training.md#why-32-bit-floats)). With the published models on the
+  curve, that difference would look like an effect of the training hours. The main
+  table and the downloads use the published models.
 - **More hours also mean more steps.** The step limit grows with the hours: 1000
-  for 1 h, 3000 for 3 h (2500 in the published runs), up to 7250 for the largest
-  set. The adapter with the lowest validation loss is kept; in the 3 h runs that
-  was between step 750 and step 1500.
+  for 1 h, 3000 for 3 h, up to 7250 for the largest set. The adapter with the
+  lowest validation loss is kept; in the published runs that was between step 750
+  and step 1500.
 - **The largest set is a little smaller than its label.** The hours in the label
   include the validation clips, which aren't trained on: 0.09 to 0.15 h per
   language.
@@ -65,31 +68,39 @@ an approved budget). The study doesn't use `ptl cloud run`.
 
 Each extra budget writes `results/scaling/<lang>-<hours>h.json`, for example
 `results/scaling/pa-1h.json` and `results/scaling/pa-4.28932h.json` for all the
-speech there is. The file is
-validated by `ScalingPoint` (`polyglot_tts.eval.scaling`):
+speech there is. At 3 h there are two files, for two different models:
+
+| File | Model |
+| --- | --- |
+| `results/scaling/<lang>-3h-study.json` | trained for the study; the curve's 3 h point |
+| `results/scaling/<lang>-3h.json` | the published model, scored again on Colab with the recogniser of the other points |
+
+The file is validated by `ScalingPoint` (`polyglot_tts.eval.scaling`):
 
 | Field | Type | Meaning |
 | --- | --- | --- |
 | `schema_version` | int | currently `1` |
 | `language` | str | target language code (`pa`, `ta`, `bn`, `ur`, `fa`, `uk`, `vi`, `ro`) |
 | `train_hours` | float > 0 | training data budget in hours; must match the filename |
-| `steps` | int ≥ 0 | the step training ended at; for the 3 h point, the step that was kept |
+| `steps` | int ≥ 0 | the step training ended at; for the published model, the step that was kept |
 | `provider` | str | `local` for `ptl scale run --local`, on Colab too; `modal` for `ptl cloud run` |
 | `gpu` | str | the device (`cuda`, `mps`) or, for `ptl cloud run`, the GPU model |
 | `cost_usd` | float ≥ 0 | cost of a `ptl cloud run`; `0` for all others, so Colab units are not counted |
+| `variant` | `"study"`, or left out | `"study"` in the study's 3 h point only |
 | `eval_summary` | `EvalSummary` | full evaluation summary of this budget's fine-tuned model (same schema as `results/eval/<lang>.json`) |
 
 File-name validation is strict: the stem must be `<language>-<hours>h`, the
 language and `train_hours` must equal the fields inside the file (the name
 carries the hours to six significant digits), the embedded
 `eval_summary.lang` must match, and the summary must contain an `ft` system.
-Unknown extra fields are rejected. Duplicate points for the same language and
-hours are rejected.
+Unknown extra fields are rejected, and so are duplicate points for the same
+language and hours. The ending `-study` and the field `variant` must agree, so a
+file that was renamed is refused. So is a `-3h-study` file that holds the same
+adapter as `-3h`.
 
-The 3 h point is the main adapter, scored again on Colab with the recogniser of
-the other points: `results/scaling/<lang>-3h.json`. Without that file the report
-takes `results/eval/<lang>.json`, and refuses the curve if its recogniser or stop
-rule differs from the other points'.
+Without a `-3h` file the report takes the published model from
+`results/eval/<lang>.json`, and refuses the table if its recogniser or stop rule
+differs from the other points'.
 
 ## Report
 
@@ -101,11 +112,11 @@ automatically whenever `results/scaling/*.json` files exist) adds a
   fine-tuned CER, the training step whose adapter was kept, provider, GPU, cost
   in USD, and a relative link to the source JSON;
 - a `### Curve` list per language, for example
-  `- pa: 1 h 0.450 → 3 h 0.360 (main run) → 4.28932 h 0.320` (made-up numbers).
-  Both the default 3 h build and explicit `--train-hours 3` use the same nested
-  `h3` selection, so the main run is the curve's 3 h point;
-- a `### Shorter curves` list with the reason when a language ends at the main
-  run, as Ukrainian does;
+  `- pa: 1 h 0.450 → 3 h 0.360 → 4.28932 h 0.320; published model 0.340`
+  (made-up numbers);
+- a `### Shorter curves` list with what a language's curve lacks and why: no
+  larger set, as for Ukrainian, or no 3 h point yet. The published model never
+  fills that gap;
 - `report --scaling` refuses a language whose selected curve points use more
   than one ASR backend (for example an M5 `mlx` 3 h point mixed with Colab
   `faster-whisper-cuda` scaling points), or one backend with different settings;
@@ -207,11 +218,20 @@ the local machine (M5/MPS, CPU, or CUDA on Colab) without spend approval:
    adapter is already complete, it isn't trained again: it was trained on the
    same manifests, it is its run's best checkpoint, and the run's
    `metrics.jsonl` shows that it reached its last step or stopped early. So a
-   run that failed while scoring carries on with the scoring;
+   run that failed while scoring carries on with the scoring. A run that was cut
+   off while training goes on from its last checkpoint (one every 250 steps),
+   provided that its settings, step limit and data are the same; they are noted
+   in the run's `scale-run.json`. Early stopping then counts from zero again, so
+   such a run can take up to three validations more;
 5. evaluates base and fine-tuned systems and writes the summary under
    `artifacts/eval/scaling/`, then the `ScalingPoint` to
    `results/scaling/<lang>-<h>h.json` with `provider="local"`, the selected
    local device and `cost_usd=0.0`.
+
+A 3 h budget writes `<lang>-3h-study` instead of `<lang>-3h`, for the adapter and
+the point alike, because the plain name belongs to the published model. It uses
+the default manifests in `data/processed/<lang>/` when they are complete: they
+hold the same clips as `h3/`, and the published model was trained on them.
 
 If a requested budget is capped at a language's available hours, the manifest
 folder/config use the requested label while the result filename,
@@ -252,7 +272,7 @@ uv run ptl scale rescore --lang pa --repetition-stop 3 --main-adapters <folder>
   while it is still running, so an adapter without a point file is reported as
   `UNFINISHED` and left alone.
 - `--main-adapters` names a folder with the unpacked main adapters and adds the
-  3 h point.
+  published model's point.
 - The new point replaces `results/scaling/<lang>-<hours>h.json` in one step. The
   old file is kept in `results/scaling-rule-<old rule>/`; steps, provider, GPU
   and cost are carried over from it.
@@ -273,7 +293,9 @@ recommended GPU for this workload (the probe accepts any CUDA runtime and
 prints the device name). It is safe for several sessions running in parallel
 against one Google Drive:
 
-- clones the commit named in the `PINNED_COMMIT` cell parameter, installs with
+- clones the commit named in the `PINNED_COMMIT` cell parameter (it stays on the
+  speech code that spoke the study's other points; the newer decoder on `main`
+  hasn't been compared with it on an NVIDIA GPU), installs with
   `uv sync --frozen` (the locked Linux torch wheel includes CUDA and its NVIDIA
   dependencies), checks `torch.cuda.is_available()` and names the device;
 - mounts Google Drive and keeps `data/`, `artifacts/` (runs, checkpoints,
@@ -307,9 +329,15 @@ against one Google Drive:
   The shared lock refuses a language another session is already running, and
   the session prints the `measured_s_per_step_100` timing after the first 100
   training steps;
+- `MODE = "scaling3h"` does the same for the study's own 3 h point of all eight
+  languages, whatever `LANGUAGES` says. It first prints how many points are left
+  with an estimate: `EXPECTED scaling3h: 8 points, about 10.0 h and 17 units`. It
+  needs `uk-data.zip`. Finished languages are skipped, and a training that was cut
+  off goes on from its last checkpoint. The published adapters aren't read or
+  changed;
 - `MODE = "full"` and `MODE = "seeds"` score the 8 main adapters on every test
   sentence, or on 100 sentences with three seeds (see below);
-- when a point or a language fails, `scaling`, `rescore`, `full` and `seeds` go
+- when a point or a language fails, `scaling`, `scaling3h`, `rescore`, `full` and `seeds` go
   on with the next one. The zip is still written, and the last cell names what
   isn't finished and why. Running all cells again does only that;
 - `MODE = "rescore"` runs `ptl scale rescore` for all eight languages with the
@@ -319,9 +347,9 @@ against one Google Drive:
   (the 8 main adapters plus tokenizer packed after the M5 run), evaluates each
   adapter with `gt,base,ft` on the same `faster-whisper-cuda` backend and
   writes `ptl scale record-point --hours 3` as
-  `results/scaling/<lang>-3h.json`. The report then uses those files as the
-  3 h curve points, so the 1 h, 3 h and maximum-available points share one ASR
-  backend; it refuses a language's curve if backends still mix;
+  `results/scaling/<lang>-3h.json`. The report shows those files beside the
+  curve, scored with the same recogniser; it refuses a language whose files mix
+  recognisers;
 - `MODE = "collect"` writes one combined
   `downloads/polyglot-tts-lab-results-all.zip`; normal modes write one
   `downloads/polyglot-tts-lab-results-<SESSION_ID>.zip` containing that
@@ -398,7 +426,7 @@ validation split are left out, and a set that holds a test sentence is refused.
 The manifests name the audio of the 3 h set, so nothing is stored twice.
 
 The largest set does need the archive. Until it is there Ukrainian has two
-points, 1 h and the 3 h main run; the notebook says so, and the report lists the
+points, 1 h and 3 h; the notebook says so, and the report lists the
 language under "Shorter curves" with the reason. With the archive:
 
 ```bash
@@ -407,7 +435,7 @@ uv run ptl data prep-cv --lang uk --archive <cv-dir> --train-hours <max-hours>
 
 `ptl scale run --local` reuses those prebuilt `data/processed/uk/h<h>/` manifests
 when no archive is present on Colab, and the notebook trains every budget
-in the bundle except 3 h, which is the main run. The seven FLEURS
+in the bundle except 3 h, which has a mode of its own (`scaling3h`). The seven FLEURS
 languages run their scaling points from Hub data.
 
 ## Cloud-GPU runner

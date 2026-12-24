@@ -143,17 +143,17 @@ def test_cli_prep_cv_train_hours_directory(tmp_path: Path, monkeypatch: pytest.M
     assert not (tmp_path / "out" / "uk" / "train.jsonl").exists()
 
 
-def test_scaling_report_labels_main_run_3h_point_not_nested(tmp_path: Path) -> None:
+def test_scaling_report_labels_the_published_3h_model(tmp_path: Path) -> None:
     results = copy_fixture_results(tmp_path)
     add_scaling(results, "pa", 10.0, 0.120)
     report = render_report(results, scaling=True)
     section = report.split("## CER vs training hours", 1)[1].split("## Benchmarks", 1)[0]
-    assert "main run" in section
+    assert "published model" in section
     assert "not nested" not in section
     pa_main = next(line for line in section.splitlines() if line.startswith("| pa | 3 |"))
-    assert "main run" in pa_main
+    assert "published model" in pa_main
     pa_curve = next(line for line in section.splitlines() if line.startswith("- pa:"))
-    assert "main run" in pa_curve
-    # Scaling budgets are not labelled as the main run.
+    assert "published model" in pa_curve
+    # Scaling budgets are not labelled as the published model.
     pa_scaling = next(line for line in section.splitlines() if line.startswith("| pa | 10 |"))
-    assert "main run" not in pa_scaling
+    assert "published model" not in pa_scaling

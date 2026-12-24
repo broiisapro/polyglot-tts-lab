@@ -6,16 +6,17 @@ import os
 from pathlib import Path
 from typing import Any
 
-from polyglot_tts.cloud.scale import format_hours
-from polyglot_tts.eval.scaling import ScalingPoint
+from polyglot_tts.eval.scaling import ScalingPoint, Variant, point_label
 from polyglot_tts.schemas import EvalSummary
 
 DEFAULT_RESULTS_DIR = Path("results")
 
 
-def scaling_result_path(results_dir: str | Path, lang: str, hours: float) -> Path:
+def scaling_result_path(
+    results_dir: str | Path, lang: str, hours: float, variant: Variant = None
+) -> Path:
     """Where the scaling point for one budget lives."""
-    return Path(results_dir) / "scaling" / f"{lang}-{format_hours(hours)}h.json"
+    return Path(results_dir) / "scaling" / f"{lang}-{point_label(hours, variant)}.json"
 
 
 def build_scaling_point(
@@ -27,6 +28,7 @@ def build_scaling_point(
     gpu: str,
     cost_usd: float,
     eval_summary: EvalSummary | dict[str, Any],
+    variant: Variant = None,
 ) -> ScalingPoint:
     """Assemble a `ScalingPoint`, aligning the embedded adapter train hours."""
     summary = (
@@ -47,6 +49,7 @@ def build_scaling_point(
         provider=provider,
         gpu=gpu,
         cost_usd=float(cost_usd),
+        variant=variant,
         eval_summary=summary,
     )
 
@@ -55,9 +58,9 @@ def write_scaling_point(
     point: ScalingPoint, *, results_dir: str | Path = DEFAULT_RESULTS_DIR
 ) -> Path:
     """Write the scaling point JSON in one step and return its path."""
-    path = scaling_result_path(results_dir, point.language, point.train_hours)
+    path = scaling_result_path(results_dir, point.language, point.train_hours, point.variant)
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(f".{path.name}.partial")
-    temporary.write_text(point.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    temporary.write_text(point.file_text(), encoding="utf-8")
     os.replace(temporary, path)
     return path

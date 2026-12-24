@@ -79,6 +79,16 @@ def add_scaling(
     return path
 
 
+def add_study(results: Path, lang: str, cer: float, **kwargs: Any) -> Path:
+    """The study's own 3 h point, which has another adapter than the published model."""
+    path = add_scaling(results, lang, 3.0, cer, filename=f"{lang}-3h-study.json", **kwargs)
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    payload["variant"] = "study"
+    payload["eval_summary"]["adapter"]["sha256"] = "study"
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    return path
+
+
 def test_scaling_schema_and_loader_validate_files(tmp_path: Path) -> None:
     results = copy_fixture_results(tmp_path)
     assert load_scaling_points(results) == {}
@@ -120,6 +130,73 @@ def test_scaling_loader_rejects_bad_files(tmp_path: Path) -> None:
         load_scaling_points(results)
 
 
+def test_the_loader_keeps_the_study_and_the_published_3h_model_apart(tmp_path: Path) -> None:
+    results = copy_fixture_results(tmp_path)
+    published = add_scaling(results, "pa", 3.0, 0.16)
+    study = add_study(results, "pa", 0.20)
+    entries = load_scaling_points(results)["pa"]
+    assert [(path.name, point.is_published) for path, point in entries] == [
+        ("pa-3h-study.json", False),
+        ("pa-3h.json", True),
+    ]
+    good = study.read_text(encoding="utf-8")
+
+    # A file under the other one's name is refused, in both directions.
+    study.unlink()
+    published.write_text(good, encoding="utf-8")
+    with pytest.raises(ValueError, match="does not match"):
+        load_scaling_points(results)
+    published.unlink()
+    add_scaling(results, "pa", 3.0, 0.16, filename="pa-3h-study.json")
+    with pytest.raises(ValueError, match="does not match"):
+        load_scaling_points(results)
+
+    # So is the published adapter recorded as the study's.
+    published = add_scaling(results, "pa", 3.0, 0.16)
+    payload = json.loads(good)
+    payload["eval_summary"]["adapter"] = json.loads(published.read_text())["eval_summary"][
+        "adapter"
+    ]
+    study.write_text(json.dumps(payload), encoding="utf-8")
+    with pytest.raises(ValueError, match="same adapter"):
+        load_scaling_points(results)
+
+
+def test_only_a_3h_point_has_a_study_name(tmp_path: Path) -> None:
+    results = copy_fixture_results(tmp_path)
+    path = add_scaling(results, "pa", 1.0, 0.4, filename="pa-1h-study.json")
+    path.write_text(json.dumps({**json.loads(path.read_text()), "variant": "study"}))
+    with pytest.raises(ValueError, match="only the 3 h point"):
+        load_scaling_points(results)
+
+
+def test_report_draws_the_curve_with_the_study_and_shows_the_published_model(
+    tmp_path: Path,
+) -> None:
+    results = copy_fixture_results(tmp_path)
+    add_scaling(results, "pa", 1.0, 0.45)
+    add_scaling(results, "pa", 3.0, 0.16)
+    add_study(results, "pa", 0.20)
+    add_scaling(results, "pa", 6.0, 0.12)
+    report = render_report(results, scaling=True)
+    section = report.split("## CER vs training hours", 1)[1].split("## Benchmarks", 1)[0]
+    assert "- pa: 1 h 0.450 \u2192 3 h 0.200 \u2192 6 h 0.120; published model 0.160" in section
+    rows = [line for line in section.splitlines() if line.startswith("| pa |")]
+    assert [row.endswith("(published model) |") for row in rows] == [False, False, True, False]
+    assert "### Shorter curves" not in section
+
+
+def test_report_names_a_missing_3h_point_instead_of_using_the_published_model(
+    tmp_path: Path,
+) -> None:
+    results = copy_fixture_results(tmp_path)
+    for hours, cer in ((1.0, 0.45), (3.0, 0.16), (6.0, 0.12)):
+        add_scaling(results, "pa", hours, cer)
+    report = render_report(results, scaling=True)
+    assert "- pa: 1 h 0.450 \u2192 6 h 0.120; published model 0.160" in report
+    assert "- pa has no 3 h point yet" in report
+
+
 def test_report_scaling_complete_has_table_curve_and_links(tmp_path: Path) -> None:
     results = copy_fixture_results(tmp_path)
     assert "CER vs training hours" not in render_report(results, scaling=True)
@@ -133,7 +210,8 @@ def test_report_scaling_complete_has_table_curve_and_links(tmp_path: Path) -> No
         "| Language | Hours | FT CER | Step kept | Provider | GPU | Cost (USD) | Source |"
     ) in report
     assert (
-        "| pa | 3 | 0.160 | 3000 | local | n/a | 0.00 | [eval/pa.json](eval/pa.json) (main run) |"
+        "| pa | 3 | 0.160 | 3000 | local | n/a | 0.00 | "
+        "[eval/pa.json](eval/pa.json) (published model) |"
     ) in report
     assert (
         "| pa | 10 | 0.120 | 6000 | modal | A100 40GB | 12.50 | "
@@ -143,8 +221,8 @@ def test_report_scaling_complete_has_table_curve_and_links(tmp_path: Path) -> No
         "| pa | 20 | 0.100 | 12000 | modal | A100 40GB | 25.00 | "
         "[scaling/pa-20h.json](scaling/pa-20h.json) |"
     ) in report
-    assert "- pa: 3 h 0.160 (main run) \u2192 10 h 0.120 \u2192 20 h 0.100" in report
-    assert "- ro: 3 h 0.265 (main run) \u2192 10 h 0.120 \u2192 20 h 0.100" in report
+    assert "- pa: 10 h 0.120 \u2192 20 h 0.100; published model 0.160" in report
+    assert "- ro: 10 h 0.120 \u2192 20 h 0.100; published model 0.265" in report
     assert report.index("| pa | 3 |") < report.index("| pa | 10 |") < report.index("| pa | 20 |")
     assert report.index("| pa | 20 |") < report.index("| ta | 3 |")
 
@@ -161,9 +239,8 @@ def test_report_scaling_partial_handles_missing_points_and_main_summary(tmp_path
 
     report = render_report(results, scaling=True)
     section = report.split("## CER vs training hours", 1)[1].split("## Benchmarks", 1)[0]
-    assert "- pa: 3 h 0.160 (main run) \u2192 10 h 0.120" in section
-    assert "20 h" not in section.split("- pa: 3 h")[1].splitlines()[0]
-    assert "- ta: 20 h 0.100" in section
+    assert "- pa: 10 h 0.120; published model 0.160\n" in section
+    assert "- ta: 20 h 0.100\n" in section
     assert "| ta | 3 |" not in section
     assert "| ta | 20 | 0.100 |" in section
     for lang in ("bn", "ur", "fa", "uk", "vi", "ro"):
@@ -270,8 +347,8 @@ def test_loader_accepts_hours_the_file_name_rounds(tmp_path: Path) -> None:
 def test_report_accepts_a_language_with_two_points_and_says_why(tmp_path: Path) -> None:
     results = copy_fixture_results(tmp_path)
     for lang in ("pa", "uk"):
-        for hours in (1.0, 3.0):
-            add_scaling(results, lang, hours, 0.3)
+        add_scaling(results, lang, 1.0, 0.3)
+        add_study(results, lang, 0.3)
     add_scaling(results, "pa", 6.0, 0.2)
     report = render_report(results, scaling=True)
     notes = report.split("### Shorter curves", 1)[1].split("Scaling-point ASR", 1)[0]
@@ -315,14 +392,15 @@ def test_page_lists_every_point_as_pending_before_the_study(tmp_path: Path) -> N
     assert _report(results, "--scaling")[0] == 0
     text = page.read_text(encoding="utf-8")
     for lang in LANGS:
-        assert f"| {lang} | pending | pending | pending | pending |" in text
+        assert f"| {lang} | pending | pending | pending | pending | pending |" in text
     assert text.startswith("# Study\n") and text.endswith("\nAfter.\n")
 
 
 def test_page_shows_the_points_with_their_intervals(tmp_path: Path) -> None:
     results, page = copy_fixture_results(tmp_path), _page(tmp_path)
     add_scaling(results, "pa", 1.0, 0.400)
-    add_scaling(results, "pa", 3.0, 0.300)
+    add_study(results, "pa", 0.300)
+    add_scaling(results, "pa", 3.0, 0.250)
     add_scaling(results, "pa", 4.28932, 0.200)
     path = add_scaling(results, "uk", 1.0, 0.500)
     payload = json.loads(path.read_text(encoding="utf-8"))
@@ -333,11 +411,11 @@ def test_page_shows_the_points_with_their_intervals(tmp_path: Path) -> None:
     base = json.loads((results / "eval" / "pa.json").read_text())["systems"]["base"]["cer"]
     assert (
         f"| pa | {base:.3f} | 0.400 (0.360\u20130.440) | 0.300 (0.270\u20130.330) | "
-        "4.29 h: 0.200 (0.180\u20130.220) |"
+        "4.29 h: 0.200 (0.180\u20130.220) | 0.250 (0.225\u20130.275) |"
     ) in text
     uk = next(line for line in text.splitlines() if line.startswith("| uk |"))
-    assert "0.500 (0.450\u20130.550)" in uk and uk.endswith("| no larger set |")
-    assert "| ta | pending | pending | pending | pending |" in text
+    assert "0.500 (0.450\u20130.550)" in uk and "| pending | no larger set |" in uk
+    assert "| ta | pending | pending | pending | pending | pending |" in text
     assert "stop rule `2`" in text
 
 

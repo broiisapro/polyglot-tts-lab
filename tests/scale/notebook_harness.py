@@ -178,11 +178,16 @@ def make_colab(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Colab:
         return write_fleurs_parquet(path, rows)
 
     def train_and_score(lang: str, hours: float, **kwargs: Any) -> LocalScaleResult:
-        colab.trained.append(f"{lang}-{hours:g}h")
+        from polyglot_tts.eval.scaling import ScalingPoint, point_label, trained_variant
+
+        variant = trained_variant(hours)
+        name = f"{lang}-{point_label(hours, variant)}"
+        colab.trained.append(name)
         assert kwargs["repetition_stop"] is not None
-        adapter = write_adapter(Path(f"artifacts/adapters/scale/{lang}-{hours:g}h"))
-        path = write_old_point(Path(kwargs["results_root"]), lang, hours, adapter, steps=250)
-        from polyglot_tts.eval.scaling import ScalingPoint
+        adapter = write_adapter(Path(f"artifacts/adapters/scale/{name}"), content=name)
+        path = write_old_point(
+            Path(kwargs["results_root"]), lang, hours, adapter, steps=250, variant=variant
+        )
 
         point = ScalingPoint.model_validate_json(path.read_text(encoding="utf-8"))
         return LocalScaleResult(lang, hours, hours, 250, "local", "cuda", 0.0, adapter, path, point)

@@ -16,6 +16,7 @@ from typing import Any
 
 from polyglot_tts.cloud.scale import format_hours
 from polyglot_tts.config import LANGUAGES
+from polyglot_tts.eval.scaling import point_label, trained_variant
 
 DEFAULT_SCALE_CONFIG_DIR = Path("configs") / "scale"
 DEFAULT_TIMEOUT_S = 12 * 3600
@@ -68,10 +69,11 @@ def build_job_payload(
     cache_dir = str(data_root / "cache" / lang / budget_label)
     runs_dir = str(artifacts_root / "runs")
     adapters_root = artifacts_root / "adapters"
-    adapter_dir = str(adapters_root / "scale" / f"{lang}-{format_hours(effective)}h")
+    point_name = f"{lang}-{point_label(effective, trained_variant(effective))}"
+    adapter_dir = str(adapters_root / "scale" / point_name)
     eval_out = str(artifacts_root / "eval" / f"{lang}.json")
     eval_audio_root = str(artifacts_root / "eval_audio")
-    result_path = str(results_root / "scaling" / f"{lang}-{format_hours(effective)}h.json")
+    result_path = str(results_root / "scaling" / f"{point_name}.json")
 
     commands = [
         [
@@ -256,18 +258,20 @@ def materialize_remote_outcome(outcome: dict[str, Any], job: dict[str, Any]) -> 
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(base64.b64decode(str(encoded)))
 
+    hours = float(outcome.get("effective_hours", job.get("effective_hours", job["hours"])))
     point = build_scaling_point(
         str(job["lang"]),
-        float(outcome.get("effective_hours", job.get("effective_hours", job["hours"]))),
+        hours,
         steps=int(outcome.get("steps", job["steps"])),
         provider=str(outcome.get("provider", job["provider"])),
         gpu=str(outcome.get("gpu", job["gpu"])),
         cost_usd=float(outcome.get("cost_usd", job["cost_usd"])),
         eval_summary=outcome["eval_summary"],
+        variant=trained_variant(hours),
     )
     result_path = Path(job["result_path"])
     result_path.parent.mkdir(parents=True, exist_ok=True)
-    result_path.write_text(point.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    result_path.write_text(point.file_text(), encoding="utf-8")
 
     written: list[Path] = []
     for download in job["download"]:

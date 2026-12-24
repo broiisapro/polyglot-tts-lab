@@ -1,8 +1,9 @@
-"""Whether a scaling adapter's training ran to its end, told from its own files.
+"""How far a scaling adapter's training got, told from its own files.
 
 The trainer replaces the adapter whenever the validation loss improves, so an
 adapter on disk can also belong to a run that was cut off. The run's metrics
-show which one it is, for adapters of earlier sessions as well.
+show which one it is, for adapters of earlier sessions as well. A run that was
+cut off can go on from its last checkpoint when it notes the same settings.
 """
 
 from __future__ import annotations
@@ -11,7 +12,9 @@ import json
 from pathlib import Path
 
 from polyglot_tts.config import TrainConfig
+from polyglot_tts.train.checkpoint import latest_checkpoint
 
+SETTINGS_FILE = "scale-run.json"
 ADAPTER_FILES = (
     "meta.json",
     "lora/adapter_config.json",
@@ -67,3 +70,47 @@ def finished_steps(
         and last_step >= config.early_stop_min_steps
     )
     return last_step if stopped_early or last_step >= max_steps else None
+
+
+def _settings(config: TrainConfig, manifest_sha256: str, max_steps: int) -> dict[str, object]:
+    return {
+        "config": config.model_dump(mode="json"),
+        "manifest_sha256": manifest_sha256,
+        "max_steps": max_steps,
+    }
+
+
+def note_settings(
+    run_dir: Path, *, manifest_sha256: str, config: TrainConfig, max_steps: int
+) -> None:
+    """Record in a new run what `run_to_continue` compares later."""
+    run_dir.mkdir(parents=True, exist_ok=True)
+    text = json.dumps(_settings(config, manifest_sha256, max_steps), indent=2) + "\n"
+    (run_dir / SETTINGS_FILE).write_text(text, encoding="utf-8")
+
+
+def run_to_continue(
+    adapter_dir: Path,
+    runs_dir: Path,
+    *,
+    manifest_sha256: str,
+    config: TrainConfig,
+    max_steps: int,
+) -> Path | None:
+    """The run that was cut off while training this adapter, or None to start anew.
+
+    None as well when its settings or data were different, or when there is no
+    checkpoint before the last step.
+    """
+    if not all((adapter_dir / name).is_file() for name in ADAPTER_FILES):
+        return None
+    try:
+        meta = json.loads((adapter_dir / "meta.json").read_text(encoding="utf-8"))
+        run_dir = runs_dir / Path(str(meta["run_dir"])).name
+        noted = json.loads((run_dir / SETTINGS_FILE).read_text(encoding="utf-8"))
+    except (KeyError, OSError, TypeError, ValueError):
+        return None
+    if noted != _settings(config, manifest_sha256, max_steps):
+        return None
+    checkpoint = latest_checkpoint(run_dir)
+    return run_dir if checkpoint is not None and checkpoint.step < max_steps else None

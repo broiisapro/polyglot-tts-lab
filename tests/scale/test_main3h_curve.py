@@ -138,7 +138,7 @@ def test_scaling_report_prefers_3h_main3h_point_over_main_summary(tmp_path: Path
     pa_rows = [line for line in section.splitlines() if line.startswith("| pa |")]
     assert len(pa_rows) == 3
     assert "[scaling/pa-3h.json](scaling/pa-3h.json)" in pa_rows[1]
-    assert "(main run)" in pa_rows[1]
+    assert "(published model)" in pa_rows[1]
     assert "faster-whisper-cuda" in section
     assert "not nested" not in section
 

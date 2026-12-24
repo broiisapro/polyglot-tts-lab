@@ -17,7 +17,7 @@ from polyglot_tts.config import LANGUAGES, EvalConfig, load_eval_config
 from polyglot_tts.eval.codeswitch import CodeSwitchResult
 from polyglot_tts.eval.comparable import differences, recogniser
 from polyglot_tts.eval.dialogue import DialogueResult
-from polyglot_tts.eval.scaling import ScalingPoint, load_scaling_points
+from polyglot_tts.eval.scaling import PUBLISHED_HOURS, ScalingPoint, load_scaling_points
 from polyglot_tts.eval.speaker import MIN_SCORER_S
 from polyglot_tts.eval.watermark import WatermarkResult
 from polyglot_tts.schemas import BenchReport, EvalSummary, MosResult, SystemMetrics
@@ -689,7 +689,7 @@ class _CurvePoint:
     gpu: str
     cost_usd: float
     source: str
-    is_main: bool
+    is_published: bool
     asr_backend: str
     recogniser: str
     repetition_stop: int | str
@@ -700,20 +700,20 @@ def _base_cer(summary: EvalSummary) -> float | None:
     return None if base is None else _primary_cer(base)
 
 
-def _curve_point(path: Path, point: ScalingPoint, *, is_main: bool) -> _CurvePoint:
+def _curve_point(path: Path, point: ScalingPoint, *, is_published: bool) -> _CurvePoint:
     ft = point.eval_summary.systems["ft"]
     return _CurvePoint(
         hours=float(point.train_hours),
         cer=ft.cer,
         ci95=ft.cer_ci95,
         base_cer=_base_cer(point.eval_summary),
-        # Not point.steps: that is where training ended, except for the main run.
+        # Not point.steps: that is where training ended, except for the published model.
         kept_step=point.eval_summary.adapter.steps,
         provider=point.provider,
         gpu=point.gpu,
         cost_usd=point.cost_usd,
         source=f"scaling/{path.name}",
-        is_main=is_main,
+        is_published=is_published,
         asr_backend=point.eval_summary.asr.backend,
         recogniser=recogniser(point.eval_summary),
         repetition_stop=point.eval_summary.repetition_stop,
@@ -723,22 +723,16 @@ def _curve_point(path: Path, point: ScalingPoint, *, is_main: bool) -> _CurvePoi
 def _language_curve(
     lang: str, main: EvalSummary | None, entries: list[tuple[Path, ScalingPoint]]
 ) -> list[_CurvePoint]:
-    """One language's points by hours; a 3 h scaling file replaces the main evaluation."""
-    main_hours: float | None = None
-    if main is not None and "ft" in main.systems:
-        main_hours = float(main.adapter.train_hours)
-    points = [
-        _curve_point(
-            path,
-            point,
-            is_main=main_hours is not None and abs(point.train_hours - main_hours) <= 1e-9,
-        )
-        for path, point in entries
-    ]
-    if main is not None and main_hours is not None and not any(p.is_main for p in points):
+    """One language's points by hours, with the published model beside them.
+
+    The published model comes from its scaling file, else from the main evaluation.
+    """
+    points = [_curve_point(path, point, is_published=point.is_published) for path, point in entries]
+    published = any(point.is_published for point in points)
+    if main is not None and "ft" in main.systems and not published:
         points.append(
             _CurvePoint(
-                hours=main_hours,
+                hours=float(main.adapter.train_hours),
                 cer=_primary_cer(main.systems["ft"]),
                 ci95=main.systems["ft"].cer_ci95,
                 base_cer=_base_cer(main),
@@ -747,7 +741,7 @@ def _language_curve(
                 gpu="n/a",
                 cost_usd=0.0,
                 source=f"eval/{lang}.json",
-                is_main=True,
+                is_published=True,
                 asr_backend=main.asr.backend,
                 recogniser=recogniser(main),
                 repetition_stop=main.repetition_stop,
@@ -764,7 +758,7 @@ def _language_curve(
             f"{lang}: scaling curve mixes models or settings of {backends[0]}; "
             "score every point again with `ptl scale rescore`"
         )
-    return sorted(points, key=lambda point: point.hours)
+    return sorted(points, key=lambda point: (point.hours, point.is_published))
 
 
 def _single_repetition_stop(curves: dict[str, list[_CurvePoint]]) -> int | str:
@@ -784,20 +778,28 @@ def _single_repetition_stop(curves: dict[str, list[_CurvePoint]]) -> int | str:
     return next(iter(rules.values()))
 
 
-def _missing_largest_set(
+def _curve_gaps(
     lang: str, points: list[_CurvePoint], entries: list[tuple[Path, ScalingPoint]]
-) -> str | None:
-    """Why a language's curve stops at the main run, or None when it goes on."""
-    main_hours = [point.hours for point in points if point.is_main]
-    if not main_hours or points[-1].hours > main_hours[0]:
-        return None
+) -> list[str]:
+    """What a language's curve doesn't have, and why."""
+    curve = [point.hours for point in points if not point.is_published]
+    if not curve:
+        return [f"- {lang} has no curve yet: only its published model has been scored."]
+    gaps = []
+    if PUBLISHED_HOURS not in curve:
+        gaps.append(
+            f"- {lang} has no {_format_hours(PUBLISHED_HOURS)} h point yet: the study's own "
+            "model of that size hasn't been scored, and the published one was trained differently."
+        )
+    if curve[-1] > PUBLISHED_HOURS:
+        return gaps
     reason = "its largest training set hasn't been scored."
     if entries[0][1].eval_summary.adapter.train_source.startswith("cv-"):
         reason = (
             "a larger training set has to be built from the Common Voice archive, "
             "which can only be downloaded by hand."
         )
-    return f"- {lang} stops at {_format_hours(points[-1].hours)} h: {reason}"
+    return [*gaps, f"- {lang} stops at {_format_hours(curve[-1])} h: {reason}"]
 
 
 def _scaling_curves(
@@ -817,20 +819,22 @@ def render_scaling_block(results_dir: str | Path) -> str:
     scaling_points = load_scaling_points(results_dir)
     curves = _scaling_curves(summaries, scaling_points)
     lines = [
-        "| Language | Base | 1 h | 3 h | Largest set |",
-        "|---|---|---|---|---|",
+        "| Language | Base | 1 h | 3 h | Largest set | Published model (3 h) |",
+        "|---|---|---|---|---|---|",
     ]
     for lang in LANGUAGES:
         points = curves.get(lang, [])
-        one, three, largest = "pending", "pending", "pending"
+        one = three = largest = published = "pending"
         for point in points:
             low, high = point.ci95
             cell = f"{_fmt(point.cer)} ({_fmt(low)}\u2013{_fmt(high)})"
-            if point.is_main or point.hours == 3.0:
+            if point.is_published:
+                published = cell
+            elif point.hours == PUBLISHED_HOURS:
                 three = cell
             elif point.hours == 1.0:
                 one = cell
-            elif point.hours > 3.0:
+            elif point.hours > PUBLISHED_HOURS:
                 largest = f"{point.hours:.2f} h: {cell}"
         if largest == "pending" and any(
             point.eval_summary.adapter.train_source.startswith("cv-")
@@ -838,7 +842,9 @@ def render_scaling_block(results_dir: str | Path) -> str:
         ):
             largest = "no larger set"
         base = next((_fmt(point.base_cer) for point in points if point.base_cer is not None), None)
-        lines.append(f"| {lang} | {base or 'pending'} | {one} | {three} | {largest} |")
+        lines.append(
+            f"| {lang} | {base or 'pending'} | {one} | {three} | {largest} | {published} |"
+        )
     if curves:
         rule = _single_repetition_stop(curves)
         backends = sorted({point.asr_backend for points in curves.values() for point in points})
@@ -870,28 +876,33 @@ def _scaling_section(
     curve_lines: list[str] = []
     for lang, points in curves.items():
         curve_parts: list[str] = []
+        beside = ""
         for point in points:
-            suffix = " (main run)" if point.is_main else ""
+            suffix = " (published model)" if point.is_published else ""
             table_lines.append(
                 f"| {lang} | {_format_hours(point.hours)} | {_fmt(point.cer)} | "
                 f"{point.kept_step} | {point.provider} | {point.gpu} | {point.cost_usd:.2f} | "
                 f"[{point.source}]({point.source}){suffix} |"
             )
-            curve_parts.append(f"{_format_hours(point.hours)} h {_fmt(point.cer)}{suffix}")
-        if curve_parts:
-            curve_lines.append(f"- {lang}: " + " \u2192 ".join(curve_parts))
+            if point.is_published:
+                beside = f"published model {_fmt(point.cer)}"
+            else:
+                curve_parts.append(f"{_format_hours(point.hours)} h {_fmt(point.cer)}")
+        curve = " \u2192 ".join(curve_parts)
+        curve_lines.append(f"- {lang}: " + "; ".join(part for part in (curve, beside) if part))
     notes = [
         note
         for lang, points in curves.items()
-        if (note := _missing_largest_set(lang, points, scaling_points[lang])) is not None
+        for note in _curve_gaps(lang, points, scaling_points[lang])
     ]
     lines = [
         "## CER vs training hours",
         "",
-        "Fine-tuned CER at each training budget; the 3 h point is the main run's "
-        'evaluation result, labeled "main run" and selected from the same nested '
-        "data/processed/<code>/h3 subset as the other budgets, and other budgets "
-        "come from `results/scaling/<code>-<hours>h.json`.",
+        "Fine-tuned CER at each training budget. The models on the curve were trained "
+        "for this comparison, all in the same way, each set part of the next larger "
+        'one. The model marked "published model" is the one in the main table: it was '
+        "trained on the same 3 h, but on another machine with other settings, so it "
+        "stands beside the curve and not on it.",
         "",
         *table_lines,
         "",

@@ -13,6 +13,7 @@ Repository layout (shared with the Hub loader):
 from __future__ import annotations
 
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -68,11 +69,21 @@ class UploadPlan:
         return payload
 
 
-def resolve_repo_id(repo_id: str | None, *, require_real: bool = False) -> str:
-    """Pick the model repo id from the option, ``HF_USER`` or a placeholder."""
+def resolve_repo_id(
+    repo_id: str | None,
+    *,
+    account: Callable[[], str | None] | None = None,
+    require_real: bool = False,
+) -> str:
+    """Pick the model repo id: the option, ``HF_USER``, the signed-in ``account`` or a placeholder.
+
+    ``account`` is only called when neither of the first two is given.
+    """
     if repo_id is not None and repo_id.strip():
         return repo_id.strip()
     user = os.environ.get("HF_USER", "").strip()
+    if not user and account is not None:
+        user = account() or ""
     if user:
         return f"{user}/{DEFAULT_REPO_NAME}"
     if require_real:

@@ -47,7 +47,7 @@ def kit(
         Path("site/mos"), "--site-out", help="Directory for the committed rater pages."
     ),
 ) -> None:
-    """Build blind rating kits and their rater pages (FR-1.27)."""
+    """Build blind rating kits and their rater pages."""
     try:
         codes = parse_langs(langs)
         for code in codes:
@@ -85,7 +85,7 @@ def aggregate(
         ),
     ),
 ) -> None:
-    """Aggregate rater files into per-language MOS results (FR-1.28)."""
+    """Aggregate rater files into per-language MOS results."""
     bundled = kit_resolves_from_ratings(kit_id, ratings)
     if out is not None:
         try:

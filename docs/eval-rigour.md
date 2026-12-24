@@ -47,6 +47,12 @@ of being hallucinated into roughly twenty characters. Per-utterance rows in
 impossible CERs can be audited from the transcript without the summary carrying
 transcript text.
 
+Each row also has the `seed` and `text_sha256` of the request that made the
+clip, so the results show that base and fine-tuned got the same seed and text.
+They are noted in `requests.jsonl` beside the clips when a clip is made, not
+worked out afterwards. They are null for recordings, for clips from before this
+was noted and in older result files.
+
 ## Code-switching evaluation (FR-2.4)
 
 ### Set format

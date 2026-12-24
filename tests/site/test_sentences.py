@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -116,3 +117,12 @@ def test_load_bench_sentences_skips_other_languages() -> None:
     items = load_bench_sentences("bench/texts.jsonl", "ro")
     assert items
     assert all(item.lang == "ro" for item in items)
+
+
+def test_site_config_lists_sentences_that_were_evaluated() -> None:
+    config = load_site_config(SITE_CONFIG)
+    for lang, ids in config.sentence_ids.items():
+        rows = Path(f"results/eval/{lang}.utts.jsonl").read_text(encoding="utf-8")
+        scored = {json.loads(line)["utt_id"] for line in rows.splitlines() if line.strip()}
+        assert len(set(ids)) == len(ids), lang
+        assert set(ids) <= scored, lang

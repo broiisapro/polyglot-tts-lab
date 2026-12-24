@@ -1,4 +1,4 @@
-"""Core data types and protocols shared by every workstream."""
+"""Core data types and protocols shared by every subpackage."""
 
 from __future__ import annotations
 

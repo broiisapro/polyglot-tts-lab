@@ -1,4 +1,4 @@
-"""Warm start for the new text-embedding and text-head rows (FR-1.8).
+"""Warm start for the new text-embedding and text-head rows.
 
 Indic scripts map to Devanagari at the same block offset, extra Perso-Arabic,
 Cyrillic and Latin-diacritic letters come from the per-language table in

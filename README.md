@@ -48,7 +48,7 @@ uv run ptl mos aggregate --kit fixture --ratings tests/fixtures/mos   # -> "MOS 
 To try the server without any weights, start it with the fake engine. It makes test sounds, not speech.
 
 ```bash
-uv run ptl serve --engine fake --port 8000 & sleep 10
+uv run ptl serve --engine fake --port 8000 & sleep 40
 uv run ptl say --text "ਸਤ ਸ੍ਰੀ ਅਕਾਲ" --lang pa --stream --out /tmp/test-sound.wav
                                                    # -> "ttfa_ms=<int> rtf=<float> seconds=<float>"
 kill %1
@@ -235,7 +235,7 @@ voices/                  preset voice registry
 
 ## Do you speak one of these languages?
 
-Your ears are what's missing. For Punjabi, Tamil and Urdu there is a [listening test](docs/listening-test.md) of about 15 minutes. To ask for the link, or to report a word that is pronounced wrongly in any of the eight languages, [open an issue](https://github.com/broiisapro/polyglot-tts-lab/issues) with the sentence.
+Your ears are what's missing. For Punjabi, Tamil and Urdu there is a [listening test](docs/listening-test.md) of about 15 minutes. Its rating pages aren't online yet. To ask for the link, or to report a word that is pronounced wrongly in any of the eight languages, [open an issue](https://github.com/broiisapro/polyglot-tts-lab/issues) with the sentence.
 
 ## How AI tools were used
 

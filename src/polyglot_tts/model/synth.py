@@ -886,6 +886,11 @@ class ChatterboxSynth:
         torch.manual_seed(req.seed)
         return ChatterboxStream(self, req, first_chunk_tokens, chunk_tokens)
 
+    @property
+    def mixes_languages(self) -> bool:
+        """Whether requests in different languages and systems can share a batch."""
+        return self.decoder == "mlx"
+
     def start_batch(
         self,
         requests: Sequence[SynthRequest],
@@ -938,6 +943,26 @@ class ChatterboxSynth:
         adapter: str | None,
     ) -> Iterator[int]:
         t3 = self.t3
+        embeds = self._prompt(text_tokens, cond_emb, sampler, cfg_weight=cfg_weight)
+        with self._backbone(adapter) as backbone:
+            yield from decode.decode_tokens(
+                backbone,
+                sampler,
+                embeds,
+                stop_token=int(t3.hp.stop_speech_token),
+                max_new_tokens=generate.MAX_NEW_TOKENS,
+            )
+
+    def _prompt(
+        self,
+        text_tokens: torch.Tensor,
+        cond_emb: torch.Tensor,
+        sampler: decode.SpeechSampler,
+        *,
+        cfg_weight: float,
+    ) -> torch.Tensor:
+        """What the transformer reads first; also tells the sampler where the text is."""
+        t3 = self.t3
         with torch.no_grad():
             text_tokens = text_tokens.to(t3.device)
             initial = t3.hp.start_speech_token * torch.ones_like(text_tokens[:, :1])
@@ -947,14 +972,7 @@ class ChatterboxSynth:
         sampler.analyzer = decode.new_analyzer(
             t3, len_cond, int(text_tokens.size(-1)), self._repetition_rule
         )
-        with self._backbone(adapter) as backbone:
-            yield from decode.decode_tokens(
-                backbone,
-                sampler,
-                embeds,
-                stop_token=int(t3.hp.stop_speech_token),
-                max_new_tokens=generate.MAX_NEW_TOKENS,
-            )
+        return embeds
 
     def _backbone(self, adapter: str | None) -> AbstractContextManager[decode.Backbone]:
         """A fresh transformer pass for one request, on the fastest engine here."""

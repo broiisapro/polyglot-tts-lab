@@ -152,6 +152,43 @@ def test_fairness_across_languages() -> None:
     assert all(len({batch_key(req) for req in batch}) == 1 for batch in synth.batches)
 
 
+async def test_languages_share_a_batch_when_the_synthesizer_can_mix_them() -> None:
+    synth = GatedBatchingFake(mixes_languages=True)
+    engine = Engine(synth, batching=4)
+    await engine.start()
+    try:
+        blocker = await engine.submit(SynthRequest(text="blocker", language="pa"))
+        assert await asyncio.to_thread(synth.entered.wait, 5.0)
+        requests = [
+            SynthRequest(text="ta1", language="ta"),
+            SynthRequest(text="uk1", language="uk", system="base"),
+            SynthRequest(text="vi1", language="vi"),
+        ]
+        jobs = [await engine.submit(request) for request in requests]
+        synth.release.set()
+
+        async def consume(job: Any) -> bytes:
+            samples = [chunk async for chunk in job.stream()]
+            return float32_to_pcm16le(np.concatenate(samples))
+
+        spoken = await asyncio.gather(consume(blocker), *(consume(job) for job in jobs))
+        for request, pcm in zip(requests, spoken[1:], strict=True):
+            assert pcm == float32_to_pcm16le(FakeSynthesizer().synthesize(request).audio.samples)
+    finally:
+        await engine.stop()
+    assert [[req.text for req in batch] for batch in synth.batches] == [
+        ["blocker", "ta1", "uk1", "vi1"]
+    ]
+
+
+@pytest.mark.parametrize(("mixes", "decoder"), [(True, "mlx"), (False, "torch")])
+def test_the_engine_names_what_decodes_its_batches(mixes: bool, decoder: str) -> None:
+    synth = BatchingFakeSynthesizer(mixes_languages=mixes)
+    synth.decoder = "mlx"  # type: ignore[attr-defined]
+    assert Engine(synth, batching=4).decoder == decoder
+    assert Engine(synth, batching=1).decoder == "mlx"
+
+
 async def test_cancel_one_of_batch_leaves_the_other_intact() -> None:
     synth = GatedBatchingFake(token_delay_s=0.002)
     engine = Engine(synth, batching=2)

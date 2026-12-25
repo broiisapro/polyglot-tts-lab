@@ -29,6 +29,7 @@ from polyglot_tts.model import attention, generate
 from polyglot_tts.types import FloatArray, SynthRequest
 
 if TYPE_CHECKING:
+    from polyglot_tts.model.mlx_batch import MlxBatchDecoder
     from polyglot_tts.model.synth import ChatterboxSynth
 
 MAX_BATCH_SIZE = 4
@@ -736,7 +737,7 @@ class BatchedDecoder:
 class ChatterboxBatchStream:
     """Micro-batched streaming session with per-request chunk emission.
 
-    Wraps one :class:`BatchedDecoder` and a chunk emitter per slot, so every
+    Wraps one decoder (MLX, or :class:`BatchedDecoder`) and a chunk emitter per slot, so every
     request keeps the single-request chunk schedule (first chunk after
     ``first_chunk_tokens`` tokens, then every ``chunk_tokens``, 20 ms
     crossfade) while the T3 backbone advances active requests together.
@@ -758,7 +759,13 @@ class ChatterboxBatchStream:
         self._synth = synth
         self._first_chunk_tokens = first_chunk_tokens
         self._chunk_tokens = chunk_tokens
-        self._decoder = BatchedDecoder(synth, requests)
+        self._decoder: BatchedDecoder | MlxBatchDecoder
+        if synth.mixes_languages:
+            from polyglot_tts.model import mlx_batch
+
+            self._decoder = mlx_batch.MlxBatchDecoder(synth, requests)
+        else:
+            self._decoder = BatchedDecoder(synth, requests)
         self._emitters: dict[int, StreamEmitter] = {}
         for slot in self._decoder.slot_ids:
             self._emitters[slot] = self._new_emitter(slot)

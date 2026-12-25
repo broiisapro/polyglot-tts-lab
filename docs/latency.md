@@ -68,7 +68,7 @@ thirds of a transformer step was that sending, not the arithmetic.
 
 `decoder` in the model config chooses: `auto` (MLX on an Apple GPU if it's
 installed with the `mlx` extra, otherwise PyTorch), `mlx` or `torch`. `/healthz`
-reports the one in use. Batches (`--batching`) still decode in PyTorch.
+reports the one in use. Batches (`--batching`) use the same one.
 
 ### Is it the same speech?
 
@@ -145,8 +145,26 @@ Most of the remaining time is the transformer, about 30 ms per token. Running it
 16 bits would change which tokens are drawn, so it needs an evaluation, not only a
 timing.
 
-## Batched T3 decoding
+## Batched decoding in MLX
 
+Where the transformer runs in MLX, `model/mlx_batch.py` advances up to four
+requests by one token per step. They can be in different languages and systems.
+
+Each request keeps what is its own: key/value cache, position, adapter, random
+draws and alignment check. Only the products with the large shared matrices take
+all requests at once (`step_together` in `model/mlx_backbone.py`). So nothing is
+padded or masked, a request can join or leave between any two steps, and each gets
+the tokens it would get alone. On the tiny model the tests check that for tokens
+and sound, across languages and systems, and with requests that join late, are
+cancelled or can't start.
+
+A single request takes the same path with one member. The vocoder still runs once
+per request and chunk. How fast a shared step is on real weights hasn't been
+measured.
+
+## Batched decoding in PyTorch
+
+This is the path for machines without MLX and for `decoder: torch`.
 `polyglot_tts.model.batch.BatchedDecoder` advances up to `MAX_BATCH_SIZE = 4`
 independent requests with one T3 forward per decoding step.
 
@@ -212,7 +230,6 @@ last request, or an exception during a forward.
 - Cache columns no active row uses are trimmed after drop/merge/admission, so
   the cache stays bounded by the active prefills plus `MAX_NEW_TOKENS`; a
   batch with no active rows closes and leaves no extra cache rows behind.
-- Batches decode in PyTorch, also where single requests use MLX.
 - Unit tests run on the tiny CPU model. With real weights only the server without
   batching has been measured (`results/bench/apple-m5.json`). What to expect from
   batching is under "What batching and Core ML can gain".
@@ -226,11 +243,12 @@ oldest queued request anchors a batch; the worker scans the queue in FIFO
 order and takes up to `N - 1` later requests with the same
 `(language, system)` and chunk schedule, leaving incompatible requests in
 place. The next batch always starts from the oldest remaining request, so
-other languages cannot be starved. Requests are never delayed to fill a batch:
+other languages cannot be starved. When batches run in MLX, language and system
+don't matter, and only the chunk schedule has to match. Requests are never delayed to fill a batch:
 batching only combines requests already queued when the anchor is picked.
 
 - The batch runs through `ChatterboxSynth.start_batch(...)`, which wraps
-  `BatchedDecoder` and one `StreamEmitter` per request. `StreamEmitter` is the
+  `MlxBatchDecoder` or `BatchedDecoder` and one `StreamEmitter` per request. `StreamEmitter` is the
   chunk emission logic shared with `ChatterboxStream`: first chunk after 25
   tokens, then every 50, 25 tokens of left context, 20 ms crossfade and
   per-chunk watermark. Each request's chunk sizes and concatenated audio match
@@ -248,7 +266,7 @@ batching only combines requests already queued when the anchor is picked.
   cancel-one-of-batch, fairness and bounded-queue semantics.
 - `--batching` values outside 1 to 4 are rejected; `/healthz` reports the
   configured batching. Mixed-language and mixed-system batches are refused by
-  both the scheduler and `BatchedDecoder`; a batch is same-language (and
+  both the scheduler and `BatchedDecoder` in PyTorch; there a batch is same-language (and
   same-system) only, so mixed-language load gains little from micro-batching
   because each language still needs its own forward pass.
 - Continuous admission: a running batch tops up free slots each step with
@@ -297,12 +315,11 @@ chunk (0.68 to 0.42 s).
   needs a step for four in at most 59 ms, about twice the step for one. How long
   such a step takes isn't known.
 - **The languages have to share a batch.** `ptl bench` reads sentences in eight
-  languages, and a batch holds one. With `--requests 64 --batching 4`, the
-  scheduler had 1.0 requests per step with 4 listeners and 1.8 with 16 (counted with
-  the real client, server and scheduler and generated tones for speech). With one
-  language it had 3.7 and 3.9. At 1.8 the limit is 1.4 times, even if a step for two
-  took no longer than for one. In MLX each language's LoRA matrices are kept apart
-  from the shared weights, so rows of one batch could use different ones.
+  languages. With `--requests 64 --batching 4` and one language per batch, the
+  scheduler had 1.0 requests per step with 4 listeners and 1.8 with 16. At 1.8 the
+  limit is 1.4 times, even if a step for two took no longer than for one. With mixed
+  languages, as in MLX, it has 3.4 and 3.9. (Counted with the real client, server and
+  scheduler and generated tones for speech.)
 - **The comparison needs a new baseline.** `results/bench/apple-m5.json` was
   measured with the PyTorch decoder and repetition rule 2: 0.32 seconds of sound per
   second with 16 listeners. The MLX decoder made 0.71 for a single sentence, so it would

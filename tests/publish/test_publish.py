@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -577,3 +578,40 @@ def test_card_does_not_say_training_used_the_preset_voice() -> None:
     voice = section(rendered_card(), "Voice policy and watermark")
     assert "trained against the bundled preset voice" not in voice
     assert "voice of the speaker in that recording" in voice
+
+
+def results_with_a_shorter_limit(tmp_path: Path, base_cer: float) -> Path:
+    """The fixture results, plus the same languages scored with a 224-token limit."""
+    results = tmp_path / "results"
+    shutil.copytree(FIXTURE_RESULTS, results)
+    shorter = results / "transcript-limit-224"
+    shutil.copytree(results / "eval", shorter)
+    for path in shorter.glob("*.json"):
+        summary = json.loads(path.read_text(encoding="utf-8"))
+        summary["systems"]["base"]["cer"] = base_cer
+        summary["systems"]["ft"]["cer"] = base_cer / 2
+        path.write_text(json.dumps(summary), encoding="utf-8")
+    return results
+
+
+def test_card_gives_the_change_under_both_transcript_limits(tmp_path: Path) -> None:
+    results = results_with_a_shorter_limit(tmp_path, base_cer=0.4)
+    card = publish_card.generate_card(repo_id=REPO_ID, results=results)
+    evaluation = section(card, "Evaluation")
+    for row in fixture_eval_table_lines():
+        assert row in evaluation
+    assert "224 tokens" in evaluation
+    for code in LANGUAGES:
+        assert f"| {code} | -50.0% |" in evaluation
+    assert "| **Average (8)** | -50.0% |" in evaluation
+
+
+def test_card_has_no_second_table_without_shorter_limit_scores() -> None:
+    assert "224" not in section(rendered_card(), "Evaluation")
+
+
+def test_card_refuses_shorter_limit_scores_that_miss_a_language(tmp_path: Path) -> None:
+    results = results_with_a_shorter_limit(tmp_path, base_cer=0.4)
+    (results / "transcript-limit-224" / "ur.json").unlink()
+    with pytest.raises(ValueError, match=r"ur\.json"):
+        publish_card.generate_card(repo_id=REPO_ID, results=results)

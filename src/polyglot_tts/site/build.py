@@ -21,6 +21,7 @@ from polyglot_tts.eval.codeswitch import CodeSwitchResult
 from polyglot_tts.eval.report import (
     load_bench_reports,
     load_codeswitch_results,
+    load_short_limit,
     load_summaries,
     load_watermark_result,
     ordered_languages,
@@ -35,7 +36,6 @@ from polyglot_tts.site.sentences import (
     text_direction,
 )
 from polyglot_tts.site.summary import (
-    load_shorter,
     method,
     mistakes,
     overview,
@@ -600,7 +600,7 @@ def build_site(
             empty_audio = True
     bench_reports = [report for report, _raw in load_bench_reports(results)]
     bench_tables = [_bench_view(report) for report in bench_reports]
-    shorter = load_shorter(results)
+    shorter = load_short_limit(results, summaries)
     language_configs = load_language_configs(languages_dir)
     names = {code: config.name for code, config in language_configs.items()}
     mistake_rows, mistake_note = mistakes(results, summaries, names)
@@ -608,7 +608,7 @@ def build_site(
         grid: list[LanguageGrid] = []
     else:
         assert sentences is not None
-        second = shorter_scores(summaries, shorter)
+        second = shorter_scores(shorter)
         grid = _grid(sentences, summaries, results, language_configs, second)
 
     out.mkdir(parents=True, exist_ok=True)

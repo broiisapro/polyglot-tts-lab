@@ -276,36 +276,33 @@ def test_a_gain_is_given_for_both_transcript_limits(tmp_path: Path) -> None:
     assert "fell from 80.0 to 20.0" in words
     assert "Counted the more cautious way, it is from 60.0 to 20.0" in words
     assert "babble" in words
-    assert "no second figure" not in words
 
 
-def test_languages_without_a_shorter_score_are_named(tmp_path: Path) -> None:
-    results = made_up_results(tmp_path)
-    allow_longer_transcripts(results, ("pa", "ta"), ("pa",))
-    html = build(tmp_path, results)
-    rows = table_rows(html, "overview")
-    assert rows[2][-1] == "75.0% fewer"
-    words = section(html, "overview")
-    assert "no second figure for Tamil" in words
-    # The cautious average takes the smaller gain where there are two.
-    assert "Counted the more cautious way, it is from 70.0 to 20.0" in words
-
-
-@pytest.mark.parametrize("change", ["same limit", "other stop rule"])
-def test_scores_that_cannot_be_compared_are_not_set_beside_each_other(
-    tmp_path: Path, change: str
+@pytest.mark.parametrize(
+    ("change", "complaint"),
+    [
+        ("a language missing", "same languages"),
+        ("other limit", "was scored with 448 tokens"),
+        ("other stop rule", "stop rule"),
+    ],
+)
+def test_scores_that_do_not_fit_together_stop_the_build(
+    tmp_path: Path, change: str, complaint: str
 ) -> None:
-    results = made_up_results(tmp_path, ("pa",))
-    allow_longer_transcripts(results, ("pa",), ("pa",))
+    results = made_up_results(tmp_path)
+    allow_longer_transcripts(results, ("pa", "ta"), ("pa", "ta"))
     path = results / "transcript-limit-224" / "pa.json"
-    old = json.loads(path.read_text("utf-8"))
-    if change == "same limit":
-        old["asr"]["max_tokens"] = 448
+    if change == "a language missing":
+        path.unlink()
     else:
-        old["repetition_stop"] = 5
-    path.write_text(json.dumps(old), encoding="utf-8")
-    assert "shorter limit" not in build(tmp_path, results)
-    assert "or 66.7%" not in build(tmp_path, results)
+        old = json.loads(path.read_text("utf-8"))
+        if change == "other limit":
+            old["asr"]["max_tokens"] = 448
+        else:
+            old["repetition_stop"] = 5
+        path.write_text(json.dumps(old), encoding="utf-8")
+    with pytest.raises(ValueError, match=complaint):
+        build(tmp_path, results)
 
 
 def test_the_table_beside_the_clips_gives_both_gains_too(tmp_path: Path) -> None:

@@ -85,9 +85,6 @@
         shorter limit on how much the recogniser may write for each clip. A longer limit
         also writes out the untrained model's babble in full, which adds to its mistakes
         and makes the gain look larger.
-        {% if overview.only_one_figure %}
-        There is no second figure for {{ overview.only_one_figure }}.
-        {% endif %}
       </p>
       {% endif %}
       {% if overview.rows|selectattr("below_recordings")|list %}

@@ -1,14 +1,20 @@
 # Polyglot TTS Lab
 
-Polyglot TTS Lab teaches an open text-to-speech model eight languages it has never seen: Punjabi, Tamil, Bengali, Urdu, Persian, Ukrainian, Vietnamese and Romanian. It does this with small LoRA adapters trained on at most three hours of public speech per language, on a single Apple M5 laptop. Every claim is measured: intelligibility (forced-language ASR round-trip CER on FLEURS, with a ground-truth floor), speaker similarity and predicted naturalness, with blind rating kits for a native-speaker MOS. Everything is served over a streaming WebSocket API whose time-to-first-audio and real-time factor are benchmarked under load.
+Polyglot TTS Lab teaches an open text-to-speech model eight languages it was never taught: Punjabi, Tamil, Bengali, Urdu, Persian, Ukrainian, Vietnamese and Romanian. Each language gets a small add-on (a LoRA adapter), trained on at most three hours of public speech on a single Apple M5 laptop. To check the result, a speech recogniser writes down what it hears, and its mistakes are counted before and after: with the adapters it makes far fewer in every language ([Results](#results)).
+
+Speaker similarity and predicted naturalness are measured too, and blind rating kits are ready for native speakers, but none has rated the voices yet. The speech is served over a streaming WebSocket API, benchmarked under load.
 
 ## Results
 
 <!-- results:start -->
-Results pending: `ptl report --readme` fills this block from the committed `results/`.
+Results pending: `ptl report --readme README.md` fills this block from the committed `results/`.
 <!-- results:end -->
 
-**Where this ran:** the eight published adapters were all trained on one Apple M5 laptop, and the results table and the benchmarks are measured there. A cloud GPU is used only for the [study of how much training data a language needs](docs/scaling.md).
+In Punjabi the adapter scores better than the real recordings. That doesn't mean it sounds better than a person: the recogniser is weak in Punjabi, and its own mistakes hide the difference ([details](docs/evidence/run-comparison.md)).
+
+**Speed:** this is not yet a real-time system on a laptop. The first sound takes longer than the 0.8 s target, and long sentences can pause while they play. The measured figures, also with several listeners at once, are in [results/REPORT.md](results/REPORT.md#benchmarks).
+
+**Where this ran:** the eight adapters were all trained on one Apple M5 laptop, and the results table and the benchmarks are measured there. A cloud GPU is used only for the [study of how much training data a language needs](docs/scaling.md).
 
 ## Listen
 
@@ -25,6 +31,8 @@ git clone https://github.com/broiisapro/polyglot-tts-lab.git && cd polyglot-tts-
 uv sync --frozen --extra mlx                       # -> exit 0
 ```
 
+The same command works on Linux, where the Mac-only parts are left out by themselves. The tests and the server with test sounds run there; the training settings are for a Mac.
+
 These need no model weights. The first command after installing can take up to a minute before it prints anything; later ones are quicker.
 
 ```bash
@@ -35,6 +43,15 @@ uv run ptl report --check                          # -> "REPORT UP TO DATE"
 uv run ptl report --gate                           # -> "GATE PASS improved=<k>/8 mean_cer_rel_change=-<x>%"
 uv run ptl site build && uv run ptl site check     # -> "SITE OK 0x0x0" without rendered audio, "SITE OK 8x2x5" with it
 uv run ptl mos aggregate --kit fixture --ratings tests/fixtures/mos   # -> "MOS OK langs=1 raters=4 excluded=1"
+```
+
+To try the server without any weights, start it with the fake engine. It makes test sounds, not speech.
+
+```bash
+uv run ptl serve --engine fake --port 8000 & sleep 10
+uv run ptl say --text "ਸਤ ਸ੍ਰੀ ਅਕਾਲ" --lang pa --stream --out /tmp/test-sound.wav
+                                                   # -> "ttfa_ms=<int> rtf=<float> seconds=<float>"
+kill %1
 ```
 
 These need real weights. The first run downloads the pinned weights into the Hugging Face cache (about 3.2 GB for the base model, plus recogniser and scorer checkpoints). Speaking with the fine-tuned system also needs trained adapters in `artifacts/adapters/`, which are not in the repository (see [Reproduce one language](#reproduce-one-language)).
@@ -49,6 +66,7 @@ uv run ptl say --text "ਸਤ ਸ੍ਰੀ ਅਕਾਲ, ਤੁਹਾਡਾ ਕ�
 uv run python -c 'import soundfile as s; i=s.info("/tmp/pa.wav"); assert i.samplerate==24000 and i.channels==1 and i.duration>1'
 uv run ptl bench --concurrency 1,4,16 --requests 32 --out /tmp/bench.json --url ws://127.0.0.1:8000
                                                    # -> table with 3 rows; "BENCH OK errors=0"
+                                                   # 32 sentences at each level: it takes a while
 kill %1
 ```
 
@@ -58,7 +76,7 @@ kill %1
 
 ### Reproduce one language
 
-This downloads data and weights and trains on an Apple-silicon GPU (needs real weights). The extended tokenizer is already committed in `assets/tokenizer/`, so there is nothing to build there.
+This downloads data and weights and trains on an Apple-silicon GPU (needs real weights). The extended tokenizer is already committed in `assets/tokenizer/`, so there is nothing to build there. Training takes hours per language on an M5 with 32 GB ([times of the eight runs](docs/training.md#the-runs)), and downloading, preparing and scoring come on top.
 
 ```bash
 uv run ptl data fetch-fleurs --lang pa
@@ -68,6 +86,8 @@ uv run ptl train precompute --lang pa
 uv run ptl train --config configs/train/pa.yaml
 uv run ptl eval --lang pa --systems gt,base,ft
 ```
+
+Ukrainian is different, because it trains on Common Voice. Download the Ukrainian Scripted Speech 27.0 set from [Mozilla Data Collective](https://mozilladatacollective.com) (it needs an account), unpack it, and run `uv run ptl data prep-cv --lang uk --archive <folder>` in place of `ptl data build`.
 
 ## How it works
 
@@ -93,7 +113,7 @@ flowchart LR
 - **Per-language LoRA.** Each adapter is LoRA r=32, alpha=64, dropout 0.05 on the `q_proj,k_proj,v_proj,o_proj` projections of `t3.tfmr`, plus only the new text-embedding and text-head rows for that language (original rows stay frozen). Activating an adapter restores all other languages' new rows, so Urdu and Persian can share letters without cross-talk.
 - **Serving.** FastAPI + uvicorn, one worker thread owning the model, one adapter swap per request, incremental T3 decoding with chunked vocoding and a Perth watermark on every output.
 
-More detail: [docs/architecture.md](docs/architecture.md), [evaluation](docs/eval-rigour.md), [latency](docs/latency.md), [scaling study](docs/scaling.md), [dialogue](docs/dialogue.md) and [voice-agent integrations](docs/integrations.md).
+More detail: [docs/architecture.md](docs/architecture.md), [evaluation](docs/eval-rigour.md), [latency](docs/latency.md), [scaling study](docs/scaling.md), [dialogue](docs/dialogue.md), [voice-agent integrations](docs/integrations.md) and [how it is tested](docs/testing.md), including a second calculation of the published numbers.
 
 ## Languages and data sources
 
@@ -158,11 +178,11 @@ kill %1
 
 ### Loading adapters from the Hugging Face Hub
 
-`ptl publish-adapters` uploads the trained adapters and tokenizer assets to `<hf-user>/polyglot-tts-lab-adapters` with the layout `<lang>/` (`meta.json`, `text_rows.safetensors`, `lora/…`), `tokenizer/…`, a `LICENSE` and a generated `README.md` model card. `ptl eval` and `ptl serve` accept that Hub path directly through `--adapter` (append `@<revision>` to the language path to pin a snapshot); `ChatterboxSynth.from_config(adapter_dir="hf://…")` does the same in Python. The commands below need real weights and a published adapter repository:
+`ptl publish-adapters` uploads the trained adapters and tokenizer assets to `<hf-user>/polyglot-tts-lab-adapters` with the layout `<lang>/` (`meta.json`, `text_rows.safetensors`, `lora/…`), `tokenizer/…`, a `LICENSE` and a generated `README.md` model card. This project's adapters go to `broiisapro/polyglot-tts-lab-adapters` with version 1.0.0; until then the two commands below find nothing. `ptl eval` and `ptl serve` accept that Hub path directly through `--adapter` (append `@<revision>` to the language path to pin a snapshot); `ChatterboxSynth.from_config(adapter_dir="hf://…")` does the same in Python. The commands need real weights:
 
 ```bash
-uv run ptl eval --lang pa --adapter hf://<hf-user>/polyglot-tts-lab-adapters/pa --out /tmp/pa.json
-uv run ptl serve --adapter hf://<hf-user>/polyglot-tts-lab-adapters/pa --port 8000
+uv run ptl eval --lang pa --adapter hf://broiisapro/polyglot-tts-lab-adapters/pa --out /tmp/pa.json
+uv run ptl serve --adapter hf://broiisapro/polyglot-tts-lab-adapters/pa --port 8000
 ```
 
 `ptl say` works in two modes: without `--adapter` it is a client for an already-running server (adapters are selected server-side via `ptl serve --adapter`); with `ptl say --adapter <dir|hf://…>` it starts a one-shot local server using that adapter, synthesises the sentence and shuts the server down.
@@ -204,11 +224,18 @@ voices/                  preset voice registry
 
 ## Limitations
 
+- Numbers written as digits often come out garbled. Adding `spell_out_numbers: true` to [configs/model.yaml](configs/model.yaml) writes them as words first. It is off by default, and the results are measured without it.
+- Punjabi is covered in Gurmukhi only, not in Shahmukhi, the script used in Pakistan.
+- There is one voice, shared by all eight languages.
 - The base model is tuned with small per-language LoRA adapters and a tiny fraction of trainable text rows; it is not retrained from scratch.
 - FLEURS has no speaker ids, so FLEURS-trained speakers may overlap across train and validation splits; speaker-disjoint splits apply only to Common Voice languages.
 - FLEURS-trained languages are evaluated in-domain; compare them with the Common Voice languages accordingly.
 - The MOS is a small mini-MOS with a handful of native raters per language, and no ratings have been collected yet.
 - The sample grid is hosted on GitHub Pages. Live serving is local-only; there is no always-on public API server.
+
+## Do you speak one of these languages?
+
+Your ears are what's missing. For Punjabi, Tamil and Urdu there is a [listening test](docs/listening-test.md) of about 15 minutes. To ask for the link, or to report a word that is pronounced wrongly in any of the eight languages, [open an issue](https://github.com/broiisapro/polyglot-tts-lab/issues) with the sentence.
 
 ## How AI tools were used
 

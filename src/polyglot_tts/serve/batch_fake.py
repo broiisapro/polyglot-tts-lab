@@ -27,6 +27,7 @@ class FakeBatchUpdate:
     index: int
     chunks: tuple[FloatArray, ...]
     finished: bool
+    error: Exception | None = None
 
 
 @dataclass

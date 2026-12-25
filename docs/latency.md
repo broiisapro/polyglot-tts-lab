@@ -258,8 +258,11 @@ batching only combines requests already queued when the anchor is picked.
   per-job TTFA/RTF/audio statistics on completion.
 - Cancelling a job or losing its client calls `session.cancel(index)`; its
   rows leave the batch and the remaining requests continue with
-  unchanged output. If batch construction fails, the worker falls back to the
-  single-request path per job so validation/adapter errors stay per request.
+  unchanged output.
+- An error stays with its own request. If a batch can't start because the model
+  refuses one of its requests, the first one that can start begins and the others
+  join it. If making one request's sound fails, the others go on. An error in the
+  shared transformer step still ends all of them.
 - `serve/batch_fake.py` provides `BatchingFakeSynthesizer` (the frozen
   `fakes.py` is untouched) with the same deterministic tones and chunk sizes as
   `FakeSynthesizer`, used by serving tests to exercise batching,

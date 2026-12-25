@@ -102,6 +102,8 @@ def build(
     except (OSError, ValueError) as error:
         typer.echo(f"error: {error}", err=True)
         raise typer.Exit(code=1) from error
+    for message in report.notes:
+        typer.echo(f"note: {message}")
     if report.empty:
         note = " (no results yet)"
     elif report.empty_audio:

@@ -11,8 +11,12 @@ from polyglot_tts.config import (
     load_language_configs,
     load_model_config,
 )
-from polyglot_tts.eval.report import load_summaries, ordered_languages
-from polyglot_tts.reading import read_json
+from polyglot_tts.eval.report import (
+    SHORT_LIMIT,
+    load_short_limit,
+    load_summaries,
+    ordered_languages,
+)
 from polyglot_tts.schemas import EvalSummary
 
 DEFAULT_MODEL_CONFIG = Path("configs/model.yaml")
@@ -20,8 +24,6 @@ DEFAULT_LANGUAGES_DIR = Path("configs/languages")
 DEFAULT_RESULTS_DIR = Path("results")
 DEFAULT_LICENCE_PATH = Path("LICENSE")
 SUSPICIOUS = "suspicious"
-# The same clips scored with the recogniser's earlier, shorter transcript limit.
-SHORTER_LIMIT_DIR = "transcript-limit-224"
 
 TRAINING_SOURCES: dict[str, tuple[str, str]] = {
     "fleurs": ("FLEURS train", "CC-BY-4.0"),
@@ -93,7 +95,7 @@ def _mean(values: list[float]) -> float | None:
 
 
 def eval_table(summaries: Mapping[str, EvalSummary]) -> list[str]:
-    """The evaluation markdown table, matching ``results/REPORT.md``."""
+    """The evaluation markdown table, with the columns of ``results/REPORT.md``."""
     lines = [
         "| Language | Train source | GT CER | Base CER | FT CER | CER change | "
         "SIM-WavLM | SIM-ECAPA | UTMOS | Flags |",
@@ -168,24 +170,6 @@ def eval_table(summaries: Mapping[str, EvalSummary]) -> list[str]:
     return lines
 
 
-def load_shorter_limit(results: Path, languages: Sequence[str]) -> dict[str, EvalSummary]:
-    """The 224-token scores of ``languages``; empty when the results have none.
-
-    A change quoted under one limit only would flatter the adapters, so a folder
-    that lacks one of the languages is an error.
-    """
-    directory = results / SHORTER_LIMIT_DIR
-    if not directory.is_dir():
-        return {}
-    missing = [f"{lang}.json" for lang in languages if not (directory / f"{lang}.json").is_file()]
-    if missing:
-        raise ValueError(
-            f"{directory} has no {', '.join(missing)}: the card gives the change under both "
-            "transcript limits or under neither"
-        )
-    return {lang: read_json(directory / f"{lang}.json", EvalSummary) for lang in languages}
-
-
 def _shorter_limit_table(summaries: Mapping[str, EvalSummary]) -> list[str]:
     """The CER change under the shorter limit, to read beside the main table."""
     if not summaries:
@@ -195,8 +179,8 @@ def _shorter_limit_table(summaries: Mapping[str, EvalSummary]) -> list[str]:
         "The recogniser's limit on the length of a transcript changes the size of the "
         "gain. The longer limit used above also writes out the base model's repeated "
         "babble in full, which raises its error rate without any speech having "
-        "changed. With the earlier limit of 224 tokens, which cut off many long "
-        "transcripts, the same clips give:",
+        "changed. With the earlier limit of "
+        f"{SHORT_LIMIT} tokens, which cut off many long transcripts, the same clips give:",
         "",
         "| Language | CER change |",
         "|---|---|",
@@ -446,5 +430,5 @@ def generate_card(
         language_configs=language_configs,
         summaries=summaries,
         uploaded_languages=uploaded_languages,
-        shorter_limit=load_shorter_limit(Path(results), list(summaries)),
+        shorter_limit=load_short_limit(Path(results), summaries),
     )

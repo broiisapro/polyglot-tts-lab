@@ -148,10 +148,33 @@ def spoken_alone(
     yield build(), {request: list(solo.stream(request, **CHUNKS)) for request in requests}
 
 
-async def test_clients_that_leave_or_are_refused_change_nothing_for_the_others(
+def _break_the_vocoder(
+    synth: ChatterboxSynth,
+    alone: dict[SynthRequest, list[FloatArray]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> set[SynthRequest]:
+    """The second chunk fails for one voice. Returns the requests that get that far."""
+    first_chunk = CHUNKS["first_chunk_tokens"]
+    long = [req for req, chunks in alone.items() if sum(map(len, chunks)) > first_chunk * 960]
+    voice = long[0].voice_id
+    _, broken = synth._conditionals(voice)
+    inference = synth.s3gen.inference
+
+    def sometimes(speech_tokens: Any, ref_dict: Any = None) -> Any:
+        if ref_dict is broken and len(speech_tokens) > first_chunk:
+            raise RuntimeError("the vocoder failed")
+        return inference(speech_tokens, ref_dict)
+
+    monkeypatch.setattr(synth.s3gen, "inference", sometimes)
+    return {request for request in long if request.voice_id == voice}
+
+
+async def test_clients_that_leave_fail_or_are_refused_change_nothing_for_the_others(
     spoken_alone: tuple[ChatterboxSynth, dict[SynthRequest, list[FloatArray]]],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     synth, alone = spoken_alone
+    failing = _break_the_vocoder(synth, alone, monkeypatch)
     engine = Engine(synth, batching=4)
     await engine.start()
 
@@ -170,7 +193,8 @@ async def test_clients_that_leave_or_are_refused_change_nothing_for_the_others(
     visits: list[tuple[SynthRequest, int | None]] = []
     for number, request in enumerate(alone):
         visits += [(request, None), (request, number % 3)]
-    visits[7:7] = [(REFUSED, None)]
+    for place in (0, 7, 8, 15):
+        visits.insert(place, (REFUSED, None))
     try:
         async with asyncio.timeout(WAIT_S):
             results = await asyncio.gather(
@@ -182,6 +206,11 @@ async def test_clients_that_leave_or_are_refused_change_nothing_for_the_others(
         if request is REFUSED:
             assert isinstance(heard, UnsupportedLanguageError)
             continue
+        if request in failing and leave_after is None:
+            assert isinstance(heard, RuntimeError) and "vocoder failed" in str(heard)
+            continue
+        if request in failing and isinstance(heard, RuntimeError):
+            continue  # it failed before this client left
         assert isinstance(heard, list), (request, heard)
         _assert_start_of(heard, alone[request], request)
         if leave_after is None:

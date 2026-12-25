@@ -103,7 +103,8 @@ what it gets alone, down to the last sample:
 - in random batches where requests join, end, are cancelled and are refused at
   random steps, with texts from one letter to a sentence;
 - through the server's scheduler, with clients that leave before the first chunk
-  or after one or two, and one that asks for a language without an adapter;
+  or after one or two, some that ask for a language without an adapter, and some
+  whose sound can't be made: only they get an error;
 - when the server stops in the middle: nobody waits for an end that never comes.
 
 The model is tiny and random, and its logits are made 60 times larger. Otherwise

@@ -30,8 +30,8 @@ from polyglot_tts.config import (
     DEFAULT_WHISPER_REVISION,
     AsrSettings,
 )
-from polyglot_tts.data.manifest import read_json
 from polyglot_tts.errors import SampleRateError
+from polyglot_tts.reading import read_json
 from polyglot_tts.schemas import AsrInfo, AsrRetryInfo
 from polyglot_tts.types import Audio
 

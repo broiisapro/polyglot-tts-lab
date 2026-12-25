@@ -19,10 +19,10 @@ from pydantic import BaseModel, ConfigDict
 
 from polyglot_tts.audio import load_audio
 from polyglot_tts.config import load_eval_config
-from polyglot_tts.data.manifest import read_json
 from polyglot_tts.eval.runner import DEFAULT_VOICES_DIR
 from polyglot_tts.eval.speaker import WavLMSimilarity, to_16k
 from polyglot_tts.model.dialogue import DialogueManifest, DialogueTurnManifest
+from polyglot_tts.reading import read_json
 from polyglot_tts.types import Audio, Synthesizer, SynthRequest
 
 DEFAULT_EVAL_CONFIG = Path("configs") / "eval.yaml"

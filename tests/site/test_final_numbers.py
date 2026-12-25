@@ -17,6 +17,7 @@ import pytest
 from typer.testing import CliRunner
 
 from polyglot_tts.eval.breakdown import break_down, load_language, render_breakdown
+from polyglot_tts.eval.report import load_summaries
 from polyglot_tts.site import build as site_build
 from polyglot_tts.site import check as site_check
 from polyglot_tts.site.cli import app as site_app
@@ -242,3 +243,74 @@ def test_nothing_is_said_about_a_shared_collection_when_there_is_none(tmp_path: 
     set_training_source(results, "uk", "cv-scs-27.0")
     words = section(build(tmp_path, results), "method")
     assert "same collection" not in words
+
+
+def allow_longer_transcripts(
+    results: Path, langs: tuple[str, ...], shorter: tuple[str, ...]
+) -> None:
+    """Scores made with the longer limit, with the shorter one's kept beside them.
+
+    With the shorter limit the base model made 60 mistakes per 100 characters and
+    not 80, so the gain to 20 was 66.7% and not 75%.
+    """
+    kept = results / "transcript-limit-224"
+    kept.mkdir()
+    for lang in langs:
+        path = results / "eval" / f"{lang}.json"
+        summary = json.loads(path.read_text("utf-8"))
+        if lang in shorter:
+            old = json.loads(path.read_text("utf-8"))
+            old["systems"]["base"]["cer"] = 0.6
+            (kept / f"{lang}.json").write_text(json.dumps(old), encoding="utf-8")
+        summary["asr"]["max_tokens"] = 448
+        path.write_text(json.dumps(summary), encoding="utf-8")
+
+
+def test_a_gain_is_given_for_both_transcript_limits(tmp_path: Path) -> None:
+    results = made_up_results(tmp_path)
+    allow_longer_transcripts(results, ("pa", "ta"), ("pa", "ta"))
+    html = build(tmp_path, results)
+    both = "75.0% fewer or 66.7% fewer"
+    assert [row[-1] for row in table_rows(html, "overview")[1:]] == [both, both, both]
+    words = section(html, "overview")
+    assert "fell from 80.0 to 20.0" in words
+    assert "Counted the more cautious way, it is from 60.0 to 20.0" in words
+    assert "babble" in words
+    assert "no second figure" not in words
+
+
+def test_languages_without_a_shorter_score_are_named(tmp_path: Path) -> None:
+    results = made_up_results(tmp_path)
+    allow_longer_transcripts(results, ("pa", "ta"), ("pa",))
+    html = build(tmp_path, results)
+    rows = table_rows(html, "overview")
+    assert rows[2][-1] == "75.0% fewer"
+    words = section(html, "overview")
+    assert "no second figure for Tamil" in words
+    # The cautious average takes the smaller gain where there are two.
+    assert "Counted the more cautious way, it is from 70.0 to 20.0" in words
+
+
+@pytest.mark.parametrize("change", ["same limit", "other stop rule"])
+def test_scores_that_cannot_be_compared_are_not_set_beside_each_other(
+    tmp_path: Path, change: str
+) -> None:
+    results = made_up_results(tmp_path, ("pa",))
+    allow_longer_transcripts(results, ("pa",), ("pa",))
+    path = results / "transcript-limit-224" / "pa.json"
+    old = json.loads(path.read_text("utf-8"))
+    if change == "same limit":
+        old["asr"]["max_tokens"] = 448
+    else:
+        old["repetition_stop"] = 5
+    path.write_text(json.dumps(old), encoding="utf-8")
+    assert "shorter limit" not in build(tmp_path, results)
+    assert "or 66.7%" not in build(tmp_path, results)
+
+
+def test_the_table_beside_the_clips_gives_both_gains_too(tmp_path: Path) -> None:
+    results = made_up_results(tmp_path, ("pa",))
+    summaries = load_summaries(results)
+    cell = site_build.format_metric_row("pa", summaries, (0.6, 0.2)).cer_change
+    assert cell == "-75.0% (-66.7% with the shorter limit)"
+    assert site_build.format_metric_row("pa", summaries).cer_change == "-75.0%"

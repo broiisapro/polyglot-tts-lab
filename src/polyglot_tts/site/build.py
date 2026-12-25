@@ -34,7 +34,16 @@ from polyglot_tts.site.sentences import (
     load_sentences,
     text_direction,
 )
-from polyglot_tts.site.summary import method, mistakes, overview, primary_cer, speeds
+from polyglot_tts.site.summary import (
+    load_shorter,
+    method,
+    mistakes,
+    overview,
+    primary_cer,
+    second_change,
+    shorter_scores,
+    speeds,
+)
 
 DEFAULT_DIST_DIR = Path("site/dist")
 DEFAULT_MOS_DIR = Path("site/mos")
@@ -250,7 +259,11 @@ def _cer_cell(metrics: SystemMetrics) -> str:
     return _fmt(metrics.cer)
 
 
-def format_metric_row(lang: str, summaries: dict[str, EvalSummary]) -> MetricRow:
+def format_metric_row(
+    lang: str,
+    summaries: dict[str, EvalSummary],
+    shorter: tuple[float, float] | None = None,
+) -> MetricRow:
     """Format one `EvalSummary` the way the page shows it."""
     summary = summaries[lang]
     gt = summary.systems["gt"]
@@ -259,13 +272,18 @@ def format_metric_row(lang: str, summaries: dict[str, EvalSummary]) -> MetricRow
     # Change and flag use the same numbers as the report: the average over seeds.
     gt_cer, base_cer, ft_cer_value = (primary_cer(metrics) for metrics in (gt, base, ft))
     change = None if base_cer == 0.0 else (ft_cer_value - base_cer) / base_cer
+    cer_change = "n/a" if change is None else f"{change * 100:+.1f}%"
+    if second_change(base_cer, ft_cer_value, shorter) is not None:
+        assert shorter is not None
+        low = (shorter[1] - shorter[0]) / shorter[0] if shorter[0] else 0.0
+        cer_change += f" ({low * 100:+.1f}% with the shorter limit)"
     return MetricRow(
         n_utts=summary.n_utts,
         train_source=summary.adapter.train_source,
         gt_cer=_cer_cell(gt),
         base_cer=_cer_cell(base),
         ft_cer=_cer_cell(ft),
-        cer_change="n/a" if change is None else f"{change * 100:+.1f}%",
+        cer_change=cer_change,
         sim_wavlm=_pair(base.sim_wavlm, ft.sim_wavlm),
         sim_ecapa=_pair(base.sim_ecapa, ft.sim_ecapa),
         utmos=_pair(base.utmos, ft.utmos, digits=2),
@@ -302,6 +320,7 @@ def _grid(
     summaries: dict[str, EvalSummary],
     results_dir: Path,
     language_configs: dict[str, LanguageConfig],
+    shorter: dict[str, tuple[float, float]],
 ) -> list[LanguageGrid]:
     grid: list[LanguageGrid] = []
     counts = {len(entry.sentences) for entry in sentences.languages}
@@ -323,7 +342,7 @@ def _grid(
                 name=language.name,
                 script=language.script,
                 direction=text_direction(entry.lang),
-                metrics=format_metric_row(entry.lang, summaries),
+                metrics=format_metric_row(entry.lang, summaries, shorter.get(entry.lang)),
                 sentences=[
                     GridSentence(
                         sentence_id=sentence.sentence_id,
@@ -581,6 +600,7 @@ def build_site(
             empty_audio = True
     bench_reports = [report for report, _raw in load_bench_reports(results)]
     bench_tables = [_bench_view(report) for report in bench_reports]
+    shorter = load_shorter(results)
     language_configs = load_language_configs(languages_dir)
     names = {code: config.name for code, config in language_configs.items()}
     mistake_rows, mistake_note = mistakes(results, summaries, names)
@@ -588,7 +608,8 @@ def build_site(
         grid: list[LanguageGrid] = []
     else:
         assert sentences is not None
-        grid = _grid(sentences, summaries, results, language_configs)
+        second = shorter_scores(summaries, shorter)
+        grid = _grid(sentences, summaries, results, language_configs, second)
 
     out.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(STATIC_DIR / STYLESHEET, out / STYLESHEET)
@@ -634,7 +655,7 @@ def build_site(
         n_systems=2,
         n_sentences=len(grid[0].sentences) if grid else 0,
         bench_tables=bench_tables,
-        overview=overview(summaries, names),
+        overview=overview(summaries, names, shorter),
         method=method(summaries, names),
         mistake_rows=mistake_rows,
         speeds=speeds(bench_reports),

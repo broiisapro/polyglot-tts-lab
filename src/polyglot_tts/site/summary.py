@@ -11,11 +11,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from polyglot_tts.eval.report import ordered_languages
-from polyglot_tts.reading import read_text
+from polyglot_tts.reading import read_json, read_text
 from polyglot_tts.schemas import BenchReport, EvalSummary, SystemMetrics
 
 BREAKDOWN_FILE = "error-breakdown.md"
 SYSTEMS = ("gt", "base", "ft")
+# The same clips scored while the recogniser could write less of each one.
+SHORTER_DIR = "transcript-limit-224"
 # The breakdown prints three decimals.
 ROUNDING = 0.0015
 
@@ -29,6 +31,7 @@ class OverviewRow:
     after: str
     recordings: str
     change: str
+    change_shorter: str | None
     below_recordings: bool
 
 
@@ -39,6 +42,8 @@ class Overview:
     rows: list[OverviewRow]
     average: OverviewRow | None
     headline: str
+    cautious: str | None
+    only_one_figure: str | None
 
 
 @dataclass(frozen=True)
@@ -105,18 +110,82 @@ def _change(before: float, after: float) -> str:
     return f"{percent}% {'fewer' if after < before else 'more'}"
 
 
-def _row(name: str, recordings: float, before: float, after: float) -> OverviewRow:
+def load_shorter(results: Path) -> dict[str, EvalSummary]:
+    """The scores made with the shorter transcript limit, where they were kept."""
+    return {
+        path.stem: read_json(path, EvalSummary)
+        for path in sorted((results / SHORTER_DIR).glob("*.json"))
+    }
+
+
+def shorter_scores(
+    summaries: Mapping[str, EvalSummary], shorter: Mapping[str, EvalSummary]
+) -> dict[str, tuple[float, float]]:
+    """Before and after with the shorter limit, only where the two can be compared.
+
+    Everything but the limit has to be the same: sentences, recogniser and stop rule.
+    """
+    scores = {}
+    for lang, summary in summaries.items():
+        other = shorter.get(lang)
+        limit = summary.asr.max_tokens
+        if other is None or limit is None or (other.asr.max_tokens or 0) >= limit:
+            continue
+        if (other.asr.model, other.repetition_stop, other.n_utts) != (
+            summary.asr.model,
+            summary.repetition_stop,
+            summary.n_utts,
+        ) or not {"base", "ft"} <= set(other.systems):
+            continue
+        scores[lang] = (primary_cer(other.systems["base"]), primary_cer(other.systems["ft"]))
+    return scores
+
+
+def _gain(pair: tuple[float, float]) -> float:
+    before, after = pair
+    return (before - after) / before if before else 0.0
+
+
+def second_change(before: float, after: float, shorter: tuple[float, float] | None) -> str | None:
+    """The change with the shorter limit, where it reads differently."""
+    if shorter is None or _change(*shorter) == _change(before, after):
+        return None
+    return _change(*shorter)
+
+
+def _row(
+    name: str,
+    recordings: float,
+    before: float,
+    after: float,
+    shorter: tuple[float, float] | None = None,
+) -> OverviewRow:
     return OverviewRow(
         name=name,
         before=_per_100(before),
         after=_per_100(after),
         recordings=_per_100(recordings),
         change=_change(before, after),
+        change_shorter=second_change(before, after, shorter),
         below_recordings=after < recordings,
     )
 
 
-def overview(summaries: Mapping[str, EvalSummary], names: Mapping[str, str]) -> Overview | None:
+def _mean(values: Sequence[float]) -> float:
+    return sum(values) / len(values)
+
+
+def _fall(before: float, after: float) -> str:
+    if after == before:
+        return f"at {_per_100(after)}"
+    return f"from {_per_100(before)} to {_per_100(after)}"
+
+
+def overview(
+    summaries: Mapping[str, EvalSummary],
+    names: Mapping[str, str],
+    shorter: Mapping[str, EvalSummary],
+) -> Overview | None:
     """The main table, for the languages that have all three scores."""
     scores = {
         lang: [primary_cer(summaries[lang].systems[system]) for system in SYSTEMS]
@@ -125,25 +194,41 @@ def overview(summaries: Mapping[str, EvalSummary], names: Mapping[str, str]) -> 
     }
     if not scores:
         return None
-    rows = [_row(names.get(lang, lang), *values) for lang, values in scores.items()]
-    recordings, before, after = (
-        sum(column) / len(rows) for column in zip(*scores.values(), strict=True)
-    )
+    others = shorter_scores(summaries, shorter)
+    rows = [
+        _row(names.get(lang, lang), gt, base, ft, others.get(lang))
+        for lang, (gt, base, ft) in scores.items()
+    ]
+    recordings, before, after = (_mean(column) for column in zip(*scores.values(), strict=True))
+    compared = [lang for lang in scores if lang in others]
+    # A single gain must not be the larger one: each language's smaller, averaged.
+    cautious = [
+        min(((values[1], values[2]), others.get(lang, (values[1], values[2]))), key=_gain)
+        for lang, values in scores.items()
+    ]
+    low_before, low_after = (_mean(column) for column in zip(*cautious, strict=True))
+    second = (low_before, low_after) if compared else None
     if len(rows) == 1:
         average, where = None, f"in {rows[0].name}"
     else:
-        average = _row("Average", recordings, before, after)
+        average = _row("Average", recordings, before, after, second)
         where = f"on average across {len(rows)} languages"
     moved = "fell" if after < before else "rose" if after > before else "stayed"
-    how = (
-        f"at {_per_100(after)}"
-        if moved == "stayed"
-        else f"from {_per_100(before)} to {_per_100(after)}"
-    )
+    differs = second is not None and _change(*second) != _change(before, after)
+    missing = [names.get(lang, lang) for lang in scores if lang not in others]
     return Overview(
         rows=rows,
         average=average,
-        headline=f"With the extra training, mistakes {moved} {how} per 100 characters, {where}.",
+        headline=(
+            f"With the extra training, mistakes {moved} {_fall(before, after)} "
+            f"per 100 characters, {where}."
+        ),
+        cautious=(
+            f"Counted the more cautious way, it is {_fall(low_before, low_after)}."
+            if differs
+            else None
+        ),
+        only_one_figure=_listed(missing) if compared else None,
     )
 
 

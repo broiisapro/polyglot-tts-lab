@@ -65,12 +65,7 @@ code {
   padding: 0.15rem 0;
 }
 
-.how-to-read {
-  max-width: 62rem;
-  margin-top: 0.75rem;
-}
-
-.how-to-read summary {
+summary {
   cursor: pointer;
   padding: 0.25rem 0;
 }
@@ -113,9 +108,47 @@ code {
 }
 
 .notice,
+.overview,
+.listen,
 .language,
-.benchmarks {
+.errors,
+.benchmarks,
+.method {
   margin-top: 2rem;
+}
+
+.listen h2 {
+  margin-bottom: 0.25rem;
+}
+
+.headline {
+  max-width: 48rem;
+  margin: 0 0 0.5rem;
+  font-size: 1.15rem;
+  font-weight: 600;
+}
+
+.method ul,
+.benchmarks > p {
+  max-width: 62rem;
+}
+
+.summary {
+  font-variant-numeric: tabular-nums;
+}
+
+.summary thead th {
+  white-space: normal;
+  vertical-align: bottom;
+}
+
+.summary tbody th {
+  background: none;
+}
+
+.summary .gloss {
+  display: block;
+  font-size: 0.82rem;
 }
 
 .notice {
@@ -246,6 +279,19 @@ th {
   th,
   td {
     padding: 0.35rem 0.4rem;
+  }
+
+  .summary {
+    font-size: 0.85rem;
+  }
+
+  .mistakes {
+    font-size: 0.78rem;
+  }
+
+  .mistakes th,
+  .mistakes td {
+    padding: 0.3rem 0.25rem;
   }
 
   /* One sentence per card: text, then each labelled player at full width. */

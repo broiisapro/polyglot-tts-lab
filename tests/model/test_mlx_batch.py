@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any, cast
 
@@ -15,6 +16,7 @@ from polyglot_tts.model.batch import MAX_BATCH_SIZE, BatchedDecoder
 from polyglot_tts.model.mlx_backbone import MlxBackbone, MlxWeights, step_together
 from polyglot_tts.model.mlx_batch import MlxBatchDecoder
 from polyglot_tts.model.synth import ChatterboxSynth
+from polyglot_tts.serve.engine import Engine
 from polyglot_tts.types import SynthRequest
 from tests.model.test_early_repetition_eos import _make_multilingual_synth
 from tests.model.test_mlx_backbone import assert_same, use_mlx
@@ -124,6 +126,32 @@ def test_a_request_that_cannot_start_leaves_the_batch_alone(synth: ChatterboxSyn
     with pytest.raises(UnsupportedLanguageError, match="no fine-tuned adapter"):
         decoder.admit(SynthRequest(text="வணக்கம்", language="ta", system="ft"))
     assert finish(decoder, {}) == {0: expected}
+
+
+async def test_a_request_the_model_refuses_fails_alone_in_the_server(
+    synth: ChatterboxSynth,
+) -> None:
+    good = [MIXED[0], MIXED[2]]
+    expected = [np.concatenate(list(synth.stream(req, 5, 7))) for req in good]
+    refused = SynthRequest(text="வணக்கம்", language="ta", system="ft")
+
+    async def listen(job: Any) -> Any:
+        return np.concatenate([chunk async for chunk in job.stream()])
+
+    engine = Engine(synth, batching=4)
+    await engine.start()
+    try:
+        jobs = [
+            await engine.submit(req, first_chunk_tokens=5, chunk_tokens=7)
+            for req in (good[0], refused, good[1])
+        ]
+        results: list[Any] = await asyncio.gather(*map(listen, jobs), return_exceptions=True)
+    finally:
+        await engine.stop()
+    first, error, last = results
+    assert isinstance(error, UnsupportedLanguageError)
+    np.testing.assert_array_equal(first, expected[0])
+    np.testing.assert_array_equal(last, expected[1])
 
 
 def test_the_sound_is_the_same_as_alone(synth: ChatterboxSynth) -> None:

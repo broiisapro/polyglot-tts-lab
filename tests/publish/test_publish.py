@@ -613,5 +613,15 @@ def test_card_has_no_second_table_without_shorter_limit_scores() -> None:
 def test_card_refuses_shorter_limit_scores_that_miss_a_language(tmp_path: Path) -> None:
     results = results_with_a_shorter_limit(tmp_path, base_cer=0.4)
     (results / "transcript-limit-224" / "ur.json").unlink()
-    with pytest.raises(ValueError, match=r"ur\.json"):
+    with pytest.raises(ValueError, match="same languages: ur"):
+        publish_card.generate_card(repo_id=REPO_ID, results=results)
+
+
+def test_card_refuses_shorter_limit_scores_made_with_another_limit(tmp_path: Path) -> None:
+    results = results_with_a_shorter_limit(tmp_path, base_cer=0.4)
+    path = results / "transcript-limit-224" / "ur.json"
+    summary = json.loads(path.read_text(encoding="utf-8"))
+    summary["asr"]["max_tokens"] = 448
+    path.write_text(json.dumps(summary), encoding="utf-8")
+    with pytest.raises(ValueError, match="ur was scored with 448 tokens"):
         publish_card.generate_card(repo_id=REPO_ID, results=results)

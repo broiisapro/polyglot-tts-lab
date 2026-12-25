@@ -74,6 +74,17 @@ class Method:
     hours: str | None
     averaged: bool
     numbers_as_words: bool
+    same_collection: str | None
+    elsewhere: str | None
+
+
+def _listed(names: Sequence[str]) -> str | None:
+    """ "A", "A and B" or "A, B and C"; `None` for no names."""
+    if not names:
+        return None
+    if len(names) == 1:
+        return names[0]
+    return f"{', '.join(names[:-1])} and {names[-1]}"
 
 
 def primary_cer(metrics: SystemMetrics) -> float:
@@ -136,7 +147,7 @@ def overview(summaries: Mapping[str, EvalSummary], names: Mapping[str, str]) -> 
     )
 
 
-def method(summaries: Mapping[str, EvalSummary]) -> Method | None:
+def method(summaries: Mapping[str, EvalSummary], names: Mapping[str, str]) -> Method | None:
     """The facts about how these summaries were measured."""
     if not summaries:
         return None
@@ -148,6 +159,13 @@ def method(summaries: Mapping[str, EvalSummary]) -> Method | None:
             return f"{values[0]:g}"
         return f"between {values[0]:g} and {values[-1]:g}"
 
+    # The test sentences are from FLEURS, so training on it too flatters the score.
+    same = [
+        lang
+        for lang in ordered_languages(list(summaries))
+        if summaries[lang].adapter.train_source.startswith("fleurs")
+    ]
+    other = [lang for lang in ordered_languages(list(summaries)) if lang not in same]
     return Method(
         sentences=span(counts),
         hours=span(hours) if hours[0] > 0 else None,
@@ -157,6 +175,8 @@ def method(summaries: Mapping[str, EvalSummary]) -> Method | None:
             for metrics in summary.systems.values()
         ),
         numbers_as_words=all(summary.spell_out_numbers for summary in summaries.values()),
+        same_collection=_listed([names.get(lang, lang) for lang in same]),
+        elsewhere=_listed([names.get(lang, lang) for lang in other]),
     )
 
 

@@ -410,6 +410,16 @@
       <li>&ldquo;Before&rdquo; is the model as published by its makers. &ldquo;After&rdquo;
         is the same model with a small add-on (a LoRA adapter){% if method.hours %} trained
         on {{ method.hours }} hours of speech in that language{% endif %}.</li>
+      {% if method.same_collection %}
+      <li>{{ method.same_collection }} {{ "were" if " and " in method.same_collection else "was" }}
+        trained on recordings from FLEURS, the same collection the test sentences come
+        from, which makes their scores look better than they would on other text.
+        {% if method.elsewhere %}
+        {{ method.elsewhere }} {{ "were" if " and " in method.elsewhere else "was" }}
+        trained on recordings from elsewhere.
+        {% endif %}
+      </li>
+      {% endif %}
       <li>A speech recogniser, Whisper-large-v3 told which language to expect, writes down
         each clip. Wrong, missing and extra characters count as mistakes; elsewhere this is
         called CER, the character error rate.</li>

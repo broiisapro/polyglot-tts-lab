@@ -216,3 +216,29 @@ def test_no_results_means_no_summary_sections(tmp_path: Path) -> None:
     html = build(tmp_path, tmp_path / "results")
     for name in ("overview", "errors", "method", "benchmarks"):
         assert f'id="{name}"' not in html
+
+
+def set_training_source(results: Path, lang: str, source: str) -> None:
+    path = results / "eval" / f"{lang}.json"
+    summary = json.loads(path.read_text("utf-8"))
+    summary["adapter"]["train_source"] = source
+    path.write_text(json.dumps(summary), encoding="utf-8")
+
+
+def test_it_says_which_languages_trained_on_the_collection_they_are_tested_on(
+    tmp_path: Path,
+) -> None:
+    results = made_up_results(tmp_path, ("pa", "ta", "uk"))
+    for lang, source in (("pa", "fleurs-train"), ("ta", "fleurs-train"), ("uk", "cv-scs-27.0")):
+        set_training_source(results, lang, source)
+    words = section(build(tmp_path, results), "method")
+    assert "Punjabi and Tamil were trained on recordings from FLEURS" in words
+    assert "the same collection the test sentences come from" in words
+    assert "Ukrainian was trained on recordings from elsewhere" in words
+
+
+def test_nothing_is_said_about_a_shared_collection_when_there_is_none(tmp_path: Path) -> None:
+    results = made_up_results(tmp_path, ("uk",))
+    set_training_source(results, "uk", "cv-scs-27.0")
+    words = section(build(tmp_path, results), "method")
+    assert "same collection" not in words

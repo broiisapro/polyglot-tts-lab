@@ -635,7 +635,7 @@ def build_site(
         n_sentences=len(grid[0].sentences) if grid else 0,
         bench_tables=bench_tables,
         overview=overview(summaries, names),
-        method=method(summaries),
+        method=method(summaries, names),
         mistake_rows=mistake_rows,
         speeds=speeds(bench_reports),
         n_summaries=len(summaries),

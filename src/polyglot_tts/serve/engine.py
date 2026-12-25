@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextlib
+import functools
 import threading
 import time
 from collections import deque
@@ -148,6 +149,7 @@ class BatchUpdateLike(Protocol):
     index: int
     chunks: tuple[FloatArray, ...]
     finished: bool
+    error: Exception | None
 
 
 class BatchSessionLike(Protocol):
@@ -250,15 +252,6 @@ class _JobQueue:
         return selected
 
 
-def _batch_key(job: StreamJob) -> tuple[str, str, int, int]:
-    return (
-        job.request.language,
-        job.request.system,
-        job.first_chunk_tokens,
-        job.chunk_tokens,
-    )
-
-
 class Engine:
     """A bounded-queue, single-worker wrapper around one synthesizer."""
 
@@ -282,6 +275,7 @@ class Engine:
         self._start_batch: Callable[..., Any] | None = (
             start_batch if callable(start_batch) else None
         )
+        self._mixes_languages = bool(getattr(synthesizer, "mixes_languages", False))
         self._start_timeout_s = start_timeout_s
         self._stop_timeout_s = stop_timeout_s
         self._sample_rate = int(synthesizer.sample_rate)
@@ -296,6 +290,13 @@ class Engine:
         self._error: BaseException | None = None
         self._languages: tuple[str, ...] = ()
         self._voices: tuple[str, ...] = ()
+
+    def _batch_key(self, job: StreamJob) -> tuple[object, ...]:
+        """Requests with the same key can share a batch."""
+        chunks = (job.first_chunk_tokens, job.chunk_tokens)
+        if self._mixes_languages:
+            return chunks
+        return (job.request.language, job.request.system, *chunks)
 
     @property
     def sample_rate(self) -> int:
@@ -319,8 +320,8 @@ class Engine:
 
     @property
     def decoder(self) -> str:
-        """What runs the speech transformer; batches always use PyTorch."""
-        if self._batching > 1 and self._start_batch is not None:
+        """What runs the speech transformer; only MLX can mix languages in a batch."""
+        if self._batching > 1 and self._start_batch is not None and not self._mixes_languages:
             return "torch"
         return str(getattr(self._synth, "decoder", "torch"))
 
@@ -464,7 +465,7 @@ class Engine:
                 if self._batching > 1 and self._start_batch is not None:
                     batch = [
                         job,
-                        *jobs.take_compatible(job, self._batching - 1, key=_batch_key),
+                        *jobs.take_compatible(job, self._batching - 1, key=self._batch_key),
                     ]
                     if not self._claim(batch):
                         for member in batch:
@@ -509,21 +510,27 @@ class Engine:
         assert self._start_batch is not None
         first_chunk_tokens = pending[0].first_chunk_tokens
         chunk_tokens = pending[0].chunk_tokens
+        start = functools.partial(
+            self._start_batch, first_chunk_tokens=first_chunk_tokens, chunk_tokens=chunk_tokens
+        )
+        joining: list[StreamJob] = []
         try:
-            session: Any = self._start_batch(
-                [job.request for job in pending],
-                first_chunk_tokens=first_chunk_tokens,
-                chunk_tokens=chunk_tokens,
-            )
+            session: Any = start([job.request for job in pending])
         except Exception:
-            # Isolate per-request validation/adapter errors by running each
-            # request through the single-request path.
-            for job in pending:
-                if job.cancelled:
-                    self._post(job._complete, None)
-                else:
-                    self._run_stream(job)
-            return
+            # One refused request must not take the batch apart: begin with the
+            # first that can start and let the others join it.
+            session = None
+            joining, pending = pending, []
+            while session is None and joining:
+                job = joining.pop(0)
+                try:
+                    session = start([job.request])
+                    pending = [job]
+                except Exception as exc:
+                    self._post(job._fail, exc)
+                    self._release([job])
+            if session is None:
+                return
         slot_ids = list(getattr(session, "slot_ids", range(len(pending))))
         if len(slot_ids) != len(pending):
             slot_ids = list(range(len(pending)))
@@ -543,7 +550,7 @@ class Engine:
         for slot, job in zip(slot_ids, pending, strict=True):
             register(slot, job, started)
 
-        def finish_job(slot: int, *, completed: bool) -> None:
+        def finish_job(slot: int, *, completed: bool, error: Exception | None = None) -> None:
             job = jobs_by_slot.pop(slot, None)
             state = job_state.pop(slot, None)
             if job is None or state is None:
@@ -567,6 +574,8 @@ class Engine:
                     compute_s=compute_s,
                 )
                 self._post(job._complete, stats)
+            elif error is not None:
+                self._post(job._fail, error)
             else:
                 self._post(job._complete, None)
             self._release([job])
@@ -582,6 +591,9 @@ class Engine:
                     session.cancel(slot)
                 finish_job(slot, completed=False)
                 return
+            if update.error is not None:
+                finish_job(slot, completed=False, error=update.error)
+                return
             for chunk in update.chunks:
                 if state["first_chunk_at"] is None:
                     state["first_chunk_at"] = time.perf_counter()
@@ -593,7 +605,28 @@ class Engine:
         anchor = pending[0]
         raw_admit = getattr(session, "admit", None)
         admit_fn: Callable[[SynthRequest], Any] | None = raw_admit if callable(raw_admit) else None
+
+        def admit(candidates: Sequence[StreamJob]) -> None:
+            assert admit_fn is not None
+            for candidate in candidates:
+                if candidate.cancelled:
+                    self._post(candidate._complete, None)
+                    self._release([candidate])
+                    continue
+                try:
+                    update = admit_fn(candidate.request)
+                except BaseException as exc:  # noqa: BLE001
+                    self._post(candidate._fail, exc)
+                    self._release([candidate])
+                    continue
+                slot = int(getattr(update, "index", -1))
+                register(slot, candidate, time.perf_counter())
+                process_update(update)
+
         try:
+            if admit_fn is not None:
+                admit(joining)
+                joining = []
             while jobs_by_slot:
                 for slot in list(jobs_by_slot):
                     if jobs_by_slot[slot].cancelled:
@@ -605,26 +638,13 @@ class Engine:
                 if admit_fn is not None and bool(getattr(session, "accepting_admissions", True)):
                     capacity = self._batching - len(jobs_by_slot)
                     if capacity > 0:
-                        candidates = queue.take_compatible(anchor, capacity, key=_batch_key)
+                        candidates = queue.take_compatible(anchor, capacity, key=self._batch_key)
                         if candidates:
                             if not self._claim(candidates):
                                 for member in candidates:
                                     self._abort_claimed(member)
                             else:
-                                for candidate in candidates:
-                                    if candidate.cancelled:
-                                        self._post(candidate._complete, None)
-                                        self._release([candidate])
-                                        continue
-                                    try:
-                                        update = admit_fn(candidate.request)
-                                    except BaseException as exc:  # noqa: BLE001
-                                        self._post(candidate._fail, exc)
-                                        self._release([candidate])
-                                        continue
-                                    slot = int(getattr(update, "index", -1))
-                                    register(slot, candidate, time.perf_counter())
-                                    process_update(update)
+                                admit(candidates)
                 if not jobs_by_slot:
                     break
                 if not session.has_active:
@@ -649,6 +669,8 @@ class Engine:
                 self._release([job])
                 job_state.pop(slot, None)
             jobs_by_slot.clear()
+        for job in joining:  # only when the session can't admit anyone
+            self._run_stream(job)
 
     def _run_stream(self, job: StreamJob) -> None:
         job.started.set()

@@ -28,7 +28,7 @@ from polyglot_tts.config import (
     load_language_config,
     load_train_config,
 )
-from polyglot_tts.data.manifest import read_json
+from polyglot_tts.reading import read_json
 
 DEFAULT_THROUGHPUT_CONFIG = Path("configs") / "scale" / "throughput.json"
 

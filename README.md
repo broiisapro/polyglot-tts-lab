@@ -10,8 +10,6 @@ Speaker similarity and predicted naturalness are measured too, and blind rating 
 Results pending: `ptl report --readme README.md` fills this block from the committed `results/`.
 <!-- results:end -->
 
-In Punjabi the adapter scores better than the real recordings. That doesn't mean it sounds better than a person: the recogniser is weak in Punjabi, and its own mistakes hide the difference ([details](docs/evidence/run-comparison.md)).
-
 **Speed:** this is not yet a real-time system on a laptop. The first sound takes longer than the 0.8 s target, and long sentences can pause while they play. The measured figures, also with several listeners at once, are in [results/REPORT.md](results/REPORT.md#benchmarks).
 
 **Where this ran:** the eight adapters were all trained on one Apple M5 laptop, and the results table and the benchmarks are measured there. A cloud GPU is used only for the [study of how much training data a language needs](docs/scaling.md).

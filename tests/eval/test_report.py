@@ -272,11 +272,13 @@ def test_readme_block_renders_compact_table_and_gate_line(tmp_path: Path) -> Non
     results = copy_fixture_results(tmp_path)
     block = render_readme_block(results)
     lines = block.splitlines()
-    assert lines[0] == (
+    assert lines[0].startswith("Averaged over the 8 languages, a speech recogniser makes 83 ")
+    assert lines[1] == ""
+    assert lines[2] == (
         "| Language | GT CER | Base CER | FT CER (95% CI) | Rel. change | "
         "SIM-WavLM | SIM-ECAPA | UTMOS |"
     )
-    assert lines[1] == "|---|---|---|---|---|---|---|---|"
+    assert lines[3] == "|---|---|---|---|---|---|---|---|"
     assert (
         "| pa | 0.100 | 0.900 | 0.160 (0.136\u20130.184) | -82.2% | "
         "0.600 \u2192 0.760 | 0.280 \u2192 0.400 | 2.00 \u2192 2.90 |" in lines

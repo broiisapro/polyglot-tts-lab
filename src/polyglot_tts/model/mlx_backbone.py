@@ -14,6 +14,7 @@ apart from them, so switching language copies nothing.
 from __future__ import annotations
 
 import os
+from collections.abc import Sequence
 from dataclasses import dataclass
 from importlib import import_module
 from typing import Any
@@ -164,11 +165,6 @@ class MlxBackbone:
         embed = w.speech_emb[token] + w.speech_pos_emb[position]
         return self._forward(w.mx.broadcast_to(embed, (2, 1, embed.shape[0])))
 
-    def _project(self, x: Any, layer: int, name: str) -> Any:
-        y = x @ self._w.layers[layer][name]
-        lora = self._lora[layer].get(name) if self._lora is not None else None
-        return y if lora is None else y + (x @ lora.down) @ lora.up
-
     def _append(self, layer: int, keys: Any, values: Any, end: int) -> tuple[Any, Any]:
         """Write into preallocated space, growing it a block at a time."""
         mx, start = self._w.mx, self._length
@@ -188,11 +184,13 @@ class MlxBackbone:
         self._cache[layer] = (all_keys, all_values)
         return all_keys[:, :, :end], all_values[:, :, :end]
 
-    def _forward(self, x: Any) -> StepOutput:
+    def _attend(
+        self, index: int, queries: Any, keys: Any, values: Any
+    ) -> tuple[Any, dict[tuple[int, int], Any]]:
+        """This request's attention in one layer, and the weights of the aligned heads."""
         w, mx = self._w, self._w.mx
-        batch, count, _ = x.shape
+        batch, count, _ = queries.shape
         start, end = self._length, self._length + count
-        attention: dict[tuple[int, int], Any] = {}
 
         def split(y: Any) -> Any:
             return y.reshape(batch, count, w.heads, w.head_dim).transpose(0, 2, 1, 3)
@@ -208,31 +206,81 @@ class MlxBackbone:
                 freqs=w.wavelengths,
             )
 
-        for index, layer in enumerate(w.layers):
-            h = mx.fast.rms_norm(x, layer["attn_norm"], w.eps)
-            queries = rotate(split(self._project(h, index, "q_proj")))
-            keys = rotate(split(self._project(h, index, "k_proj")))
-            values = split(self._project(h, index, "v_proj"))
-            keys, values = self._append(index, keys, values, end)
-            for aligned_layer, head in w.aligned:
-                if aligned_layer == index:
-                    scores = (queries[0, head] @ keys[0, head].T) * w.scale
-                    if count > 1:
-                        scores = scores + mx.triu(mx.full(scores.shape, -mx.inf), 1)
-                    attention[(aligned_layer, head)] = mx.softmax(scores, axis=-1)
-            attended = mx.fast.scaled_dot_product_attention(
-                queries, keys, values, scale=w.scale, mask="causal" if count > 1 else None
-            )
-            merged = attended.transpose(0, 2, 1, 3).reshape(batch, count, -1)
-            x = x + self._project(merged, index, "o_proj")
-            h = mx.fast.rms_norm(x, layer["mlp_norm"], w.eps)
-            gate = h @ layer["gate_proj"]
-            x = x + (gate * mx.sigmoid(gate) * (h @ layer["up_proj"])) @ layer["down_proj"]
-        self._length = end
-        logits = mx.fast.rms_norm(x[:, -1], w.norm, w.eps) @ w.speech_head
-        rows = [attention[pair] for pair in w.aligned]
-        mx.eval(logits, rows)
-        return StepOutput(
-            torch.from_numpy(np.array(logits)),
-            [torch.from_numpy(np.array(row)) for row in rows] if rows else None,
+        queries, keys = rotate(split(queries)), rotate(split(keys))
+        keys, values = self._append(index, keys, split(values), end)
+        attention = {}
+        for aligned_layer, head in w.aligned:
+            if aligned_layer == index:
+                scores = (queries[0, head] @ keys[0, head].T) * w.scale
+                if count > 1:
+                    scores = scores + mx.triu(mx.full(scores.shape, -mx.inf), 1)
+                attention[(aligned_layer, head)] = mx.softmax(scores, axis=-1)
+        attended = mx.fast.scaled_dot_product_attention(
+            queries, keys, values, scale=w.scale, mask="causal" if count > 1 else None
         )
+        return attended.transpose(0, 2, 1, 3).reshape(batch, count, -1), attention
+
+    def _forward(self, x: Any) -> StepOutput:
+        return _forward([self], x)[0]
+
+
+def step_together(
+    backbones: Sequence[MlxBackbone], tokens: Sequence[int], positions: Sequence[int]
+) -> list[StepOutput]:
+    """`MlxBackbone.step` for several requests of one model in a single pass."""
+    w = backbones[0]._w
+    rows = []
+    for token, position in zip(tokens, positions, strict=True):
+        embed = w.speech_emb[token] + w.speech_pos_emb[position]
+        rows.append(w.mx.broadcast_to(embed, (2, 1, embed.shape[0])))
+    return _forward(backbones, w.mx.concatenate(rows))
+
+
+def _forward(parts: Sequence[MlxBackbone], x: Any) -> list[StepOutput]:
+    """One pass over two rows for each request in `parts`.
+
+    The products with the shared weights take all rows at once. Attention and
+    the adapters are per request, so each has its own length and language.
+    """
+    w, mx = parts[0]._w, parts[0]._w.mx
+
+    def rows(y: Any) -> list[Any]:
+        return [y] if len(parts) == 1 else mx.split(y, len(parts))
+
+    def joined(pieces: list[Any]) -> Any:
+        return pieces[0] if len(parts) == 1 else mx.concatenate(pieces)
+
+    def project(y: Any, index: int, name: str) -> list[Any]:
+        shared = rows(y @ w.layers[index][name])
+        for place, (part, own) in enumerate(zip(parts, rows(y), strict=True)):
+            lora = part._lora[index].get(name) if part._lora is not None else None
+            if lora is not None:
+                shared[place] = shared[place] + (own @ lora.down) @ lora.up
+        return shared
+
+    attention: list[dict[tuple[int, int], Any]] = [{} for _ in parts]
+    for index, layer in enumerate(w.layers):
+        h = mx.fast.rms_norm(x, layer["attn_norm"], w.eps)
+        attended = []
+        for place, (part, *inputs) in enumerate(
+            zip(parts, *(project(h, index, f"{name}_proj") for name in "qkv"), strict=True)
+        ):
+            merged, aligned = part._attend(index, *inputs)
+            attended.append(merged)
+            attention[place] |= aligned
+        x = x + joined(project(joined(attended), index, "o_proj"))
+        h = mx.fast.rms_norm(x, layer["mlp_norm"], w.eps)
+        gate = h @ layer["gate_proj"]
+        x = x + (gate * mx.sigmoid(gate) * (h @ layer["up_proj"])) @ layer["down_proj"]
+    for part in parts:
+        part._length += x.shape[1]
+    logits = rows(mx.fast.rms_norm(x[:, -1], w.norm, w.eps) @ w.speech_head)
+    aligned_rows = [[found[pair] for pair in w.aligned] for found in attention]
+    mx.eval(logits, aligned_rows)
+    return [
+        StepOutput(
+            torch.from_numpy(np.array(own)),
+            [torch.from_numpy(np.array(row)) for row in found] if found else None,
+        )
+        for own, found in zip(logits, aligned_rows, strict=True)
+    ]

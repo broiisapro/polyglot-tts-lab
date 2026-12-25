@@ -94,6 +94,27 @@ tokenizer, adapter switching, decoder and batching on a tiny random model
 (`tests/e2e/tiny_server.py`). Its vocoder writes each speech token into the
 samples, so one wrong token changes the bytes. Real weights aren't used.
 
+## Batches that mix languages
+
+On an Apple GPU, requests in different languages, systems and voices can share a
+batch. `tests/e2e/test_mixed_batches.py` checks that each one still gets exactly
+what it gets alone, down to the last sample:
+
+- in random batches where requests join, end, are cancelled and are refused at
+  random steps, with texts from one letter to a sentence;
+- through the server's scheduler, with clients that leave before the first chunk
+  or after one or two, some that ask for a language without an adapter, and some
+  whose sound can't be made: only they get an error;
+- when the server stops in the middle: nobody waits for an end that never comes.
+
+The model is tiny and random, and its logits are made 60 times larger. Otherwise
+the seed alone decides the tokens, and a request that got another one's adapter
+would sound right. The tests were checked with five deliberate breaks: another
+request's adapter, voice, position or alignment check, and a cancel that also
+ends its neighbour. Each one makes three of the five tests fail.
+
+Not covered: real weights, and speed.
+
 ## Commands with wrong input
 
 `tests/e2e/test_bad_input.py` runs the `ptl` commands with the mistakes people

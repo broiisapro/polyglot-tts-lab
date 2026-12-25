@@ -29,6 +29,7 @@ from polyglot_tts.model import attention, generate
 from polyglot_tts.types import FloatArray, SynthRequest
 
 if TYPE_CHECKING:
+    from polyglot_tts.model.mlx_batch import MlxBatchDecoder
     from polyglot_tts.model.synth import ChatterboxSynth
 
 MAX_BATCH_SIZE = 4
@@ -54,6 +55,8 @@ class BatchUpdate:
     index: int
     chunks: tuple[FloatArray, ...]
     finished: bool
+    # Why this request ended early; the others in the batch go on.
+    error: Exception | None = None
 
 
 @dataclass
@@ -736,7 +739,7 @@ class BatchedDecoder:
 class ChatterboxBatchStream:
     """Micro-batched streaming session with per-request chunk emission.
 
-    Wraps one :class:`BatchedDecoder` and a chunk emitter per slot, so every
+    Wraps one decoder (MLX, or :class:`BatchedDecoder`) and a chunk emitter per slot, so every
     request keeps the single-request chunk schedule (first chunk after
     ``first_chunk_tokens`` tokens, then every ``chunk_tokens``, 20 ms
     crossfade) while the T3 backbone advances active requests together.
@@ -758,7 +761,13 @@ class ChatterboxBatchStream:
         self._synth = synth
         self._first_chunk_tokens = first_chunk_tokens
         self._chunk_tokens = chunk_tokens
-        self._decoder = BatchedDecoder(synth, requests)
+        self._decoder: BatchedDecoder | MlxBatchDecoder
+        if synth.mixes_languages:
+            from polyglot_tts.model import mlx_batch
+
+            self._decoder = mlx_batch.MlxBatchDecoder(synth, requests)
+        else:
+            self._decoder = BatchedDecoder(synth, requests)
         self._emitters: dict[int, StreamEmitter] = {}
         for slot in self._decoder.slot_ids:
             self._emitters[slot] = self._new_emitter(slot)
@@ -817,7 +826,15 @@ class ChatterboxBatchStream:
         """Advance one decoding step and return updates with any ready chunks."""
         if self._closed:
             return []
-        updates = [self._process_item(item) for item in self._decoder.step()]
+        updates = []
+        for item in self._decoder.step():
+            try:
+                updates.append(self._process_item(item))
+            except Exception as exc:
+                self._emitters.pop(item.index, None)
+                with contextlib.suppress(Exception):
+                    self._decoder.cancel(item.index)
+                updates.append(BatchUpdate(item.index, (), True, exc))
         if not self._decoder.has_active:
             self.close()
         return updates

@@ -205,10 +205,3 @@ def test_summary_records_how_recognition_retries() -> None:
     assert AsrInfo.model_validate_json(info.model_dump_json()) == info
     with pytest.raises(ValidationError):
         AsrRetryInfo.model_validate({**retry, "unknown": 1})
-
-
-def test_asr_info_can_say_how_many_tokens_a_passage_may_take() -> None:
-    asr = {"backend": "mlx", "model": "m", "revision": "r", "language_forced": "pa"}
-    assert AsrInfo.model_validate(asr).max_tokens is None, "older files have no such field"
-    info = AsrInfo.model_validate({**asr, "max_tokens": 444})
-    assert AsrInfo.model_validate_json(info.model_dump_json()).max_tokens == 444

@@ -69,9 +69,6 @@ class AsrInfo(BaseModel):
     revision: str
     language_forced: str
     retry: AsrRetryInfo | None = None
-    # How many tokens one passage may take; None is the library's own limit
-    # (224 for mlx, the rest of 448 for faster-whisper).
-    max_tokens: int | None = None
 
 
 class SystemMetrics(BaseModel):

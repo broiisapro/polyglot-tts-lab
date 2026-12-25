@@ -23,7 +23,12 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
-from polyglot_tts.model.export import ExportableVocoder, InputSpec, load_manifest
+from polyglot_tts.model.export import (
+    ExportableVocoder,
+    InputSpec,
+    coreml_predict,
+    load_manifest,
+)
 
 if TYPE_CHECKING:
     from polyglot_tts.config import ModelConfig
@@ -539,7 +544,7 @@ class ExportedVocoderBackend:
         model = self._get_model(entry)
         if self.target == "coreml":
             try:
-                prediction = model.predict(feed)
+                prediction = coreml_predict(model, feed)
             except Exception as exc:  # noqa: BLE001 - any runtime failure falls back
                 raise _ArtifactUseError(f"exported Core ML model failed: {exc}") from exc
             if not isinstance(prediction, dict) or "waveform" not in prediction:

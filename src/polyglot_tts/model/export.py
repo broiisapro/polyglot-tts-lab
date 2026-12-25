@@ -26,7 +26,10 @@ import json
 import logging
 import math
 import shutil
+import threading
+import time
 import warnings
+from collections import deque
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -48,7 +51,14 @@ MANIFEST_NAME = "manifest.json"
 FORMAT_VERSION = 1
 TINY_VOCODER_VOCAB = 64
 
+# Core ML holds on to the arrays of a call and frees them about a second later, on
+# a thread of its own. If nobody else has them by then, Python crashes, or hangs if
+# another call is just starting. So they stay here for much longer than that.
+KEEP_INPUTS_S = 30.0
+
 logger = logging.getLogger(__name__)
+_recent_inputs: deque[tuple[float, dict[str, Any]]] = deque()
+_recent_inputs_lock = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -272,6 +282,16 @@ def _import_coremltools() -> Any:
             "`uv sync --frozen --extra export`"
         ) from exc
     return module
+
+
+def coreml_predict(model: Any, feed: dict[str, Any]) -> Any:
+    """`model.predict(feed)`, with the inputs kept alive until Core ML is done with them."""
+    now = time.monotonic()
+    with _recent_inputs_lock:
+        while _recent_inputs and now - _recent_inputs[0][0] > KEEP_INPUTS_S:
+            _recent_inputs.popleft()
+        _recent_inputs.append((now, feed))
+    return model.predict(feed)
 
 
 def _import_onnxruntime() -> Any:
@@ -567,7 +587,7 @@ def check_vocoder(
         feed = _feed_arrays(specs, inputs)
         if target == "coreml":
             model = ct.models.MLModel(str(model_path), compute_units=ct.ComputeUnit.ALL)
-            prediction = model.predict(feed)
+            prediction = coreml_predict(model, feed)
             output = np.asarray(prediction["waveform"], dtype=np.float32)
             del model, prediction
             gc.collect()

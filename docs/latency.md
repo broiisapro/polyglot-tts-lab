@@ -384,6 +384,9 @@ replaces `synth.s3gen` and is used by both streaming chunk vocoding and offline
   effective vocoder name returned by `attach_exported_vocoder` is what the CLI
   passes to `run_server`/`create_app`; the local bench server does the same, so
   a bench run expecting `coreml` refuses a server that fell back to `torch`.
+- Core ML frees the inputs of a call about a second later, on a thread of its own,
+  and that crashed or froze Python. `coreml_predict` in `model/export.py` therefore
+  keeps them for 30 seconds. Every Core ML call has to go through it.
 - `torch` in `/healthz` and in benchmark files means the normal vocoder. On an Apple
   GPU its diffusion steps run in MLX, so that is what an exported vocoder is
   compared with.

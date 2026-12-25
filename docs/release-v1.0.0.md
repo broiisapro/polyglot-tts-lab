@@ -1,8 +1,64 @@
-# Release checklist: version 1.0.0
+# Version 1.0.0
 
-Version 1.0.0 is not released yet. This page holds the checks that do not depend on the results; the rest are marked open. Facts were checked on 24 December 2026 against `main` at `a0537a2`. The licence notes are a reading of the published terms, not legal advice.
+Version 1.0.0 is not released yet. This page says what it is, what it is not, and how to install and undo it, followed by the release checklist. The scores and timings are not repeated here: they are in [results/REPORT.md](../results/REPORT.md). The licence notes are a reading of the published terms, not legal advice.
+
+## What version 1 does
+
+- Speaks eight languages that the base model, Chatterbox-Multilingual V3, does not cover: Punjabi, Tamil, Bengali, Urdu, Persian, Ukrainian, Vietnamese and Romanian. Each has a small adapter of its own.
+- Serves speech over HTTP and WebSocket, streaming it while it is being made, with a command-line client and a load benchmark.
+- Measures the base model against the fine-tuned one on the same sentences, voice and seeds, and builds the report from the committed result files.
+- Builds a static page to compare the two by ear, and blind rating pages for native listeners.
+- Marks every output with the Perth watermark.
+- Publishes the adapters with a model card, the licence notices and credit for the data.
+
+The repository also holds [voice-agent plugins](integrations.md), [further evaluation tools](eval-rigour.md) and [dialogue rendering](dialogue.md). Their results belong to version 2.
+
+## What it does not do
+
+- Clone a voice. Nothing accepts audio as input.
+- Run a public service. You run the server yourself; it has no sign-in, so keep it on your own machine (the default) unless you put something in front of it.
+- Ship training data. No Common Voice audio is included or uploaded.
+- Cover other languages, or speech that mixes in English, in its results.
+
+## Known limits
+
+- **Numbers written as digits** often come out garbled, because the training sentences had none. `spell_out_numbers: true` in [configs/model.yaml](../configs/model.yaml) writes them as words first. It is off by default and the published results do not use it.
+- **First sound takes longer than the 0.8 s target,** and on the laptop measured, a long sentence can pause while it plays. See [latency](latency.md).
+- **One voice.** It is the one that ships with the base model, and whose voice it is, is not documented.
+- **No native speaker has checked it.** The scores come from a speech recogniser and automatic predictors, and no listener ratings have been collected. The code-switch sentences and the number rules have not been reviewed either.
+- **Speech can stop before the sentence ends.** See the [comparison of stop rules](evidence/stop-rule.md).
+- **Seven languages are tested on the corpus they were trained on** (FLEURS; Ukrainian uses Common Voice), which favours them. The report marks each one.
+- **Measured on one machine,** an Apple M5 laptop. Other hardware is untested for speed, and the fine-tuned results were not repeated elsewhere.
+
+## Install
+
+You need Python 3.12 and [uv](https://docs.astral.sh/uv/), and several GB of disk for the model weights. The adapter commands work once the adapters are published.
+
+```bash
+git clone https://github.com/broiisapro/polyglot-tts-lab.git && cd polyglot-tts-lab
+git checkout v1.0.0
+uv sync --frozen --extra mlx
+uv run ptl doctor                                  # last line "DOCTOR OK"
+uv run ptl serve --adapter hf://broiisapro/polyglot-tts-lab-adapters/pa --port 8000
+```
+
+Then, in a second terminal:
+
+```bash
+uv run ptl say --text "ਸਤ ਸ੍ਰੀ ਅਕਾਲ" --lang pa --out /tmp/pa.wav
+```
+
+`--extra mlx` is for Apple silicon.
+
+## Undo
+
+Stop the server and delete the cloned folder, which holds the Python environment. Downloaded weights stay in the Hugging Face cache (`~/.cache/huggingface/hub`, the folders starting `models--`) and, after an evaluation, in `~/.cache/torch/hub`; delete them to get the disk space back. Nothing is installed system-wide.
+
+To withdraw the release itself: make the adapter repository private on Hugging Face, and delete the GitHub release and its tag.
 
 ## Checklist
+
+Checked on 24 December 2026 against `main` at `a0537a2`.
 
 | Step | State | Evidence |
 |---|---|---|

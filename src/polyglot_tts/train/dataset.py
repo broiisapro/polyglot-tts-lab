@@ -3,15 +3,14 @@
 from __future__ import annotations
 
 import hashlib
-import json
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
 import torch
-from pydantic import ValidationError
 
+from polyglot_tts.reading import read_lines
 from polyglot_tts.schemas import ManifestRow
 
 TEXT_PAD = 0
@@ -23,31 +22,7 @@ def load_manifest(path: str | Path) -> list[ManifestRow]:
 
     A line that can't be used raises a `ValueError` naming the file and the line.
     """
-    rows: list[ManifestRow] = []
-    with Path(path).open("r", encoding="utf-8") as handle:
-        for number, line in enumerate(handle, start=1):
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rows.append(ManifestRow.model_validate(json.loads(line)))
-            except ValidationError as exc:
-                raise ValueError(f"{path}, line {number}: {one_line(exc)}") from exc
-            except json.JSONDecodeError as exc:
-                raise ValueError(f"{path}, line {number}: not valid JSON ({exc.msg})") from exc
-    return rows
-
-
-def one_line(exc: ValidationError) -> str:
-    """What a validation error found, without its input values and links."""
-    found = [
-        ": ".join(
-            part for part in (".".join(str(key) for key in error["loc"]), error["msg"]) if part
-        )
-        for error in exc.errors()
-    ]
-    more = f" (and {len(found) - 3} more)" if len(found) > 3 else ""
-    return "; ".join(found[:3]) + more
+    return read_lines(path, ManifestRow.model_validate_json)
 
 
 def load_manifests(paths: Sequence[str | Path]) -> list[ManifestRow]:

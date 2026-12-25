@@ -132,6 +132,13 @@ which is 224 for both. Summaries with different limits count as different
 recognisers: they can't be mixed in one table or curve, and saved scores from the
 shorter limit aren't used again.
 
+The longer limit also writes the base model's loops out in full. That raises its
+error rate, so the gain from fine-tuning looks larger although no clip has changed.
+`results/transcript-limit-224/` therefore keeps the scores of the same clips with 224
+tokens. When it is there, `ptl report` shows the change with both limits for every
+language and the average, in the report and in the README. It stops if the two
+folders don't have the same languages, stop rule, adapters and voice.
+
 ### Retries give the same transcript every time
 
 Every clip starts from seed 1337. Two properties of the libraries needed work:

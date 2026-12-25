@@ -30,6 +30,8 @@ SCALING_END = "<!-- scaling:end -->"
 DEFAULT_RESULTS_DIR = Path("results")
 DEFAULT_EVAL_CONFIG = Path("configs/eval.yaml")
 SUSPICIOUS = "suspicious"
+SHORT_LIMIT = 224
+SHORT_LIMIT_FOLDER = f"transcript-limit-{SHORT_LIMIT}"
 GATE_MIN_IMPROVED = 6
 GATE_MAX_CHANGE = -0.30
 GATE_EPSILON = 1e-9
@@ -108,7 +110,47 @@ def load_summaries(results_dir: Path) -> dict[str, EvalSummary]:
             f"{directory} mixes languages: numbers were written as words before speaking in "
             f"{', '.join(words)} and not in the others"
         )
+    by_recogniser: dict[str, list[str]] = {}
+    for lang, summary in summaries.items():
+        by_recogniser.setdefault(recogniser(summary), []).append(lang)
+    if len(by_recogniser) > 1:
+        groups = " and ".join(", ".join(langs) for langs in by_recogniser.values())
+        raise ValueError(
+            f"{directory} mixes languages scored with different recogniser settings: {groups}"
+        )
     return summaries
+
+
+def _without_limit(summary: EvalSummary) -> EvalSummary:
+    asr = summary.asr.model_copy(update={"max_tokens": None})
+    return summary.model_copy(update={"asr": asr})
+
+
+def load_short_limit(
+    results_dir: Path, summaries: dict[str, EvalSummary]
+) -> dict[str, EvalSummary]:
+    """The same clips scored with transcripts of at most 224 tokens; empty if there are none.
+
+    The longer limit also writes the base model's loops out in full, which makes
+    its error rate and our gain larger. So both gains are shown wherever one is.
+    """
+    short = load_study_summaries(results_dir, SHORT_LIMIT_FOLDER)
+    if not short:
+        return {}
+    folder = results_dir / SHORT_LIMIT_FOLDER
+    uneven = sorted(short.keys() ^ summaries.keys())
+    if uneven:
+        raise ValueError(
+            f"{folder} and {_eval_dir(results_dir)} don't have the same languages: "
+            f"{', '.join(uneven)}"
+        )
+    for lang, old in short.items():
+        if old.asr.max_tokens not in (None, SHORT_LIMIT):
+            raise ValueError(f"{folder}: {lang} was scored with {old.asr.max_tokens} tokens")
+        other = differences(_without_limit(old), _without_limit(summaries[lang]))
+        if other:
+            raise ValueError(f"{folder}: {lang} doesn't have the same {', '.join(other)}")
+    return short
 
 
 def load_bench_reports(results_dir: Path) -> list[tuple[BenchReport, dict[str, object]]]:
@@ -275,11 +317,46 @@ def _cer_change(base: float, ft: float) -> float | None:
     return (ft - base) / base
 
 
-def _eval_table(summaries: dict[str, EvalSummary]) -> list[str]:
+def _show_change(change: float | None) -> str:
+    return "n/a" if change is None else f"{change * 100:+.1f}%"
+
+
+def _mean_cers(summaries: dict[str, EvalSummary]) -> tuple[float, float, float]:
+    """The languages' mean error rates of the recordings, base and fine-tuned."""
+    gt, base, ft = (
+        sum(_primary_cer(summary.systems[system]) for summary in summaries.values())
+        / len(summaries)
+        for system in ("gt", "base", "ft")
+    )
+    return gt, base, ft
+
+
+def _change_cells(change: float | None, short: dict[str, EvalSummary]) -> str:
+    """The change, and beside it the one with the old transcript limit if it's known.
+
+    `short` has one language for its row, or all of them for the average.
+    """
+    if not short:
+        return _show_change(change)
+    _, base, ft = _mean_cers(short)
+    return f"{_show_change(change)} | {_show_change(_cer_change(base, ft))}"
+
+
+def _change_header(name: str, short: dict[str, EvalSummary]) -> tuple[str, str]:
+    """The column names and the matching part of the rule below them."""
+    return (f"{name} | At {SHORT_LIMIT} tokens", "---|---|") if short else (name, "---|")
+
+
+def _row_of(short: dict[str, EvalSummary], lang: str) -> dict[str, EvalSummary]:
+    return {lang: short[lang]} if short else {}
+
+
+def _eval_table(summaries: dict[str, EvalSummary], short: dict[str, EvalSummary]) -> list[str]:
+    change_name, change_rule = _change_header("CER change", short)
     lines = [
-        "| Language | Train source | GT CER | Base CER | FT CER | CER change | "
+        f"| Language | Train source | GT CER | Base CER | FT CER | {change_name} | "
         "SIM-WavLM | SIM-ECAPA | UTMOS | Flags |",
-        "|---|---|---|---|---|---|---|---|---|---|",
+        f"|---|---|---|---|---|{change_rule}---|---|---|---|",
     ]
     gt_values: list[float] = []
     base_values: list[float] = []
@@ -325,7 +402,7 @@ def _eval_table(summaries: dict[str, EvalSummary]) -> list[str]:
                 gt=_cer_cell(gt),
                 base=_cer_cell(base),
                 ft=_cer_cell(ft),
-                change="n/a" if change is None else f"{change * 100:+.1f}%",
+                change=_change_cells(change, _row_of(short, lang)),
                 wavlm=_pair(base.sim_wavlm, ft.sim_wavlm),
                 ecapa=_pair(base.sim_ecapa, ft.sim_ecapa),
                 utmos=_pair(base.utmos, ft.utmos, digits=2),
@@ -337,19 +414,17 @@ def _eval_table(summaries: dict[str, EvalSummary]) -> list[str]:
     mean_base = sum(base_values) / total
     mean_ft = sum(ft_values) / total
     mean_change = None if mean_base == 0.0 else (mean_ft - mean_base) / mean_base
-    lines.append(
-        "| **Average ({n})** | | {gt} | {base} | {ft} | {change} | {wavlm} | "
-        "{ecapa} | {utmos} | |".format(
-            n=total,
-            gt=_fmt(mean_gt),
-            base=_fmt(mean_base),
-            ft=_fmt(mean_ft),
-            change="n/a" if mean_change is None else f"{mean_change * 100:+.1f}%",
-            wavlm=_pair(_mean(base_wavlm), _mean(ft_wavlm)),
-            ecapa=_pair(_mean(base_ecapa), _mean(ft_ecapa)),
-            utmos=_pair(_mean(base_utmos), _mean(ft_utmos), digits=2),
-        )
-    )
+    average = [
+        f"**Average ({total})** |",  # no training source
+        _fmt(mean_gt),
+        _fmt(mean_base),
+        _fmt(mean_ft),
+        _change_cells(mean_change, short),
+        _pair(_mean(base_wavlm), _mean(ft_wavlm)),
+        _pair(_mean(base_ecapa), _mean(ft_ecapa)),
+        _pair(_mean(base_utmos), _mean(ft_utmos), digits=2) + " |",  # no flags
+    ]
+    lines.append("| " + " | ".join(average) + " |")
     return lines
 
 
@@ -571,11 +646,29 @@ def _plain_average(languages: int, gt: float, base: float, ft: float) -> str:
     )
 
 
-def _readme_table(summaries: dict[str, EvalSummary]) -> list[str]:
+def _plain_short_limit(summaries: dict[str, EvalSummary], short: dict[str, EvalSummary]) -> str:
+    """The same three numbers with the old transcript limit, and both gains."""
+    gt, base, ft = _mean_cers(short)
+    _, base_now, ft_now = _mean_cers(summaries)
+    before, now = _cer_change(base, ft), _cer_change(base_now, ft_now)
+    gains = (
+        ""
+        if before is None or now is None
+        else f": {-before * 100:.1f}% fewer mistakes with the adapters instead of {-now * 100:.1f}%"
+    )
+    return (
+        f"The recogniser first stopped after {SHORT_LIMIT} tokens, too early for long sentences."
+        f" Scored that way, the same clips give {base * 100:.0f} with the base model and"
+        f" {ft * 100:.0f} with the adapters ({gt * 100:.0f} for people){gains}."
+    )
+
+
+def _readme_table(summaries: dict[str, EvalSummary], short: dict[str, EvalSummary]) -> list[str]:
+    change_name, change_rule = _change_header("Rel. change", short)
     lines = [
-        "| Language | GT CER | Base CER | FT CER (95% CI) | Rel. change | "
+        f"| Language | GT CER | Base CER | FT CER (95% CI) | {change_name} | "
         "SIM-WavLM | SIM-ECAPA | UTMOS |",
-        "|---|---|---|---|---|---|---|---|",
+        f"|---|---|---|---|{change_rule}---|---|---|",
     ]
     gt_values: list[float] = []
     base_values: list[float] = []
@@ -616,7 +709,7 @@ def _readme_table(summaries: dict[str, EvalSummary]) -> list[str]:
                 gt=_cer_cell(gt),
                 base=_cer_cell(base),
                 ft_low=f"{_cer_cell(ft)} ({_fmt(low)}\u2013{_fmt(high)})",
-                change="n/a" if change is None else f"{change * 100:+.1f}%",
+                change=_change_cells(change, _row_of(short, lang)),
                 wavlm=_pair(base.sim_wavlm, ft.sim_wavlm),
                 ecapa=_pair(base.sim_ecapa, ft.sim_ecapa),
                 utmos=_pair(base.utmos, ft.utmos, digits=2),
@@ -627,27 +720,28 @@ def _readme_table(summaries: dict[str, EvalSummary]) -> list[str]:
     mean_base = sum(base_values) / total
     mean_ft = sum(ft_values) / total
     mean_change = None if mean_base == 0.0 else (mean_ft - mean_base) / mean_base
-    lines.append(
-        "| **Average ({n})** | {gt} | {base} | {ft} | {change} | {wavlm} | {ecapa} | "
-        "{utmos} |".format(
-            n=total,
-            gt=_fmt(mean_gt),
-            base=_fmt(mean_base),
-            ft=_fmt(mean_ft),
-            change="n/a" if mean_change is None else f"{mean_change * 100:+.1f}%",
-            wavlm=_pair(_mean(base_wavlm), _mean(ft_wavlm)),
-            ecapa=_pair(_mean(base_ecapa), _mean(ft_ecapa)),
-            utmos=_pair(_mean(base_utmos), _mean(ft_utmos), digits=2),
-        )
-    )
-    return [_plain_average(total, mean_gt, mean_base, mean_ft), "", *lines]
+    average = [
+        f"**Average ({total})**",
+        _fmt(mean_gt),
+        _fmt(mean_base),
+        _fmt(mean_ft),
+        _change_cells(mean_change, short),
+        _pair(_mean(base_wavlm), _mean(ft_wavlm)),
+        _pair(_mean(base_ecapa), _mean(ft_ecapa)),
+        _pair(_mean(base_utmos), _mean(ft_utmos), digits=2),
+    ]
+    lines.append("| " + " | ".join(average) + " |")
+    sentence = _plain_average(total, mean_gt, mean_base, mean_ft)
+    if short:
+        sentence += " " + _plain_short_limit(summaries, short)
+    return [sentence, "", *lines]
 
 
 def render_readme_block(results_dir: str | Path) -> str:
     """The average in words, the compact results table, MOS rows/pending line and gate line."""
     results_dir = Path(results_dir)
     summaries = load_summaries(results_dir)
-    lines = _readme_table(summaries)
+    lines = _readme_table(summaries, load_short_limit(results_dir, summaries))
     lines.append("")
     mos_results = load_mos_results(results_dir)
     if mos_results:
@@ -1016,6 +1110,7 @@ def render_report(
     """Render the full report text from a results directory."""
     results_dir = Path(results_dir)
     summaries = load_summaries(results_dir)
+    short = load_short_limit(results_dir, summaries)
     bench_reports = load_bench_reports(results_dir)
     mos_results = load_mos_results(results_dir)
     codeswitch_results = load_codeswitch_results(results_dir)
@@ -1040,11 +1135,22 @@ def render_report(
         "",
         "## Evaluation",
         "",
-        *_eval_table(summaries),
+        *_eval_table(summaries, short),
         "",
         *(
             ["Numbers were written as words before they were spoken.", ""]
             if any(summary.spell_out_numbers for summary in summaries.values())
+            else []
+        ),
+        *(
+            [
+                f"*At {SHORT_LIMIT} tokens* is the same change with the recogniser's earlier limit"
+                " on the length of a transcript, which cut off long sentences. The longer limit"
+                " also writes out the base model's repetitions in full, which makes the change"
+                " look larger without any difference in the speech.",
+                "",
+            ]
+            if short
             else []
         ),
         SOURCE_CAVEAT,

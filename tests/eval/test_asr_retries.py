@@ -16,7 +16,8 @@ import pytest
 
 from polyglot_tts.eval import asr
 from polyglot_tts.eval.asr import FasterWhisperBackend, MlxWhisperBackend, is_repetitive
-from tests.eval.whisper_stubs import install_faster_whisper
+from polyglot_tts.schemas import AsrInfo
+from tests.eval.whisper_stubs import install_faster_whisper, install_mlx_whisper
 from tests.fixtures.synth import sine
 
 TAMIL = json.loads(
@@ -260,6 +261,73 @@ def test_mlx_whisper_retries_draw_new_and_repeatable_tokens(
     backend.transcribe(AUDIO, "ta")
     assert len(set(draws[0])) > 1
     assert draws[0] == draws[1]
+
+
+# --- how long a transcript may get -------------------------------------------------
+
+
+def test_mlx_whisper_may_use_the_whole_decoder(monkeypatch: pytest.MonkeyPatch) -> None:
+    given: dict[str, Any] = {}
+
+    def fake_transcribe(_audio: Any, **kwargs: Any) -> dict[str, str]:
+        given.update(kwargs)
+        return {"text": "x"}
+
+    install_mlx_whisper(monkeypatch, fake_transcribe)
+    MlxWhisperBackend(model_path="/nonexistent/model").transcribe(AUDIO, "pa")
+    assert given["sample_len"] == asr.WHISPER_MAX_TOKENS == 445
+
+
+def test_the_library_stops_too_early_on_its_own_and_accepts_the_limit() -> None:
+    """A tiny model with random weights never ends a sentence by itself."""
+    pytest.importorskip("mlx_whisper")
+    mx = pytest.importorskip("mlx.core")
+    whisper = importlib.import_module("mlx_whisper.whisper")
+    decoding = importlib.import_module("mlx_whisper.decoding")
+    mx.random.seed(0)
+    size = {"state": 8, "head": 1, "layer": 1}
+    model = whisper.Whisper(
+        whisper.ModelDimensions(
+            n_mels=80,
+            n_audio_ctx=1500,
+            n_vocab=51865,
+            n_text_ctx=448,
+            **{f"n_audio_{name}": value for name, value in size.items()},
+            **{f"n_text_{name}": value for name, value in size.items()},
+        ),
+        mx.float32,
+    )
+
+    def tokens(limit: int | None) -> int:
+        options = decoding.DecodingOptions(language="pa", sample_len=limit, fp16=False)
+        return len(decoding.decode(model, mx.zeros((3000, 80)), options).tokens)
+
+    assert tokens(None) == 224
+    assert tokens(asr.WHISPER_MAX_TOKENS) == asr.WHISPER_MAX_TOKENS
+
+
+def test_the_summary_records_the_limit_where_it_is_not_the_library_s_own() -> None:
+    limits = {
+        name: asr.asr_info(asr.build_asr_backend(name), "pa").max_tokens
+        for name in ("mlx", "faster-whisper", "faster-whisper-cuda", "recorded")
+    }
+    assert limits.pop("mlx") == 445
+    assert set(limits.values()) == {None}
+
+
+def test_scores_made_with_the_short_limit_are_not_todays() -> None:
+    def scored(name: str, limit: int | None) -> bool:
+        info = asr.asr_info(asr.build_asr_backend(name), "pa")
+        return asr.scored_like_now(info.model_copy(update={"max_tokens": limit}), name)
+
+    assert scored("mlx", 445)
+    assert not scored("mlx", None)
+    assert scored("faster-whisper-cuda", None)
+
+
+def test_a_file_from_before_has_no_limit() -> None:
+    old = {"backend": "mlx", "model": "m", "revision": "r", "language_forced": "pa"}
+    assert AsrInfo.model_validate(old).max_tokens is None
 
 
 # --- what the result files say ----------------------------------------------------

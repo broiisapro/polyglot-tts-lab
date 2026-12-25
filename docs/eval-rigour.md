@@ -104,13 +104,33 @@ training and validation texts):
 | vi | 1.45 / 2.40 | 0 of 100 | 1.61 / 2.40 | 0 of 863 |
 | ro | 1.61 / 1.73 | 0 of 100 | 1.63 / 1.88 | 0 of 765 |
 
-The second condition is there for Punjabi and Bengali. Whisper's token limit
-allows only about a hundred of their characters, so a loop that begins halfway
-is too short for the compression to show it.
+The second condition is there for Punjabi and Bengali. With the limit of 224
+tokens, a transcript had room for only about a hundred of their characters, so a
+loop that began halfway was too short for the compression to show it.
 
 The summary records all of this as `asr.retry`: the rule, both limits, the two
 thresholds, the temperatures and the seed. It is null in files from before, whose
 transcripts were judged per byte.
+
+### How long a transcript may get
+
+Whisper's libraries stop after 224 tokens unless told otherwise. That is enough
+for every test sentence in six languages, but only for about 100 characters of Punjabi or
+Bengali: nearly half of those transcripts reached the limit, for real recordings and
+models alike, and many lost their last words. The `mlx` backend now allows 445,
+which is all the decoder has room for after the three tokens that start a
+transcript (448 together).
+
+`faster-whisper`, which the scaling study uses on Colab, still stops at 224. Its own
+code names 448, but CTranslate2 below it takes half of that. A small model with random
+weights, which never ends a sentence, stopped at exactly 224 there (CTranslate2
+4.8.3). So the study's Punjabi and Bengali error rates are too high, and they can be
+compared with each other but not with those of the `mlx` backend.
+
+The summary records the limit as `asr.max_tokens`. Null means the library's own,
+which is 224 for both. Summaries with different limits count as different
+recognisers: they can't be mixed in one table or curve, and saved scores from the
+shorter limit aren't used again.
 
 ### Retries give the same transcript every time
 

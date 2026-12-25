@@ -41,6 +41,10 @@ WHISPER_TEMPERATURES = (0.0, 0.2, 0.4, 0.6, 0.8, 1.0)
 WHISPER_LOGPROB_THRESHOLD = -1.0
 WHISPER_NO_SPEECH_THRESHOLD = 0.6
 WHISPER_RETRY_SEED = 1337
+# The decoder has 448 places and three go to the start, the language and the task.
+# Both libraries stop after 224 by themselves, which is only about 100 characters
+# of Punjabi or Bengali. Only the mlx backend is told otherwise so far.
+WHISPER_MAX_TOKENS = 445
 # Both limits were set on the FLEURS and Common Voice sentences of all eight
 # languages; docs/eval-rigour.md has the numbers.
 MAX_CHAR_COMPRESSION = 1.8
@@ -197,6 +201,7 @@ class MlxWhisperBackend:
                 logprob_threshold=WHISPER_LOGPROB_THRESHOLD,
                 no_speech_threshold=WHISPER_NO_SPEECH_THRESHOLD,
                 condition_on_previous_text=False,
+                sample_len=WHISPER_MAX_TOKENS,
                 verbose=None,
             )
         return str(result["text"]).strip()
@@ -377,11 +382,18 @@ def build_asr_backend(
     )
 
 
+def _max_tokens(backend: str) -> int | None:
+    """The token limit to record; None is the library's own."""
+    return WHISPER_MAX_TOKENS if backend == MlxWhisperBackend.name else None
+
+
 def scored_like_now(info: AsrInfo, backend: str) -> bool:
-    """Whether a summary's recogniser is `backend` with today's retry settings."""
+    """Whether a summary's recogniser is `backend` with today's settings."""
     if info.backend != backend:
         return False
-    return backend == RecordedAsrBackend.name or info.retry == whisper_retry_settings()
+    if backend == RecordedAsrBackend.name:
+        return True
+    return info.retry == whisper_retry_settings() and info.max_tokens == _max_tokens(backend)
 
 
 def asr_info(backend: AsrBackend, language_forced: str) -> AsrInfo:
@@ -393,4 +405,5 @@ def asr_info(backend: AsrBackend, language_forced: str) -> AsrInfo:
         revision=backend.revision,
         language_forced=language_forced,
         retry=whisper_retry_settings() if retries else None,
+        max_tokens=_max_tokens(backend.name),
     )

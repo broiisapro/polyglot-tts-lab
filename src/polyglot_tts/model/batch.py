@@ -55,6 +55,8 @@ class BatchUpdate:
     index: int
     chunks: tuple[FloatArray, ...]
     finished: bool
+    # Why this request ended early; the others in the batch go on.
+    error: Exception | None = None
 
 
 @dataclass
@@ -824,7 +826,15 @@ class ChatterboxBatchStream:
         """Advance one decoding step and return updates with any ready chunks."""
         if self._closed:
             return []
-        updates = [self._process_item(item) for item in self._decoder.step()]
+        updates = []
+        for item in self._decoder.step():
+            try:
+                updates.append(self._process_item(item))
+            except Exception as exc:
+                self._emitters.pop(item.index, None)
+                with contextlib.suppress(Exception):
+                    self._decoder.cancel(item.index)
+                updates.append(BatchUpdate(item.index, (), True, exc))
         if not self._decoder.has_active:
             self.close()
         return updates

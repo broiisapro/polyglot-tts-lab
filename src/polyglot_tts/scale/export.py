@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from polyglot_tts.config import LANGUAGES
-from polyglot_tts.data.manifest import AnyObject, read_jsonl
+from polyglot_tts.reading import read_json_lines
 
 DEFAULT_DATA_ROOT = Path("data")
 FIXED_ZIP_TIME = (1980, 1, 1, 0, 0, 0)
@@ -71,8 +71,8 @@ def export_processed_data(
     audio_paths: list[str] = []
     for manifest in manifest_paths:
         members[_zip_member(manifest, project_root=project_root, label="manifest")] = manifest
-        for row in read_jsonl(manifest, AnyObject):
-            audio = row.fields.get("audio_path")
+        for _place, row in read_json_lines(manifest):
+            audio = row.get("audio_path")
             if isinstance(audio, str) and audio.strip():
                 audio_paths.append(audio.strip())
     for sidecar in sorted(language_dir.rglob("available_hours.json")):

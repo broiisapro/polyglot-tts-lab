@@ -14,13 +14,14 @@ from __future__ import annotations
 import errno
 import json
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict
 
 from polyglot_tts.config import SiteConfig
+from polyglot_tts.reading import read_json, read_lines
 from polyglot_tts.schemas import EvalItem
 from polyglot_tts.text.normalize import normalize_for_eval
 
@@ -127,30 +128,6 @@ def select_sentences(
     return chosen[:wanted]
 
 
-def describe(error: Exception) -> str:
-    """One line saying what is wrong with a file's contents."""
-    if isinstance(error, ValidationError):
-        first = error.errors()[0]
-        field = ".".join(str(part) for part in first["loc"])
-        return f"{field}: {first['msg']}" if field else str(first["msg"])
-    if isinstance(error, KeyError):
-        return f"no {error} field"
-    return str(error)
-
-
-def read_lines[Row](path: str | Path, parse: Callable[[str], Row]) -> list[Row]:
-    """Parse every non-blank line, naming the file and line of a bad one."""
-    rows: list[Row] = []
-    for number, line in enumerate(Path(path).read_text(encoding="utf-8").splitlines(), start=1):
-        if not line.strip():
-            continue
-        try:
-            rows.append(parse(line))
-        except (AttributeError, KeyError, TypeError, ValueError) as error:
-            raise ValueError(f"{path}, line {number}: {describe(error)}") from error
-    return rows
-
-
 def check_writable(folder: str | Path) -> None:
     """Fail now, not after the speech is made, when `folder` cannot be written."""
     nearest = Path(folder).absolute()
@@ -247,7 +224,4 @@ def write_sentences(path: str | Path, manifest: SiteSentences) -> None:
 
 def load_sentences(path: str | Path) -> SiteSentences:
     """Read a sentence manifest written by `ptl site render-audio`."""
-    try:
-        return SiteSentences.model_validate_json(Path(path).read_text(encoding="utf-8"))
-    except ValueError as error:
-        raise ValueError(f"{path}: {describe(error)}") from error
+    return read_json(path, SiteSentences)

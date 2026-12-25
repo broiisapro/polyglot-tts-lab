@@ -113,3 +113,17 @@ def test_building_from_copied_results_still_works(tmp_path: Path) -> None:
         ],
     )
     assert built.exit_code == 0, built.output
+
+
+def test_a_line_separator_inside_a_sentence_does_not_split_it(tmp_path: Path) -> None:
+    item = {
+        "utt_id": "a",
+        "lang": "pa",
+        "fleurs_id": 1,
+        "text": "one\u2028two\u0085three",
+        "text_norm": "one two three",
+        "gt_audio_path": "",
+    }
+    path = tmp_path / "pa.jsonl"
+    path.write_text(json.dumps(item, ensure_ascii=False) + "\n", encoding="utf-8")
+    assert [loaded.text for loaded in load_eval_subset(path)] == ["one\u2028two\u0085three"]

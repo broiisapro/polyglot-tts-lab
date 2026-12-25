@@ -9,9 +9,9 @@ from pathlib import Path
 
 from polyglot_tts.cloud.results import build_scaling_point, scaling_result_path, write_scaling_point
 from polyglot_tts.config import LANGUAGES
-from polyglot_tts.data.manifest import read_json
 from polyglot_tts.eval.scaling import ScalingPoint
 from polyglot_tts.model.repetition import normalize_repetition_stop
+from polyglot_tts.reading import read_json
 from polyglot_tts.schemas import EvalSummary
 
 

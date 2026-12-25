@@ -22,6 +22,7 @@ from polyglot_tts.audio import save_mp3
 from polyglot_tts.config import LANGUAGES, load_site_config
 from polyglot_tts.eval.runner import seed_for_utt
 from polyglot_tts.fakes import FakeSynthesizer
+from polyglot_tts.reading import read_lines
 from polyglot_tts.site.sentences import (
     DEFAULT_BENCH_TEXTS,
     DEFAULT_EVAL_DIR,
@@ -32,7 +33,6 @@ from polyglot_tts.site.sentences import (
     SiteSentences,
     check_writable,
     load_language_sentences,
-    read_lines,
     wanted_count,
     write_sentences,
 )

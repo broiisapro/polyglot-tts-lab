@@ -34,13 +34,13 @@ import numpy as np
 
 from polyglot_tts.audio import load_audio, save_wav
 from polyglot_tts.config import BootstrapSettings
-from polyglot_tts.data.manifest import read_jsonl
 from polyglot_tts.eval.asr import AsrBackend
 from polyglot_tts.eval.bootstrap import bootstrap_corpus
 from polyglot_tts.eval.metrics import corpus_cer, corpus_wer, utterance_cer, utterance_wer
 from polyglot_tts.eval.speaker import MIN_SCORER_S, SpeakerScorer, to_16k
 from polyglot_tts.eval.utmos import NaturalnessScorer
 from polyglot_tts.model.repetition import normalize_repetition_stop
+from polyglot_tts.reading import read_lines
 from polyglot_tts.schemas import (
     AdapterInfo,
     AsrInfo,
@@ -286,7 +286,7 @@ def words_audio_root(audio_root: str | Path, spell_out_numbers: bool) -> Path:
 
 def load_eval_items(path: str | Path) -> list[EvalItem]:
     """Read an eval JSONL file, one `EvalItem` per line."""
-    return read_jsonl(path, EvalItem)
+    return read_lines(path, EvalItem.model_validate_json)
 
 
 def synthesize_systems(

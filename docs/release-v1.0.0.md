@@ -67,7 +67,7 @@ Checked on 24 December 2026 against `main` at `a0537a2`.
 | Owner approves | Given, with two conditions | The repository is [public](https://github.com/broiisapro/polyglot-tts-lab). The release goes ahead once the final numbers are in and the final review has passed |
 | GitHub Pages enabled | Passed | <https://broiisapro.github.io/polyglot-tts-lab/> answers. The grid's final content is open |
 | Licences and credits | Checked | The sections below |
-| Publish the adapters | Open | `uv run ptl publish-adapters --dry-run --out <dir>` shows the card, the licence file and the upload plan first |
+| Publish the adapters | Open | `uv run ptl publish-adapters --dry-run --out <dir>` shows the card, the licence file and the upload plan first. When `results/transcript-limit-224/` is there, the card gives the change in error rate under both transcript limits |
 | Tag `v1.0.0` with release notes and the results table | Open | Waits for the final results |
 
 ## Models, data and voices

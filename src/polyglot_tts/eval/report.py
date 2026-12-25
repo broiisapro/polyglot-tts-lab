@@ -557,6 +557,20 @@ def _provenance(summaries: dict[str, EvalSummary], eval_config: EvalConfig | Non
     return lines
 
 
+def _plain_average(languages: int, gt: float, base: float, ft: float) -> str:
+    """The average row in everyday words; extra characters count, so not "of 100"."""
+    where = (
+        "In the one language measured"
+        if languages == 1
+        else f"Averaged over the {languages} languages"
+    )
+    return (
+        f"{where}, a speech recogniser makes {base * 100:.0f} mistakes per 100 characters "
+        f"with the base model and {ft * 100:.0f} with the adapters "
+        f"({gt * 100:.0f} on recordings of people)."
+    )
+
+
 def _readme_table(summaries: dict[str, EvalSummary]) -> list[str]:
     lines = [
         "| Language | GT CER | Base CER | FT CER (95% CI) | Rel. change | "
@@ -609,6 +623,7 @@ def _readme_table(summaries: dict[str, EvalSummary]) -> list[str]:
             )
         )
     total = len(gt_values)
+    mean_gt = sum(gt_values) / total
     mean_base = sum(base_values) / total
     mean_ft = sum(ft_values) / total
     mean_change = None if mean_base == 0.0 else (mean_ft - mean_base) / mean_base
@@ -616,7 +631,7 @@ def _readme_table(summaries: dict[str, EvalSummary]) -> list[str]:
         "| **Average ({n})** | {gt} | {base} | {ft} | {change} | {wavlm} | {ecapa} | "
         "{utmos} |".format(
             n=total,
-            gt=_fmt(sum(gt_values) / total),
+            gt=_fmt(mean_gt),
             base=_fmt(mean_base),
             ft=_fmt(mean_ft),
             change="n/a" if mean_change is None else f"{mean_change * 100:+.1f}%",
@@ -625,11 +640,11 @@ def _readme_table(summaries: dict[str, EvalSummary]) -> list[str]:
             utmos=_pair(_mean(base_utmos), _mean(ft_utmos), digits=2),
         )
     )
-    return lines
+    return [_plain_average(total, mean_gt, mean_base, mean_ft), "", *lines]
 
 
 def render_readme_block(results_dir: str | Path) -> str:
-    """The compact results table, MOS rows/pending line and gate line."""
+    """The average in words, the compact results table, MOS rows/pending line and gate line."""
     results_dir = Path(results_dir)
     summaries = load_summaries(results_dir)
     lines = _readme_table(summaries)

@@ -85,3 +85,38 @@ def test_report_and_readme_average_columns_separate_base_and_ft(tmp_path: Path) 
         "| **Average (8)** | 0.135 | 0.830 | 0.212 | -74.4% | "
         "1.000 \u2192 0.000 | 0.800 \u2192 0.200 | 4.00 \u2192 2.00 |"
     )
+
+
+def _set_rates(results: Path, rates: dict[str, tuple[float, float, float]]) -> None:
+    """Keep only these languages, with (recordings, base, fine-tuned) error rates."""
+    for path in (results / "eval").glob("*.json"):
+        if path.stem not in rates:
+            path.unlink()
+            continue
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        for system, rate in zip(("gt", "base", "ft"), rates[path.stem], strict=True):
+            payload["systems"][system]["cer"] = rate
+            payload["systems"][system].pop("cer_seed_mean", None)
+        path.write_text(json.dumps(payload), encoding="utf-8")
+
+
+def test_readme_says_the_average_in_plain_words_above_the_table(tmp_path: Path) -> None:
+    results = copy_fixture_results(tmp_path)
+    _set_rates(results, {"pa": (0.10, 1.30, 0.204), "ta": (0.05, 0.90, 0.20)})
+    lines = render_readme_block(results).splitlines()
+    assert lines[0] == (
+        "Averaged over the 2 languages, a speech recogniser makes 110 mistakes per 100 "
+        "characters with the base model and 20 with the adapters (8 on recordings of people)."
+    )
+    assert lines[1] == ""
+    assert lines[2].startswith("| Language |")
+    average = next(line for line in lines if line.startswith("| **Average (2)** |"))
+    assert "| 0.075 | 1.100 | 0.202 |" in average
+
+
+def test_readme_sentence_for_one_language(tmp_path: Path) -> None:
+    results = copy_fixture_results(tmp_path)
+    _set_rates(results, {"pa": (0.10, 0.50, 0.20)})
+    assert render_readme_block(results).startswith(
+        "In the one language measured, a speech recogniser makes 50 mistakes per 100 "
+    )

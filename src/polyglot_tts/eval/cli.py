@@ -26,6 +26,7 @@ from polyglot_tts.config import (
     load_model_config,
 )
 from polyglot_tts.errors import PolyglotTTSError
+from polyglot_tts.eval.against_recordings import compare_with_recordings, render_comparison
 from polyglot_tts.eval.asr import AsrBackend, asr_info, build_asr_backend
 from polyglot_tts.eval.breakdown import break_down, load_language, render_breakdown
 from polyglot_tts.eval.codeswitch import (
@@ -925,7 +926,14 @@ def watermark_study_command(
     )
 
 
-def run_errors(*, langs: str | None, results: Path, items_dir: Path, out: Path | None) -> int:
+def run_errors(
+    *,
+    langs: str | None,
+    results: Path,
+    items_dir: Path,
+    out: Path | None,
+    recordings: bool = False,
+) -> int:
     """Break the saved errors down; returns the process exit code."""
     try:
         chosen = (
@@ -940,9 +948,10 @@ def run_errors(*, langs: str | None, results: Path, items_dir: Path, out: Path |
     try:
         if out is not None:
             check_writable(out)
-        page = render_breakdown(
-            [break_down(load_language(lang, results, items_dir)) for lang in chosen]
-        )
+        loaded = [load_language(lang, results, items_dir) for lang in chosen]
+        page = render_breakdown([break_down(entry) for entry in loaded])
+        compared = [compare_with_recordings(entry, listen=recordings) for entry in loaded]
+        page += "\n" + render_comparison(compared)
         if out is None:
             typer.echo(page, nl=False)
         else:
@@ -966,9 +975,16 @@ def errors_command(
         DEFAULT_ITEMS_DIR, "--items-dir", help="Folder with the test sentences, <lang>.jsonl."
     ),
     out: Path | None = typer.Option(None, "--out", help="Markdown file (default: print it)."),
+    recordings: bool = typer.Option(
+        False, "--recordings", help="Also measure the noise in the real recordings (needs them)."
+    ),
 ) -> None:
     """Show what the remaining errors consist of, from saved results only."""
-    raise typer.Exit(code=run_errors(langs=langs, results=results, items_dir=items_dir, out=out))
+    raise typer.Exit(
+        code=run_errors(
+            langs=langs, results=results, items_dir=items_dir, out=out, recordings=recordings
+        )
+    )
 
 
 def _filled_scaling_page(results: Path) -> tuple[Path, str, str] | None:

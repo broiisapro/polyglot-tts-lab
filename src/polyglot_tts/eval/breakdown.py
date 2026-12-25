@@ -83,11 +83,18 @@ class Tally:
 
 @dataclass(frozen=True)
 class LanguageResults:
-    """One language's saved results, checked against its test sentences."""
+    """One language's saved results, checked against its test sentences.
+
+    `recordings` and `seconds` are the files and lengths of the real recordings.
+    `heard` has the transcripts of every sentence, one for each seed.
+    """
 
     lang: str
     summary: EvalSummary
     references: list[str]
+    recordings: list[Path]
+    seconds: Array
+    heard: dict[str, list[list[str]]]
     systems: dict[str, Tally]
 
 
@@ -203,6 +210,7 @@ def load_language(lang: str, results_dir: Path, items_dir: Path) -> LanguageResu
 
     seen: dict[str, set[tuple[str, int]]] = {}
     counts: dict[str, dict[str, Array]] = {}
+    transcripts: dict[str, list[list[str]]] = {}
     for row in rows:
         utt_id, system = row["utt_id"], row["system"]
         if utt_id not in place:
@@ -213,6 +221,7 @@ def load_language(lang: str, results_dir: Path, items_dir: Path) -> LanguageResu
         seen[system].add(clip)
         index = place[utt_id]
         reference, heard = references[index], row.get("hypothesis_norm", "")
+        transcripts.setdefault(system, [[] for _ in kept])[index].append(heard)
         wrong, missing, extra = _count_edits(reference, heard)
         edits = wrong + missing + extra
         if abs(edits / len(reference) - row["cer"]) > 1e-6:
@@ -252,10 +261,18 @@ def load_language(lang: str, results_dir: Path, items_dir: Path) -> LanguageResu
                 f"expected {len(place)} sentences for each of {len(seeds)} seeds"
             )
     systems = {name: Tally(**counts[name]) for name in SYSTEM_NAMES if name in counts}
-    return LanguageResults(lang, summary, references, systems)
+    return LanguageResults(
+        lang=lang,
+        summary=summary,
+        references=references,
+        recordings=[Path(item.gt_audio_path) for item in kept],
+        seconds=np.array([recordings[item.utt_id] for item in kept], dtype=np.float64),
+        heard={name: transcripts[name] for name in systems},
+        systems=systems,
+    )
 
 
-class _Resampler:
+class Resampler:
     """Rates over the sentences, with intervals from one shared set of draws."""
 
     def __init__(self, n: int) -> None:
@@ -277,7 +294,7 @@ class _Resampler:
         return np.divide(parts, wholes, out=np.full_like(parts, np.nan), where=wholes > 0)
 
 
-def _estimate(values: Array) -> Estimate:
+def estimate(values: Array) -> Estimate:
     low, high = np.nanpercentile(values[1:], [2.5, 97.5])
     return Estimate(float(values[0]), float(low), float(high))
 
@@ -288,7 +305,7 @@ def _share_found(values: Array, n: int) -> Estimate:
     When none (or all) are found, every draw says the same. The bound is then the
     exact binomial one, with sentences as the independent observations.
     """
-    share = _estimate(values)
+    share = estimate(values)
     if share.value == 0:
         return Estimate(0.0, 0.0, 1 - 0.025 ** (1 / n))
     if share.value == 1:
@@ -302,7 +319,7 @@ def _shortfall(recordings: Array, system: Array, n: int) -> Estimate:
     Where a share is none or all, the draws leave out its uncertainty, so it is
     added to theirs as for independent errors.
     """
-    drawn = _estimate(recordings - system)
+    drawn = estimate(recordings - system)
     low, high = drawn.value - drawn.low, drawn.high - drawn.value
     for values, is_system in ((recordings, False), (system, True)):
         share = _share_found(values, n)
@@ -313,7 +330,7 @@ def _shortfall(recordings: Array, system: Array, n: int) -> Estimate:
     return Estimate(drawn.value, max(-1.0, drawn.value - low), min(1.0, drawn.value + high))
 
 
-def _split(results: LanguageResults, draw: _Resampler, group: Mask) -> dict[str, Split]:
+def _split(results: LanguageResults, draw: Resampler, group: Mask) -> dict[str, Split]:
     n_with = int(group.sum())
     n_without = len(group) - n_with
     enough_with, enough_without = n_with >= MIN_SENTENCES, n_without >= MIN_SENTENCES
@@ -330,18 +347,18 @@ def _split(results: LanguageResults, draw: _Resampler, group: Mask) -> dict[str,
         splits[name] = Split(
             n_with=n_with,
             n_without=n_without,
-            with_cer=_estimate(inside) if enough_with else None,
-            without_cer=_estimate(outside) if enough_without else None,
-            difference=_estimate(inside - outside) if both else None,
+            with_cer=estimate(inside) if enough_with else None,
+            without_cer=estimate(outside) if enough_without else None,
+            difference=estimate(inside - outside) if both else None,
             beyond_recordings=(
-                _estimate(inside - outside - recordings) if both and name != "gt" else None
+                estimate(inside - outside - recordings) if both and name != "gt" else None
             ),
-            adds=_estimate(overall - outside) if both else None,
+            adds=estimate(overall - outside) if both else None,
         )
     return splits
 
 
-def _numbers(results: LanguageResults, draw: _Resampler, group: Mask) -> dict[str, Numbers]:
+def _numbers(results: LanguageResults, draw: Resampler, group: Mask) -> dict[str, Numbers]:
     n = int(group.sum())
     enough = n >= MIN_SENTENCES
     shares = {
@@ -362,7 +379,7 @@ def _numbers(results: LanguageResults, draw: _Resampler, group: Mask) -> dict[st
     }
 
 
-def _length(results: LanguageResults, draw: _Resampler) -> dict[str, Length]:
+def _length(results: LanguageResults, draw: Resampler) -> dict[str, Length]:
     sizes = np.array([len(reference) for reference in results.references])
     thirds = np.array_split(np.argsort(sizes, kind="stable"), 3)
     masks = [np.isin(np.arange(len(sizes)), third) for third in thirds]
@@ -378,22 +395,22 @@ def _length(results: LanguageResults, draw: _Resampler) -> dict[str, Length]:
             Third(
                 n=len(third),
                 chars=(int(sizes[third].min()), int(sizes[third].max())) if len(third) else (0, 0),
-                cer=_estimate(rate) if enough else None,
+                cer=estimate(rate) if enough else None,
             )
             for third, rate in zip(thirds, by_third, strict=True)
         )
         difference = by_third[2] - by_third[0]
         lengths[name] = Length(
             thirds=(short, middle, long),
-            difference=_estimate(difference) if enough else None,
+            difference=estimate(difference) if enough else None,
             beyond_recordings=(
-                _estimate(difference - recordings) if enough and name != "gt" else None
+                estimate(difference - recordings) if enough and name != "gt" else None
             ),
         )
     return lengths
 
 
-def _clips(results: LanguageResults, draw: _Resampler) -> dict[str, Clips]:
+def _clips(results: LanguageResults, draw: Resampler) -> dict[str, Clips]:
     return {
         name: Clips(
             n=int(tally.clips.sum()),
@@ -401,7 +418,7 @@ def _clips(results: LanguageResults, draw: _Resampler) -> dict[str, Clips]:
             cut_off=int(tally.cut_off.sum()),
             over_200=int(tally.over_200.sum()),
             cut_off_share=(
-                _estimate(draw.rate(tally.cut_off_edits, tally.edits, draw.everyone))
+                estimate(draw.rate(tally.cut_off_edits, tally.edits, draw.everyone))
                 if tally.cut_off.any()
                 else None
             ),
@@ -411,9 +428,9 @@ def _clips(results: LanguageResults, draw: _Resampler) -> dict[str, Clips]:
     }
 
 
-def _kinds(results: LanguageResults, draw: _Resampler) -> dict[str, Kinds]:
+def _kinds(results: LanguageResults, draw: Resampler) -> dict[str, Kinds]:
     def rate(part: Array, whole: Array) -> Estimate:
-        return _estimate(draw.rate(part, whole, draw.everyone))
+        return estimate(draw.rate(part, whole, draw.everyone))
 
     return {
         name: Kinds(
@@ -438,7 +455,7 @@ def break_down(results: LanguageResults) -> Breakdown:
             f"{results.lang}: {len(results.references)} sentences are too few, "
             f"at least {MIN_SENTENCES} are needed"
         )
-    draw = _Resampler(len(results.references))
+    draw = Resampler(len(results.references))
     digits = having(_NUMBER)
     return Breakdown(
         lang=results.lang,
@@ -471,7 +488,7 @@ def check_same_settings(breakdowns: Sequence[Breakdown]) -> None:
             raise ValueError(f"these languages don't have the same {name}: {groups}")
 
 
-def _rate(value: Estimate | None) -> str:
+def show_rate(value: Estimate | None) -> str:
     if value is None:
         return "too few"
     return f"{value.value:.3f} ({value.low:.3f} to {value.high:.3f})"
@@ -483,7 +500,7 @@ def _share(value: Estimate | None) -> str:
     return f"{value.value:.0%} ({value.low:.0%} to {value.high:.0%})"
 
 
-def _change(value: Estimate | None) -> str:
+def show_change(value: Estimate | None) -> str:
     if value is None:
         return "too few"
     if not value.clear:
@@ -498,7 +515,7 @@ def _points(value: Estimate | None) -> str:
     return f"{value.value * 100:+.0f} {interval}" if value.clear else f"not clear {interval}"
 
 
-def _table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> list[str]:
+def table(header: Sequence[str], rows: Sequence[Sequence[str]]) -> list[str]:
     lines = ["| " + " | ".join(header) + " |", "|" + " --- |" * len(header)]
     return [*lines, *("| " + " | ".join(row) + " |" for row in rows), ""]
 
@@ -512,11 +529,11 @@ def _split_table(breakdowns: Sequence[Breakdown], what: str, latin: bool = False
                     entry.lang,
                     SYSTEM_NAMES[system],
                     f"{split.n_with} / {split.n_without}",
-                    _rate(split.with_cer),
-                    _rate(split.without_cer),
-                    _change(split.difference),
-                    "" if system == "gt" else _change(split.beyond_recordings),
-                    _change(split.adds),
+                    show_rate(split.with_cer),
+                    show_rate(split.without_cer),
+                    show_change(split.difference),
+                    "" if system == "gt" else show_change(split.beyond_recordings),
+                    show_change(split.adds),
                 ]
             )
     header = [
@@ -529,7 +546,7 @@ def _split_table(breakdowns: Sequence[Breakdown], what: str, latin: bool = False
         "Beyond the recordings",
         "Adds to the CER",
     ]
-    return _table(header, rows)
+    return table(header, rows)
 
 
 def _settings(breakdowns: Sequence[Breakdown]) -> str:
@@ -571,7 +588,7 @@ def render_breakdown(breakdowns: Sequence[Breakdown]) -> str:
         " digits. The recordings show how many the recogniser writes that way when a person"
         " says them.",
         "",
-        *_table(
+        *table(
             [
                 "Language",
                 "Speech",
@@ -606,7 +623,7 @@ def render_breakdown(breakdowns: Sequence[Breakdown]) -> str:
         "",
         "Each language's sentences in three equal parts by number of characters.",
         "",
-        *_table(
+        *table(
             [
                 "Language",
                 "Speech",
@@ -624,9 +641,9 @@ def render_breakdown(breakdowns: Sequence[Breakdown]) -> str:
                     SYSTEM_NAMES[system],
                     " / ".join(str(third.n) for third in length.thirds),
                     " / ".join(f"{third.chars[0]}–{third.chars[1]}" for third in length.thirds),
-                    *(_rate(third.cer) for third in length.thirds),
-                    _change(length.difference),
-                    "" if system == "gt" else _change(length.beyond_recordings),
+                    *(show_rate(third.cer) for third in length.thirds),
+                    show_change(length.difference),
+                    "" if system == "gt" else show_change(length.beyond_recordings),
                 ]
                 for entry in breakdowns
                 for system, length in entry.length.items()
@@ -638,7 +655,7 @@ def render_breakdown(breakdowns: Sequence[Breakdown]) -> str:
         f" with a CER above {CUT_OFF_CER}. The last column is the part of all character errors"
         " that is in the clips cut off.",
         "",
-        *_table(
+        *table(
             [
                 "Language",
                 "Speech",
@@ -668,7 +685,7 @@ def render_breakdown(breakdowns: Sequence[Breakdown]) -> str:
         " what the recogniser gets wrong when a person speaks. The last column leaves out all"
         " spaces, so words joined or split differently no longer count.",
         "",
-        *_table(
+        *table(
             [
                 "Language",
                 "Speech",
@@ -684,11 +701,11 @@ def render_breakdown(breakdowns: Sequence[Breakdown]) -> str:
                     entry.lang,
                     SYSTEM_NAMES[system],
                     str(entry.n),
-                    _rate(kinds.cer),
-                    _rate(kinds.wrong),
-                    _rate(kinds.missing),
-                    _rate(kinds.extra),
-                    _rate(kinds.without_spaces),
+                    show_rate(kinds.cer),
+                    show_rate(kinds.wrong),
+                    show_rate(kinds.missing),
+                    show_rate(kinds.extra),
+                    show_rate(kinds.without_spaces),
                 ]
                 for entry in breakdowns
                 for system, kinds in entry.kinds.items()

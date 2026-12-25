@@ -12,6 +12,11 @@ The analyzer is also configurable through `repetition_stop` (see
 rules such as `"aligned80"`. This wrapper keeps every other upstream forced
 stop (long-tail and alignment repetition) active and logs the analyzer's
 alignment position whenever a token-repetition stop is forced.
+
+Upstream can't handle a text of five tokens or fewer, such as "Ні" or "Da": once
+it sees the text as finished it looks for speech that goes back to anything but
+the last five tokens, and fails because there is nothing else. `_step_short`
+follows its other rules for such a text.
 """
 
 from __future__ import annotations
@@ -34,6 +39,8 @@ from polyglot_tts.model.repetition import (
 )
 
 REPETITION_GUARD_TOKENS = 15
+# Start, language and end take three of them, so this is one or two letters.
+SHORT_TEXT_TOKENS = 5
 logger = logging.getLogger(__name__)
 _ACTIVE_RULE: ContextVar[RepetitionStopRule | None] = ContextVar(
     "polyglot_tts_repetition_stop", default=None
@@ -57,6 +64,11 @@ def _token_id(next_token: Any) -> int | None:
 class GuardedAlignmentStreamAnalyzer(AlignmentStreamAnalyzer):  # type: ignore[misc]
     """Analyzer applying the 15-token warm-up guard and `repetition_stop`."""
 
+    alignment: torch.Tensor
+    text_position: int
+    complete: bool
+    completed_at: int | None
+
     def __init__(
         self,
         *args: Any,
@@ -76,6 +88,27 @@ class GuardedAlignmentStreamAnalyzer(AlignmentStreamAnalyzer):  # type: ignore[m
             return rule
         return parse_repetition_stop(rule)
 
+    def _step_short(self, logits: torch.Tensor) -> torch.Tensor:
+        """Upstream's step for a very short text: only a long last token stops it."""
+        start, end = self.text_tokens_slice
+        attention = torch.stack(self.last_aligned_attns).mean(dim=0)
+        rows = attention[end:] if self.curr_frame_pos == 0 else attention
+        chunk = rows[:, start:end].clone().cpu()
+        chunk[:, self.curr_frame_pos + 1 :] = 0
+        self.alignment = torch.cat((self.alignment, chunk), dim=0)
+        position = int(chunk[-1].argmax())
+        if -4 < position - int(self.text_position) < 7:
+            self.text_position = position
+        self.complete = self.complete or int(self.text_position) >= end - start - 3
+        if self.complete and self.completed_at is None:
+            self.completed_at = len(self.alignment)
+        self.curr_frame_pos += 1
+        if self.complete and self.alignment[self.completed_at :, -3:].sum(dim=0).max() >= 5:
+            logger.warning("stopping: the end of a very short text goes on for too long")
+            logits = -(2**15) * torch.ones_like(logits)
+            logits[..., self.eos_idx] = 2**15
+        return logits
+
     def step(self, logits: torch.Tensor, next_token: Any = None) -> torch.Tensor:
         token_id = _token_id(next_token)
         was_warmup = self.curr_frame_pos <= REPETITION_GUARD_TOKENS
@@ -86,7 +119,11 @@ class GuardedAlignmentStreamAnalyzer(AlignmentStreamAnalyzer):  # type: ignore[m
         saved_tokens = self.generated_tokens  # type: ignore[has-type]
         self.generated_tokens = []
         try:
-            result = cast(torch.Tensor, super().step(logits, next_token=None))
+            start, end = self.text_tokens_slice
+            if end - start <= SHORT_TEXT_TOKENS:
+                result = self._step_short(logits)
+            else:
+                result = cast(torch.Tensor, super().step(logits, next_token=None))
         finally:
             self.generated_tokens = saved_tokens
         if token_id is not None:

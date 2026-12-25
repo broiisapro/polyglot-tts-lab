@@ -170,6 +170,13 @@ of its own. Two columns need an explanation:
   the group: how much lower the error rate would be if the group were as good as
   the rest.
 
+The same page then compares each model with the real recordings of the same
+sentences: how many sentences are better or worse, what is left without the five
+that favour the model most, how many transcripts lost their end, letters of
+another script, spellings the recogniser often swaps, and groups by how fast the
+speaker read. `--recordings` also measures how noisy each recording is. It needs
+the recordings and has to run in the project folder.
+
 ### How sure the numbers are
 
 Each table gives the number of sentences or clips behind its rows. Intervals are
@@ -194,6 +201,59 @@ have no interval: they describe these clips and nothing more.
   those clips describes them and isn't the gain to expect from a fix.
 - There are many comparisons on one page. About one in twenty looks clear by
   chance.
+
+## Why Punjabi scores better than real recordings
+
+With the stop rule of three repeats, the recogniser makes fewer mistakes on the
+fine-tuned Punjabi speech (CER 0.293) than on people reading the same sentences
+(0.346). In Bengali there is no clear difference (0.287 and 0.276). This doesn't show that the
+model speaks better than a person. `ptl eval errors --recordings` gives these
+numbers, with 100 sentences for each language and 95% intervals:
+
+| Possible reason | Punjabi | Bengali |
+| --- | --- | --- |
+| Fine-tuned minus recordings | -0.053 (-0.075 to -0.033) | not clear (-0.018 to +0.038) |
+| A few sentences | No: 67 better, 28 worse, and -0.036 without the best five | 41 better, 54 worse |
+| Another script | No: no letters of another script in either | 8 letters in the recordings' transcripts, 69 in ours |
+| Spelling, with near spellings counted as equal | Not the reason: 0.307 for the recordings, 0.244 for ours | 0.260 and 0.276 |
+| Transcripts that lost their end | Not the reason: 21 for the recordings, 24 for ours; -0.065 without them | 19 and 19; not clear without them |
+| Recordings with little noise, read slowly | **No lead left**: 0.246 for the recordings, not clear (-0.009 to +0.027), 38 sentences | not clear, 16 sentences |
+| Recordings with noise, read fast | **-0.104** (-0.139 to -0.073), 38 sentences | not clear, 16 sentences |
+
+So the lead comes from the recordings. The recogniser's error rate on them rises
+from 0.245 in the third with the least noise to 0.424 in the third with the most.
+On the model it rises only from 0.238 to 0.314 for the same sentences, so part of
+the rise is that those sentences are harder. The noisy Punjabi
+recordings are also the ones read fast (rank correlation -0.66 between pace and
+loudness range), and 100 sentences can't tell the two apart. The groups were chosen
+after the lead was known, so they explain this result and aren't a test of a
+prediction. Nobody who speaks Punjabi has listened to the recordings for reading
+mistakes.
+
+### Both error rates are too high
+
+`mlx-whisper` stops after 224 tokens. That is enough for every test sentence in the
+other six languages, but only for about 100 characters of Punjabi or Bengali. Counted once
+with Whisper's own tokenizer, this many of 100 transcripts are at the limit or
+over it (from 215 tokens, because the time marks count too):
+
+| Language | Recordings | Base | Fine-tuned |
+| --- | --- | --- | --- |
+| pa | 45 | 50 | 46 |
+| bn | 42 | 31 | 47 |
+
+Some lose nothing or only a few letters, others the last words. The recogniser also
+spells both languages loosely: it writes long vowel signs for short ones and drops
+the signs for doubled and nasal sounds in Punjabi, for people and models alike.
+
+### What the numbers can and can't support
+
+- They support that fine-tuning helps: 0.930 to 0.293 in Punjabi and 0.913 to 0.287
+  in Bengali, on the same sentences with the same recogniser and the same limit.
+- They don't support that either model is as clear as a person, or clearer. That
+  needs people who speak the language to listen.
+- They don't say how many letters a listener would miss, and they can't be compared
+  with the CER of other languages.
 
 ## Code-switching evaluation (FR-2.4)
 
